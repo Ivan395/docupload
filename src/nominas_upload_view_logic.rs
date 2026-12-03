@@ -13,6 +13,19 @@ use crate::rustfs::{sanitize_path_component, sanitize_relative_path};
 use crate::show_toast_message;
 use crate::{AppData, AppLogic, FileItemData, MainWindow, NominaRow};
 
+/// Contexto con el que se cargan nóminas: a qué registro patronal (y, si aplica, a qué revisión)
+/// se guardan. Se fija al abrir la vista de carga y es la única fuente de cliente, RP y ruta RustFS.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextoCargaNominas {
+    pub id_registro_patronal: Uuid,
+    pub id_revision: Option<Uuid>,
+    pub cliente_nombre: String,
+    pub cliente_rfc: String,
+    pub rp_registro: String,
+    /// Nombre de la revisión o "GENERAL" si la carga es a nivel registro patronal (ruta RustFS, igual que cédulas)
+    pub revision_nombre: String,
+}
+
 /// Estado de la vista de carga de nóminas.
 ///
 /// Réplica de la máquina de estados de la vista de cédulas:
@@ -27,6 +40,8 @@ pub struct NominasUploadSessionState {
     pub current_page: usize,
     pub page_size: usize,
     pub search_query: String,
+    /// Registro patronal (y revisión, si aplica) al que se guardan las nóminas cargadas.
+    pub contexto: Option<ContextoCargaNominas>,
 }
 
 impl Default for NominasUploadSessionState {
@@ -37,6 +52,7 @@ impl Default for NominasUploadSessionState {
             current_page: 0,
             page_size: 100,
             search_query: String::new(),
+            contexto: None,
         }
     }
 }
@@ -94,11 +110,144 @@ fn add_files_to_session(
     paths: Vec<PathBuf>,
 ) {
     if let Ok(mut st) = session.lock() {
+        // Conjunto de rutas existentes para deduplicar en O(1) por archivo
+        let mut existentes: std::collections::HashSet<PathBuf> = st.staged_paths.iter().cloned().collect();
         for p in paths {
-            if !st.staged_paths.iter().any(|existing| *existing == p) {
+            if existentes.insert(p.clone()) {
                 st.staged_paths.push(p);
             }
         }
+    }
+}
+
+/// Construye el contexto desde la selección actual de AppData. None si no hay registro patronal válido.
+fn contexto_desde_app(d: &AppData, con_revision: bool) -> Option<ContextoCargaNominas> {
+    let id_rp = Uuid::parse_str(&d.get_selected_rp_id().to_string()).ok()?;
+    Some(contexto_para_rp(d, id_rp, con_revision))
+}
+
+/// Contexto para un registro patronal concreto. Con revisión toma la revisión seleccionada
+/// (si no es un UUID válido, la carga queda a nivel registro patronal).
+fn contexto_para_rp(d: &AppData, id_registro_patronal: Uuid, con_revision: bool) -> ContextoCargaNominas {
+    let (id_revision, revision_nombre) = if con_revision {
+        match Uuid::parse_str(&d.get_selected_revision_id().to_string()) {
+            Ok(rev) => {
+                let nombre = d.get_selected_revision_nombre().to_string();
+                let nombre = if nombre.trim().is_empty() { "GENERAL".to_string() } else { nombre };
+                (Some(rev), nombre)
+            }
+            Err(_) => (None, "GENERAL".to_string()),
+        }
+    } else {
+        (None, "GENERAL".to_string())
+    };
+    ContextoCargaNominas {
+        id_registro_patronal,
+        id_revision,
+        cliente_nombre: d.get_selected_cliente_nombre().to_string(),
+        cliente_rfc: d.get_selected_cliente_rfc().to_string(),
+        rp_registro: d.get_selected_rp_registro().to_string(),
+        revision_nombre,
+    }
+}
+
+/// Texto que muestra la vista de carga para un contexto.
+fn texto_contexto(ctx: &ContextoCargaNominas) -> String {
+    match ctx.id_revision {
+        Some(_) => format!("Registro Patronal {} · Revisión {}", ctx.rp_registro, ctx.revision_nombre),
+        None => format!("Registro Patronal {} · todas sus revisiones", ctx.rp_registro),
+    }
+}
+
+/// Guarda el nuevo contexto en la sesión. Si cambia, descarta archivos pendientes,
+/// el conteo guardado y la página. Devuelve true si el contexto cambió.
+fn aplicar_contexto(session: &mut NominasUploadSessionState, nuevo: Option<ContextoCargaNominas>) -> bool {
+    let cambio = session.contexto != nuevo;
+    if cambio {
+        session.staged_paths.clear();
+        session.saved_count = 0;
+        session.current_page = 0;
+        session.contexto = nuevo;
+    }
+    cambio
+}
+
+/// Fija el contexto y actualiza el texto que muestra la vista de carga.
+fn fijar_contexto(d: &AppData, session: &mut NominasUploadSessionState, nuevo: Option<ContextoCargaNominas>) {
+    aplicar_contexto(session, nuevo);
+    let texto = session.contexto.as_ref().map(texto_contexto).unwrap_or_default();
+    d.set_nominas_upload_contexto(texto.into());
+}
+
+/// Diálogo de selección de archivos de nóminas (XML, ZIP o RAR). None si el usuario cancela.
+fn pick_nominas_files() -> Option<Vec<PathBuf>> {
+    rfd::FileDialog::new()
+        .set_title("Seleccionar Nóminas (XML, ZIP o RAR)")
+        .add_filter("Nóminas y Archivos Comprimidos", &["xml", "zip", "rar"])
+        .add_filter("Archivos XML", &["xml"])
+        .add_filter("Comprimidos ZIP / RAR", &["zip", "rar"])
+        .pick_files()
+}
+
+/// Diálogo de carpeta con búsqueda recursiva de nóminas. None si el usuario cancela.
+fn pick_nominas_carpeta() -> Option<Vec<PathBuf>> {
+    let folder_path = rfd::FileDialog::new()
+        .set_title("Seleccionar Carpeta con Nóminas (Búsqueda Recursiva)")
+        .pick_folder()?;
+    let mut found = Vec::new();
+    for entry in walkdir::WalkDir::new(&folder_path).into_iter().flatten() {
+        if entry.file_type().is_file() {
+            if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
+                let e = ext.to_lowercase();
+                if e == "xml" || e == "zip" || e == "rar" {
+                    found.push(entry.path().to_path_buf());
+                }
+            }
+        }
+    }
+    Some(found)
+}
+
+/// Carga nóminas a nivel registro patronal (desde la vista Revisiones): aplican a todas sus revisiones.
+fn cargar_nominas_desde_rp(
+    win: &MainWindow,
+    session: &Arc<Mutex<NominasUploadSessionState>>,
+    pool: Option<&Arc<DbPool>>,
+    rp_id: &str,
+    por_carpeta: bool,
+) {
+    let d = win.global::<AppData>();
+    let rp_txt = if rp_id.trim().is_empty() {
+        d.get_selected_rp_id().to_string()
+    } else {
+        rp_id.trim().to_string()
+    };
+    let Ok(id_rp) = Uuid::parse_str(&rp_txt) else {
+        show_toast_message(win, "Seleccione un registro patronal para cargar nóminas.");
+        return;
+    };
+
+    // None = el usuario canceló el diálogo: no se cambia de vista.
+    let Some(paths) = (if por_carpeta { pick_nominas_carpeta() } else { pick_nominas_files() }) else {
+        return;
+    };
+    if paths.is_empty() {
+        show_toast_message(win, "No se encontraron archivos de nóminas (XML, ZIP o RAR) en la carpeta.");
+        return;
+    }
+
+    {
+        let mut st = session.lock().unwrap_or_else(|e| e.into_inner());
+        fijar_contexto(&d, &mut st, Some(contexto_para_rp(&d, id_rp, false)));
+    }
+    add_files_to_session(session, paths);
+    d.set_nominas_upload_access_allowed(true);
+    d.set_current_view(10);
+    if let Ok(st) = session.lock() {
+        refresh_nominas_upload_state(win, &st);
+    }
+    if let Some(pool) = pool {
+        let _ = load_nominas_upload_stats(win, pool, session);
     }
 }
 
@@ -150,20 +299,13 @@ fn upload_nominas_to_rustfs(
             continue;
         }
 
-        match std::fs::read(p) {
-            Ok(data) => {
-                match crate::rustfs::upload_file_to_rustfs(
-                    cliente, rp, revision, "Nominas", &file_name, &data,
-                ) {
-                    Ok(_) => ok += 1,
-                    Err(e) => {
-                        log::warn!("Error subiendo {} a RustFS: {}", file_name, e);
-                        err += 1;
-                    }
-                }
-            }
+        // Subida en streaming desde disco (no carga el archivo completo en memoria)
+        match crate::rustfs::upload_path_to_rustfs(
+            cliente, rp, revision, "Nominas", &file_name, p,
+        ) {
+            Ok(_) => ok += 1,
             Err(e) => {
-                log::warn!("Error leyendo {} para RustFS: {}", p.display(), e);
+                log::warn!("Error subiendo {} a RustFS: {}", file_name, e);
                 err += 1;
             }
         }
@@ -181,10 +323,11 @@ pub fn refresh_nominas_upload_state(ui: &MainWindow, session: &NominasUploadSess
     // Calcular el ancestro común para obtener rutas relativas
     let common_base = common_ancestor(&staged_paths);
 
-    // Obtener componentes de la ruta RustFS desde AppData
-    let rustfs_cliente = d.get_selected_cliente_nombre().to_string();
-    let rustfs_rp = d.get_selected_rp_registro().to_string();
-    let rustfs_revision = d.get_selected_revision_nombre().to_string();
+    // Ruta RustFS desde el contexto fijado al abrir la vista de carga
+    let (rustfs_cliente, rustfs_rp, rustfs_revision) = match session.contexto.as_ref() {
+        Some(c) => (c.cliente_nombre.clone(), c.rp_registro.clone(), c.revision_nombre.clone()),
+        None => ("GENERAL".to_string(), "GENERAL".to_string(), "GENERAL".to_string()),
+    };
 
     let items: Vec<FileItemData> = staged_paths
         .iter()
@@ -471,6 +614,11 @@ pub fn wire_nominas_upload_callbacks(
     app_logic.on_open_nominas_carga(move || {
         let Some(win) = ui_weak.upgrade() else { return };
         let d = win.global::<AppData>();
+        let ctx = contexto_desde_app(&d, true);
+        {
+            let mut st = session_oc.lock().unwrap_or_else(|e| e.into_inner());
+            fijar_contexto(&d, &mut st, ctx);
+        }
         d.set_current_view(10);
         if let Some(ref pool) = pool_oc {
             let _ = load_nominas_upload_stats(&win, pool, &session_oc);
@@ -482,13 +630,7 @@ pub fn wire_nominas_upload_callbacks(
     let s1 = session.clone();
     app_logic.on_select_nominas_view_files(move || {
         let Some(win) = ui_weak.upgrade() else { return };
-        let files = rfd::FileDialog::new()
-            .set_title("Seleccionar Nóminas (XML, ZIP o RAR)")
-            .add_filter("Nóminas y Archivos Comprimidos", &["xml", "zip", "rar"])
-            .add_filter("Archivos XML", &["xml"])
-            .add_filter("Comprimidos ZIP / RAR", &["zip", "rar"])
-            .pick_files();
-        if let Some(paths) = files {
+        if let Some(paths) = pick_nominas_files() {
             add_files_to_session(&s1, paths);
             if let Ok(st) = s1.lock() {
                 refresh_nominas_upload_state(&win, &st);
@@ -501,21 +643,7 @@ pub fn wire_nominas_upload_callbacks(
     let s2 = session.clone();
     app_logic.on_select_nominas_view_folder(move || {
         let Some(win) = ui_weak.upgrade() else { return };
-        let folder = rfd::FileDialog::new()
-            .set_title("Seleccionar Carpeta con Nóminas (Búsqueda Recursiva)")
-            .pick_folder();
-        if let Some(folder_path) = folder {
-            let mut found = Vec::new();
-            for entry in walkdir::WalkDir::new(&folder_path).into_iter().flatten() {
-                if entry.file_type().is_file() {
-                    if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
-                        let e = ext.to_lowercase();
-                        if e == "xml" || e == "zip" || e == "rar" {
-                            found.push(entry.path().to_path_buf());
-                        }
-                    }
-                }
-            }
+        if let Some(found) = pick_nominas_carpeta() {
             add_files_to_session(&s2, found);
             if let Ok(st) = s2.lock() {
                 refresh_nominas_upload_state(&win, &st);
@@ -533,7 +661,7 @@ pub fn wire_nominas_upload_callbacks(
         let d = win.global::<AppData>();
 
         let paths: Vec<PathBuf> = {
-            let st = s_pg.lock().unwrap();
+            let st = s_pg.lock().unwrap_or_else(|e| e.into_inner());
             st.staged_paths.clone()
         };
         if paths.is_empty() {
@@ -547,25 +675,32 @@ pub fn wire_nominas_upload_callbacks(
         d.set_nominas_view_progress_fraction(0.02);
         d.set_nominas_view_progress_text("Iniciando procesamiento de nóminas...".into());
 
-        // Contexto de RustFS: la ruta de destino es
-        // correcciones/<empresa>/<registro patronal>/<revision>/Nominas/...
-        let rustfs_cliente = d.get_selected_cliente_nombre().to_string();
-        let rustfs_rp = d.get_selected_rp_registro().to_string();
-        let rustfs_revision = d.get_selected_revision_nombre().to_string();
-        let client_rfc = d.get_selected_cliente_rfc().to_string();
-        let revision_id = d.get_selected_revision_id().to_string();
-        let revision_id_parsed = Uuid::parse_str(&revision_id).expect("Revision ID inválido: debe seleccionar una revisión válida en la UI");
+        // Contexto fijado al abrir la vista: registro patronal (y revisión si aplica) y ruta RustFS
+        // correcciones/<empresa>/<registro patronal>/<revision|GENERAL>/Nominas/...
+        let ctx = s_pg.lock().unwrap_or_else(|e| e.into_inner()).contexto.clone();
+        let Some(ctx) = ctx else {
+            show_toast_message(&win, "Selecciona un Registro Patronal antes de procesar nóminas.");
+            d.set_nominas_view_is_processing(false);
+            return;
+        };
+        let rustfs_cliente = ctx.cliente_nombre.clone();
+        let rustfs_rp = ctx.rp_registro.clone();
+        let rustfs_revision = ctx.revision_nombre.clone();
+        let client_rfc = ctx.cliente_rfc.clone();
 
         let ui_w = ui_weak.clone();
         let session_w = s_pg.clone();
         let pool_w = pool_pg.clone();
-        let revision_id_w = revision_id_parsed;
-        let sync_revision_id: Option<Uuid> = Uuid::parse_str(&d.get_selected_revision_id()).ok();
+        let rp_id_w = ctx.id_registro_patronal;
+        let revision_id_w = ctx.id_revision;
 
         let rustfs_rp_cb = rustfs_rp.clone();
         let client_rfc_cb = client_rfc.clone();
 
-        std::thread::spawn(move || {
+        let ui_error_nv = ui_w.clone();
+        crate::proteccion::lanzar_hilo("nominas-vista", move || {
+        let resultado = crate::proteccion::ejecutar_protegido("procesamiento de nóminas", move ||{
+
             let temp_dir_handle = tempfile::Builder::new()
                 .prefix("docu_ffacd_nomview_")
                 .tempdir();
@@ -622,8 +757,12 @@ pub fn wire_nominas_upload_callbacks(
                 decision
             };
 
+            let destino = Some(crate::nominas::processor::DestinoNominas {
+                id_registro_patronal: Some(rp_id_w),
+                id_revision: revision_id_w,
+            });
             let res = crate::nominas::processor::process_nominas(
-                &paths, &temp_excel, &temp_dir, progress_cb, revision_id_w, rfc_arg, rp_arg, Some(&revisor),
+                &paths, &temp_excel, &temp_dir, progress_cb, destino, rfc_arg, rp_arg, Some(&revisor),
             );
 
             // Subida a RustFS de los archivos originales, conservando
@@ -648,38 +787,30 @@ pub fn wire_nominas_upload_callbacks(
                 }
             }
 
-            // Sincroniza en background el papel de trabajo de la
-            // revisión seleccionada (`reportes_nominas`): inserta las
-            // nóminas nuevas y marca como FUERA_ALCANCE las que ya no
-            // corresponden a las obras. No borra nada: las ediciones
-            // del analista y las nóminas sintéticas se conservan.
+            // Las nóminas pertenecen al registro patronal: sincroniza el papel de trabajo
+            // (`reportes_nominas`) de TODAS sus revisiones. Inserta las nuevas y marca como
+            // FUERA_ALCANCE las que ya no corresponden. No borra nada.
             let copy_msg: Option<String> = match res {
-                Ok(ref r) if r.valid_count > 0 => match sync_revision_id {
-                    None => None,
-                    Some(id_rev) => {
-                        if let Some(ref pool) = pool_w {
-                            if let Ok(mut client) = pool.get() {
-                                match crate::db::nominas_reporte::sync_reportes_nominas_revision(&mut client, id_rev) {
-                                    Ok(resumen) => Some(format!(
-                                        "Reporte de nóminas: {} nueva(s), {} fuera de alcance, {} reactivada(s).",
-                                        resumen.insertadas, resumen.a_fuera_alcance, resumen.a_activo
-                                    )),
-                                    Err(e) => {
-                                        log::warn!("Error sincronizando el reporte de nóminas: {}", e);
-                                        Some(format!(
-                                            "Error sincronizando el reporte de nóminas: {}",
-                                            e
-                                        ))
-                                    }
+                Ok(ref r) if r.valid_count > 0 => {
+                    if let Some(ref pool) = pool_w {
+                        if let Ok(mut client) = pool.get() {
+                            match crate::db::nominas_reporte::sync_reportes_nominas_registro_patronal(&mut client, rp_id_w) {
+                                Ok(resumen) => Some(format!(
+                                    "Reporte de nóminas: {} nueva(s), {} fuera de alcance, {} reactivada(s).",
+                                    resumen.insertadas, resumen.a_fuera_alcance, resumen.a_activo
+                                )),
+                                Err(e) => {
+                                    log::warn!("Error sincronizando el reporte de nóminas: {}", e);
+                                    Some(format!("Error sincronizando el reporte de nóminas: {}", e))
                                 }
-                            } else {
-                                Some("Sin conexión para sincronizar el reporte de nóminas.".to_string())
                             }
                         } else {
-                            Some("Base de datos no disponible para el reporte.".to_string())
+                            Some("Sin conexión para sincronizar el reporte de nóminas.".to_string())
                         }
+                    } else {
+                        Some("Base de datos no disponible para el reporte.".to_string())
                     }
-                },
+                }
                 _ => None,
             };
 
@@ -737,7 +868,7 @@ pub fn wire_nominas_upload_callbacks(
                         // Los archivos ya fueron procesados y guardados en BD;
                         // se retiran de la sesión y se pasa al estado 2.
                         {
-                            let mut st = session_final.lock().unwrap();
+                            let mut st = session_final.lock().unwrap_or_else(|e| e.into_inner());
                             st.staged_paths.clear();
                             st.saved_count = r.valid_count;
                             st.current_page = 0;
@@ -748,8 +879,8 @@ pub fn wire_nominas_upload_callbacks(
                         // Actualizar propiedades de navegación tras guardar nóminas
                         if let Some(ref pool) = pool_final {
                             if let Ok(mut client) = pool.get() {
-                                if let Ok((has_cedulas, has_nominas, has_liquidaciones, has_obras)) = 
-                                    crate::db::nominas_reporte::check_all_data_exists(&mut client, revision_id_w) {
+                                if let Some(Ok((has_cedulas, has_nominas, has_liquidaciones, has_obras))) = revision_id_w
+                                    .map(|rev_w| crate::db::nominas_reporte::check_all_data_exists(&mut client, rev_w)) {
                                     app_data.set_revision_has_cedulas(has_cedulas);
                                     app_data.set_revision_has_nominas(has_nominas);
                                     app_data.set_revision_has_liquidaciones(has_liquidaciones);
@@ -810,8 +941,8 @@ pub fn wire_nominas_upload_callbacks(
                             show_toast_message(&ui, &msg);
                             // Errores de captura pudieron crear empleados duplicados: avisar para corregirlos
                             if r.valid_count > 0 {
-                                if let Some(ref pool) = pool_final {
-                                    crate::duplicados_ui::revisar_tras_carga(ui.as_weak(), pool.clone(), revision_id_w);
+                                if let (Some(pool), Some(rev_w)) = (pool_final.as_ref(), revision_id_w) {
+                                    crate::duplicados_ui::revisar_tras_carga(ui.as_weak(), pool.clone(), rev_w);
                                 }
                             }
                         }
@@ -826,6 +957,35 @@ pub fn wire_nominas_upload_callbacks(
                 }
             });
         });
+        if let Err(msg) = resultado {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_error_nv.upgrade() {
+                    let app_data = ui.global::<AppData>();
+                    app_data.set_nominas_view_is_processing(false);
+                    app_data.set_nominas_view_progress_text(format!("Error: {}", msg).into());
+                    show_toast_message(&ui, &msg);
+                }
+            });
+        }
+        });
+    });
+
+    // Cargar nóminas desde la vista Revisiones (encabezado): el destino es el registro
+    // patronal y los archivos aplican a todas sus revisiones.
+    let ui_weak = main_window.as_weak();
+    let pool_rp_files = db_pool.clone();
+    let s_rp_files = session.clone();
+    app_logic.on_cargar_nominas_from_rp(move |rp_id| {
+        let Some(win) = ui_weak.upgrade() else { return };
+        cargar_nominas_desde_rp(&win, &s_rp_files, pool_rp_files.as_ref(), rp_id.as_str(), false);
+    });
+
+    let ui_weak = main_window.as_weak();
+    let pool_rp_folder = db_pool.clone();
+    let s_rp_folder = session.clone();
+    app_logic.on_cargar_nominas_folder_from_rp(move |rp_id| {
+        let Some(win) = ui_weak.upgrade() else { return };
+        cargar_nominas_desde_rp(&win, &s_rp_folder, pool_rp_folder.as_ref(), rp_id.as_str(), true);
     });
 
     // Eliminar un archivo
@@ -901,14 +1061,15 @@ pub fn wire_nominas_upload_callbacks(
     // "Borrar Todo": abre el modal de confirmación con el conteo de la revisión seleccionada
     let ui_weak = main_window.as_weak();
     let pool_solicitar = db_pool.clone();
+    let s_sol = session.clone();
     app_logic.on_solicitar_borrar_todas_nominas(move || {
         let Some(win) = ui_weak.upgrade() else { return };
         let d = win.global::<AppData>();
 
-        let revision_id = d.get_selected_revision_id().to_string();
-        let revision_nombre = d.get_selected_revision_nombre().to_string();
-        let Ok(id_revision) = Uuid::parse_str(&revision_id) else {
-            show_toast_message(&win, "Selecciona una revisión para borrar sus nóminas.");
+        // Borrar es por revisión: solo disponible si la carga se abrió desde una revisión.
+        let ctx = s_sol.lock().unwrap_or_else(|e| e.into_inner()).contexto.clone();
+        let Some((id_revision, revision_nombre)) = ctx.and_then(|c| c.id_revision.map(|rev| (rev, c.revision_nombre))) else {
+            show_toast_message(&win, "Para borrar nóminas, entra a la carga desde una revisión (Registros de Obras).");
             return;
         };
 
@@ -957,16 +1118,21 @@ pub fn wire_nominas_upload_callbacks(
         let Some(win) = ui_weak.upgrade() else { return };
         let d = win.global::<AppData>();
 
-        let Ok(id_revision) = Uuid::parse_str(&d.get_selected_revision_id()) else {
-            show_toast_message(&win, "Selecciona una revisión para borrar sus nóminas.");
+        let ctx = s_del.lock().unwrap_or_else(|e| e.into_inner()).contexto.clone();
+        let Some(ctx) = ctx else {
+            show_toast_message(&win, "Para borrar nóminas, entra a la carga desde una revisión (Registros de Obras).");
+            return;
+        };
+        let Some(id_revision) = ctx.id_revision else {
+            show_toast_message(&win, "Para borrar nóminas, entra a la carga desde una revisión (Registros de Obras).");
             return;
         };
         d.set_show_delete_all_nominas_modal(false);
 
         // Contexto de RustFS para mover los archivos a Trash
-        let rf_cliente = d.get_selected_cliente_nombre().to_string();
-        let rf_rp = d.get_selected_rp_registro().to_string();
-        let rf_revision = d.get_selected_revision_nombre().to_string();
+        let rf_cliente = ctx.cliente_nombre.clone();
+        let rf_rp = ctx.rp_registro.clone();
+        let rf_revision = ctx.revision_nombre.clone();
 
         show_toast_message(&win, "Eliminando las nóminas de la revisión...");
 
@@ -1017,7 +1183,7 @@ pub fn wire_nominas_upload_callbacks(
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_final.upgrade() else { return };
                 {
-                    let mut st = session_final.lock().unwrap();
+                    let mut st = session_final.lock().unwrap_or_else(|e| e.into_inner());
                     st.staged_paths.clear();
                     st.saved_count = 0;
                     st.current_page = 0;
@@ -1035,4 +1201,54 @@ pub fn wire_nominas_upload_callbacks(
             });
         });
     });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contexto(con_revision: bool) -> ContextoCargaNominas {
+        ContextoCargaNominas {
+            id_registro_patronal: Uuid::from_u128(1),
+            id_revision: if con_revision { Some(Uuid::from_u128(2)) } else { None },
+            cliente_nombre: "CLIENTE DE PRUEBA".to_string(),
+            cliente_rfc: "XAXX010101000".to_string(),
+            rp_registro: "A1234567890".to_string(),
+            revision_nombre: if con_revision { "Revisión 1".to_string() } else { "GENERAL".to_string() },
+        }
+    }
+
+    #[test]
+    fn texto_contexto_con_y_sin_revision() {
+        assert_eq!(
+            texto_contexto(&contexto(true)),
+            "Registro Patronal A1234567890 · Revisión Revisión 1"
+        );
+        assert_eq!(
+            texto_contexto(&contexto(false)),
+            "Registro Patronal A1234567890 · todas sus revisiones"
+        );
+    }
+
+    #[test]
+    fn cambiar_contexto_limpia_pendientes_y_mismo_contexto_no() {
+        let mut st = NominasUploadSessionState::default();
+        st.staged_paths.push(PathBuf::from("a.xml"));
+        st.saved_count = 3;
+        st.current_page = 2;
+
+        // Primer contexto fijado: cambia y limpia.
+        assert!(aplicar_contexto(&mut st, Some(contexto(false))));
+        assert!(st.staged_paths.is_empty());
+        assert_eq!(st.saved_count, 0);
+        assert_eq!(st.current_page, 0);
+
+        // Mismo contexto: no cambia y conserva los pendientes.
+        st.staged_paths.push(PathBuf::from("b.xml"));
+        assert!(!aplicar_contexto(&mut st, Some(contexto(false))));
+        assert_eq!(st.staged_paths.len(), 1);
+
+        // Otro contexto (con revisión): cambia y limpia.
+        assert!(aplicar_contexto(&mut st, Some(contexto(true))));
+        assert!(st.staged_paths.is_empty());
+    }
 }

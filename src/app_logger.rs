@@ -141,6 +141,22 @@ fn get_log_dir() -> PathBuf {
     PathBuf::from("logs")
 }
 
+/// Registra un pánico de forma SÍNCRONA en el archivo de log y en stderr.
+/// No usa el canal asíncrono porque en un cierre inesperado no se vaciaría.
+pub fn registrar_panic(mensaje: &str) {
+    let linea = format!(
+        "{} [PANIC] {}\n",
+        Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
+        mensaje
+    );
+    eprintln!("{}", linea.trim_end());
+    let ruta = get_log_dir().join("docu_ffacd.log");
+    if let Ok(mut archivo) = OpenOptions::new().append(true).create(true).open(ruta) {
+        let _ = archivo.write_all(linea.as_bytes());
+        let _ = archivo.flush();
+    }
+}
+
 fn run_logger_worker(receiver: Receiver<AppLogMessage>) {
     let log_dir = get_log_dir();
     let current_log_path = log_dir.join("docu_ffacd.log");

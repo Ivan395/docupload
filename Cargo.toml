@@ -25,7 +25,7 @@ roxmltree = "0.21"
 rust_xlsxwriter = "0.95"
 unidecode = "0.3"
 walkdir = "2.5"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "2.2", default-features = false, features = ["deflate", "deflate64"] }
 reqwest = { version = "0.12", features = ["blocking", "rustls-tls"], default-features = false }
 rfd = "0.15"
 tempfile = "3"

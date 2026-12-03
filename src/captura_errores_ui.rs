@@ -180,6 +180,44 @@ fn pasos() -> Vec<(&'static str, Accion)> {
             &form_errors::describir_error("[23503] update or delete on table \"clientes\" violates foreign key constraint"),
         );
     })));
+    v.push(("10_revisiones_boton_cargar_nominas", Box::new(|w: &MainWindow| {
+        let a = w.global::<AppData>();
+        a.set_show_system_error_modal(false);
+        a.set_duplicados_aviso_visible(false);
+        a.set_current_view(3);
+    })));
+    v.push(("11_modal_cargar_nominas", Box::new(|w: &MainWindow| {
+        w.global::<AppData>().set_show_cargar_nominas_modal(true);
+    })));
+    v.push(("12_carga_nominas_contexto_rp", Box::new(|w: &MainWindow| {
+        let a = w.global::<AppData>();
+        a.set_show_cargar_nominas_modal(false);
+        a.set_nominas_upload_access_allowed(true);
+        a.set_nominas_upload_contexto("Registro Patronal Y5839210104 · todas sus revisiones".into());
+        a.set_current_view(10);
+    })));
+    v.push(("13_no_procesados_motivo_largo", Box::new(|w: &MainWindow| {
+        let a = w.global::<AppData>();
+        let item = |i: usize, reason: &str| UnprocessedItemData {
+            category: if i % 2 == 0 { "NÓMINA".into() } else { "CÉDULA".into() },
+            filename: format!("archivo_{i:05}.xml").into(),
+            uuid: if i % 2 == 0 { "3F2504E0-4F89-11D3-9A0C-0305E82C3301".into() } else { "".into() },
+            reason: reason.into(),
+            is_sat_error: false,
+        };
+        let largo = "Error interno (parseo XML): el atributo Antiguedad tiene un formato no reconocido. ".repeat(6);
+        let mut items = vec![
+            item(0, "CFDI cancelado ante el SAT."),
+            item(1, &largo),
+            item(2, "Error en estructura XML / lectura: unexpected end of file"),
+        ];
+        items.extend((3..2000).map(|i| item(i, "No encontrado en el SAT.")));
+        a.set_unprocessed_items(ModelRc::new(VecModel::from(items)));
+        a.set_has_results(true);
+        a.set_current_view(0);
+        // El panel de resultados queda debajo de la vista inicial: se agranda la ventana para verlo.
+        w.window().set_size(slint::LogicalSize::new(1440.0, 1700.0));
+    })));
     v
 }
 

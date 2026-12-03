@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, ListView } from "std-widgets.slint";
 import { FormatBadge, ClickableFileItem } from "common.slint";
 import { FileItemData } from "models.slint";
 
@@ -443,16 +443,17 @@ export component UploadCard inherits Rectangle {
             border-color: #e2e8f0;
             clip: true;
 
-            ScrollView {
+            // ListView virtualiza: solo instancia los elementos visibles (con miles de archivos no se congela)
+            ListView {
                 width: 100%;
-                content-width: self.width;
                 height: 100%;
 
-                VerticalLayout {
-                    padding: 8px;
-                    spacing: 5px;
-
-                    for file[idx] in root.files : ClickableFileItem {
+                for file[idx] in root.files : Rectangle {
+                    height: 61px; // 56px del item + 5px de separación
+                    ClickableFileItem {
+                        x: 8px;
+                        y: 3px;
+                        width: parent.width - 16px;
                         filename: file.filename;
                         filesize: file.filesize;
                         extension: file.extension;
