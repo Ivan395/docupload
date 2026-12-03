@@ -37,6 +37,7 @@
 // Comentario
 
 pub mod app_logger;
+pub mod proteccion;
 pub mod archives;
 pub mod calendario_view_logic;
 pub mod cedulas;
@@ -76,6 +77,7 @@ mod duplicados_ui;
 mod pruebas_golden_excel;
 #[cfg(test)] mod captura_ui;
 #[cfg(test)] mod captura_errores_ui;
+#[cfg(test)] mod pruebas_estres_carga;
 
 use crate::calendario_view_logic::*;
 use crate::db::{create_pool, ensure_schema, DbPool, CedulasDbStats};
@@ -1194,41 +1196,43 @@ fn spawn_nominas_worker(
         }
     }
 
-    let (nom_client_nom, nom_rp_reg, nom_rev_nom, nom_rev_id, nom_client_rfc) = if let Some(ui) = ui_weak.upgrade() {
+    let (nom_client_nom, nom_rp_reg, nom_rev_nom, nom_rev_id, nom_client_rfc, nom_rp_id) = if let Some(ui) = ui_weak.upgrade() {
         let app_data = ui.global::<AppData>();
         let c = app_data.get_selected_cliente_nombre().to_string();
         let rp = app_data.get_selected_rp_registro().to_string();
         let r = app_data.get_selected_revision_nombre().to_string();
         let rfc = app_data.get_selected_cliente_rfc().to_string();
         let rev_id_str = app_data.get_selected_revision_id().to_string();
-        let rev_id = Uuid::parse_str(&rev_id_str).expect("Revision ID inválido: debe seleccionar una revisión válida en la UI");
+        let rev_id = Uuid::parse_str(&rev_id_str).ok();
+        let rp_id = Uuid::parse_str(&app_data.get_selected_rp_id().to_string()).ok();
         (
             if c.is_empty() || c == "Todos los Clientes" { "GENERAL".to_string() } else { c },
             if rp.is_empty() { "GENERAL".to_string() } else { rp },
             if r.is_empty() { "GENERAL".to_string() } else { r },
             rev_id,
             rfc,
+            rp_id,
         )
     } else {
-        ("GENERAL".to_string(), "GENERAL".to_string(), "GENERAL".to_string(), Uuid::now_v7(), String::new())
+        ("GENERAL".to_string(), "GENERAL".to_string(), "GENERAL".to_string(), None, String::new(), None)
     };
 
     let ui_w = ui_weak.clone();
     let pool_for_update = pool_opt.clone();
-    thread::spawn(move || {
-        // Subir nóminas a RustFS (Docker S3)
+    let ui_error = ui_weak.clone();
+    crate::proteccion::lanzar_hilo("auditoria-nominas", move || {
+        let resultado = crate::proteccion::ejecutar_protegido("auditoría de nóminas", move || {
+        // Subir nóminas a RustFS (Docker S3), en streaming sin cargar cada archivo en RAM
         for path in &nominas_paths {
             if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
-                if let Ok(data) = fs::read(path) {
-                    let _ = crate::rustfs::upload_file_to_rustfs(
-                        &nom_client_nom,
-                        &nom_rp_reg,
-                        &nom_rev_nom,
-                        "Nominas",
-                        fname,
-                        &data,
-                    );
-                }
+                let _ = crate::rustfs::upload_path_to_rustfs(
+                    &nom_client_nom,
+                    &nom_rp_reg,
+                    &nom_rev_nom,
+                    "Nominas",
+                    fname,
+                    path,
+                );
             }
         }
 
@@ -1258,7 +1262,7 @@ fn spawn_nominas_worker(
             let msg_str = msg.to_string();
 
             let should_update = {
-                let mut lt = last_time.lock().unwrap();
+                let mut lt = last_time.lock().unwrap_or_else(|e| e.into_inner());
                 if lt.elapsed() >= std::time::Duration::from_millis(50) || current == total || current <= 1 {
                     *lt = std::time::Instant::now();
                     true
@@ -1281,7 +1285,28 @@ fn spawn_nominas_worker(
 
         let exp_rfc_opt = if !nom_client_rfc.trim().is_empty() { Some(nom_client_rfc.as_str()) } else { None };
         let exp_rp_opt = if nom_rp_reg != "GENERAL" && !nom_rp_reg.trim().is_empty() { Some(nom_rp_reg.as_str()) } else { None };
-        let res = nominas::processor::process_nominas(&nominas_paths, &nominas_out_path, &temp_dir, progress_cb, nom_rev_id, exp_rfc_opt, exp_rp_opt, None);
+        // Las nóminas pertenecen al registro patronal. Sin RP ni revisión no hay destino (solo Excel).
+        let destino = if nom_rp_id.is_none() && nom_rev_id.is_none() {
+            None
+        } else {
+            Some(nominas::processor::DestinoNominas { id_registro_patronal: nom_rp_id, id_revision: nom_rev_id })
+        };
+        let res = nominas::processor::process_nominas(&nominas_paths, &nominas_out_path, &temp_dir, progress_cb, destino, exp_rfc_opt, exp_rp_opt, None);
+
+        // Tras guardar, sincroniza el papel de trabajo de TODAS las revisiones del registro patronal.
+        if let (Some(rp), Ok(outcome)) = (nom_rp_id, res.as_ref()) {
+            if outcome.guardado_en_bd {
+                match pool_for_update.as_ref().map(|p| p.get()) {
+                    Some(Ok(mut client)) => {
+                        if let Err(e) = crate::db::nominas_reporte::sync_reportes_nominas_registro_patronal(&mut client, rp) {
+                            log::warn!("No se pudo sincronizar el papel de trabajo de nóminas del RP {}: {}", rp, e);
+                        }
+                    }
+                    Some(Err(e)) => log::warn!("Sin conexión para sincronizar nóminas del RP {}: {}", rp, e),
+                    None => {}
+                }
+            }
+        }
 
         let ui_event = ui_w.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -1347,7 +1372,14 @@ fn spawn_nominas_worker(
                         }
                         app_data.set_unprocessed_items(ModelRc::new(VecModel::from(current_unproc)));
 
-                        show_toast_message(&ui, &format!("¡Nóminas procesadas: {} válidas!", outcome.valid_count));
+                        let aviso_bd = if outcome.guardado_en_bd || outcome.valid_count == 0 {
+                            String::new()
+                        } else if let Some(ref err) = outcome.error_guardado {
+                            format!(" (no se guardaron en la base de datos: {})", err)
+                        } else {
+                            " (no se guardaron en la base de datos: selecciona un Registro Patronal)".to_string()
+                        };
+                        show_toast_message(&ui, &format!("¡Nóminas procesadas: {} válidas!{}", outcome.valid_count, aviso_bd));
                         if let Some(ref p) = pool_for_update {
                             load_clientes_ui(&ui, p);
                             update_global_stats(&ui, p);
@@ -1361,6 +1393,18 @@ fn spawn_nominas_worker(
                 }
             }
         });
+        });
+        if let Err(msg) = resultado {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_error.upgrade() {
+                    let app_data = ui.global::<AppData>();
+                    app_data.set_nominas_is_processing(false);
+                    app_data.set_is_processing(app_data.get_cedulas_is_processing());
+                    app_data.set_nominas_progress_text(format!("Error: {}", msg).into());
+                    show_toast_message(&ui, &msg);
+                }
+            });
+        }
     });
 }
 
@@ -1396,7 +1440,9 @@ fn spawn_cedulas_worker(
 
     let ui_w = ui_weak.clone();
     let pool_for_update = pool_opt.clone();
-    thread::spawn(move || {
+    let ui_error = ui_weak.clone();
+    crate::proteccion::lanzar_hilo("auditoria-cedulas", move || {
+        let resultado = crate::proteccion::ejecutar_protegido("auditoría de cédulas", move || {
         let temp_dir_handle = tempfile::Builder::new()
             .prefix("docu_ffacd_ced_")
             .tempdir();
@@ -1423,7 +1469,7 @@ fn spawn_cedulas_worker(
             let msg_str = msg.to_string();
 
             let should_update = {
-                let mut lt = last_time.lock().unwrap();
+                let mut lt = last_time.lock().unwrap_or_else(|e| e.into_inner());
                 if lt.elapsed() >= std::time::Duration::from_millis(50) || current == total || current <= 1 {
                     *lt = std::time::Instant::now();
                     true
@@ -1524,6 +1570,18 @@ fn spawn_cedulas_worker(
                 }
             }
         });
+        });
+        if let Err(msg) = resultado {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_error.upgrade() {
+                    let app_data = ui.global::<AppData>();
+                    app_data.set_cedulas_is_processing(false);
+                    app_data.set_is_processing(app_data.get_nominas_is_processing());
+                    app_data.set_cedulas_progress_text(format!("Error: {}", msg).into());
+                    show_toast_message(&ui, &msg);
+                }
+            });
+        }
     });
 }
 
@@ -1946,7 +2004,10 @@ fn handle_cedulas_upload_and_inspect(
         }
     });
 
+    let ui_error_up = ui_weak.clone();
     get_tokio_handle().spawn_blocking(move || {
+        let resultado = crate::proteccion::ejecutar_protegido("carga de cédulas", move ||{
+
         let mut c_nom = cliente_nombre;
         let mut r_reg = rp_registro;
         let mut rev_nom = revision_nombre;
@@ -2304,7 +2365,7 @@ fn handle_cedulas_upload_and_inspect(
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
                 {
-                    let mut sess = session_clone.lock().unwrap();
+                    let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                     sess.current_revision_id = Some(revision_id.clone());
                     sess.files = final_cards;
                     sess.pending_staging_batch_id = Some(batch_id);
@@ -2348,6 +2409,16 @@ fn handle_cedulas_upload_and_inspect(
                 }
             }
         });
+        });
+        if let Err(msg) = resultado {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_error_up.upgrade() {
+                    let app_data = ui.global::<AppData>();
+                    app_data.set_cedulas_view_is_processing(false);
+                    show_toast_message(&ui, &msg);
+                }
+            });
+        }
     });
 }
 
@@ -2372,7 +2443,7 @@ fn spawn_cedulas_view_worker(
     ) = {
         let Some(ui) = ui_weak.upgrade() else { return; };
         let app_data = ui.global::<AppData>();
-        let mut session = session_arc.lock().unwrap();
+        let mut session = session_arc.lock().unwrap_or_else(|e| e.into_inner());
         let c_nom = app_data.get_selected_cliente_nombre().to_string();
         let rp = app_data.get_selected_rp_registro().to_string();
         let rp_id_sel = app_data.get_selected_rp_id().to_string();
@@ -2463,7 +2534,10 @@ fn spawn_cedulas_view_worker(
         }
     });
 
+    let ui_error_view = ui_weak.clone();
     get_tokio_handle().spawn_blocking(move || {
+        let resultado = crate::proteccion::ejecutar_protegido("vista de cédulas", move ||{
+
 
         let temp_dir_handle = tempfile::Builder::new()
             .prefix("docu_ffacd_cedview_")
@@ -2682,7 +2756,7 @@ fn spawn_cedulas_view_worker(
                                 let session_c = session_w.clone();
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(ui) = ui_c.upgrade() {
-                                        let mut sess = session_c.lock().unwrap();
+                                        let mut sess = session_c.lock().unwrap_or_else(|e| e.into_inner());
                                         sess.files = cards;
                                         if let Some((db_audit, db_businesses, _)) = committed {
                                             sess.audit_res = Some(db_audit);
@@ -2972,7 +3046,7 @@ fn spawn_cedulas_view_worker(
                     let session_err = session_w.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_err.upgrade() {
-                            let mut sess = session_err.lock().unwrap();
+                            let mut sess = session_err.lock().unwrap_or_else(|e| e.into_inner());
                             sess.files = existing_committed_cards;
                             if let Some((db_audit, db_businesses, _)) = committed_db_opt {
                                 sess.audit_res = Some(db_audit);
@@ -3035,7 +3109,7 @@ fn spawn_cedulas_view_worker(
                         let is_all_failed = final_audit.validos_sua == 0 || final_businesses.is_empty();
                         if is_all_failed {
                             {
-                                let mut sess = session_final.lock().unwrap();
+                                let mut sess = session_final.lock().unwrap_or_else(|e| e.into_inner());
                                 reset_cedulas_ui_to_state_zero(&ui, &mut sess);
                             }
                             let app_data = ui.global::<AppData>();
@@ -3066,7 +3140,7 @@ fn spawn_cedulas_view_worker(
                         }
 
                         {
-                            let mut sess = session_final.lock().unwrap();
+                            let mut sess = session_final.lock().unwrap_or_else(|e| e.into_inner());
                             let bad_names: HashSet<String> = mismatch_report.items.iter().map(|it| it.filename.clone()).collect();
                             sess.files.retain(|f| !bad_names.contains(&f.filename));
                             sess.audit_res = Some(final_audit);
@@ -3292,7 +3366,7 @@ fn spawn_cedulas_view_worker(
 
                         if is_client_mismatch {
                             {
-                                let mut sess = session_err.lock().unwrap();
+                                let mut sess = session_err.lock().unwrap_or_else(|e| e.into_inner());
                                 reset_cedulas_ui_to_state_zero(&ui, &mut sess);
                             }
                             let ui_items: Vec<crate::MismatchDetailItem> = mismatch_report.items.into_iter().map(|it| crate::MismatchDetailItem {
@@ -3320,6 +3394,16 @@ fn spawn_cedulas_view_worker(
                     }
                 });
             }
+        }
+        });
+        if let Err(msg) = resultado {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_error_view.upgrade() {
+                    let app_data = ui.global::<AppData>();
+                    app_data.set_cedulas_view_is_processing(false);
+                    show_toast_message(&ui, &msg);
+                }
+            });
         }
     });
 }
@@ -3461,7 +3545,7 @@ fn sync_and_load_cedulas_view_data(
         .collect();
 
     // 4. Actualizar sesión y componentes Slint UI
-    let mut sess = session_arc.lock().unwrap();
+    let mut sess = session_arc.lock().unwrap_or_else(|e| e.into_inner());
     sess.current_rp_id = Some(effective_rp_id.clone());
     sess.current_revision_id = Some(target_id.to_string());
     sess.files = rustfs_files;
@@ -3610,7 +3694,7 @@ fn handle_confirmar_borrar_todas_cedulas(
 
                 // Reset session and UI state to State 0
                 {
-                    let mut session = session_clone.lock().unwrap();
+                    let mut session = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                     reset_cedulas_ui_to_state_zero(&ui, &mut session);
                 }
 
@@ -3634,7 +3718,7 @@ fn handle_descargar_cedulas_excel(
     session_arc: &Arc<Mutex<CedulasViewState>>,
 ) {
     let (audit_opt, businesses) = {
-        let session = session_arc.lock().unwrap();
+        let session = session_arc.lock().unwrap_or_else(|e| e.into_inner());
         (session.audit_res.clone(), session.businesses.clone())
     };
 
@@ -3696,6 +3780,26 @@ fn ensure_linux_desktop_integration() {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    std::panic::set_hook(Box::new(|info| {
+        let hilo = std::thread::current().name().unwrap_or("sin nombre").to_string();
+        let ubicacion = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "ubicación desconocida".to_string());
+        let payload = info.payload();
+        let mensaje_payload = if let Some(s) = payload.downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "payload desconocido".to_string()
+        };
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let mensaje = format!(
+            "hilo '{hilo}' en {ubicacion}: {mensaje_payload}\nBacktrace:\n{backtrace}"
+        );
+        crate::app_logger::registrar_panic(&mensaje);
+    }));
     crate::app_logger::init_app_logger();
     crate::deps_check::verificar_dependencias_sistema();
     let _ = slint::set_xdg_app_id("docu_ffacd");
@@ -4011,8 +4115,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     &format!("{} archivos elegidos", paths.len()),
                 );
                 let mut list = nominas_list_clone.borrow_mut();
+                // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
+                let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
                 for p in paths {
-                    if !list.iter().any(|existing| existing.path == p) {
+                    if existentes.insert(p.clone()) {
                         list.push(create_file_entry(p));
                     }
                 }
@@ -4053,8 +4159,10 @@ fn main() -> Result<(), slint::PlatformError> {
 
                 let mut list = nominas_list_clone.borrow_mut();
                 let initial_len = list.len();
+                // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
+                let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
                 for p in found_paths {
-                    if !list.iter().any(|existing| existing.path == p) {
+                    if existentes.insert(p.clone()) {
                         list.push(create_file_entry(p));
                     }
                 }
@@ -4103,8 +4211,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     &format!("{} archivos elegidos", paths.len()),
                 );
                 let mut list = cedulas_list_clone.borrow_mut();
+                // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
+                let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
                 for p in paths {
-                    if !list.iter().any(|existing| existing.path == p) {
+                    if existentes.insert(p.clone()) {
                         list.push(create_file_entry(p));
                     }
                 }
@@ -4145,8 +4255,10 @@ fn main() -> Result<(), slint::PlatformError> {
 
                 let mut list = cedulas_list_clone.borrow_mut();
                 let initial_len = list.len();
+                // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
+                let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
                 for p in found_paths {
-                    if !list.iter().any(|existing| existing.path == p) {
+                    if existentes.insert(p.clone()) {
                         list.push(create_file_entry(p));
                     }
                 }
@@ -4771,13 +4883,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 if view_idx == 6 {
                     let effective_rp = if !rp_id.is_empty() { rp_id.clone() } else { app_data.get_selected_rp_id().to_string() };
                     let need_load = {
-                        let sess = cedulas_session_clone.lock().unwrap();
+                        let sess = cedulas_session_clone.lock().unwrap_or_else(|e| e.into_inner());
                         !effective_rp.is_empty() && (sess.audit_res.is_none() || sess.current_rp_id.as_deref() != Some(&effective_rp) || sess.files.is_empty())
                     };
                     if need_load {
                         sync_and_load_cedulas_view_data(&ui, &pool_clone, &cedulas_session_clone, &effective_rp);
                     } else {
-                        let mut sess = cedulas_session_clone.lock().unwrap();
+                        let mut sess = cedulas_session_clone.lock().unwrap_or_else(|e| e.into_inner());
                         if sess.audit_res.is_some() {
                             update_cedulas_view_file_list_ui(&ui, &sess);
                             update_cedulas_audit_view_ui(&ui, &mut sess);
@@ -4958,7 +5070,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let app_data = ui.global::<AppData>();
                 let prev_rev_id = app_data.get_selected_revision_id().to_string();
                 if prev_rev_id != rev_id.as_str() {
-                    let mut sess = cedulas_session_clone.lock().unwrap();
+                    let mut sess = cedulas_session_clone.lock().unwrap_or_else(|e| e.into_inner());
                     reset_cedulas_ui_to_state_zero(&ui, &mut sess);
                 }
                 app_data.set_selected_revision_id(rev_id.clone());
@@ -5150,7 +5262,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 app_data.set_rev_form_fecha_entrega_imss(format_date_opt(r.fecha_entrega_imss).into());
                                 app_data.set_rev_form_fecha_aprobacion_imss(format_date_opt(r.fecha_aprobacion_imss).into());
 
-                                let holidays_set = holidays_clone.read().unwrap();
+                                let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
                                 let f_max_aprob = if let Some(d_ent) = r.fecha_entrega_imss {
                                     Some(add_business_days(d_ent, 15, Some(&*holidays_set)))
                                 } else if let Some(d_aprob) = r.fecha_aprobacion_imss {
@@ -5317,7 +5429,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         None
                     };
 
-                    let holidays_set = holidays_clone.read().unwrap();
+                    let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
                     let d_aprob = parse_date_opt(f_aprob_imss.as_str());
                     let d_max_ent_rev = parse_date_opt(f_max_ent_rev.as_str())
                         .or_else(|| d_aprob.map(|d| add_business_days(d, 40, Some(&*holidays_set))));
@@ -5517,7 +5629,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 if let Some(d) = parse_date_opt(date_str.as_str()) {
-                    let holidays_set = holidays_clone.read().unwrap();
+                    let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
                     let max_aprob = add_business_days(d, 15, Some(&*holidays_set));
                     app_data.set_rev_form_fecha_max_aprobacion_imss(format_date_opt(Some(max_aprob)).into());
                 } else {
@@ -5534,7 +5646,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 if let Some(d) = parse_date_opt(date_str.as_str()) {
-                    let holidays_set = holidays_clone.read().unwrap();
+                    let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
                     // 1. 40 días hábiles para Fecha Máxima Entrega Revisión (a partir del día siguiente)
                     let max_ent_rev = add_business_days(d, 40, Some(&*holidays_set));
                     app_data.set_rev_form_fecha_max_entrega_rev(format_date_opt(Some(max_ent_rev)).into());
@@ -5564,7 +5676,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 if let Some(d) = parse_date_opt(date_str.as_str()) {
-                    let holidays_set = holidays_clone.read().unwrap();
+                    let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
                     // 120 días hábiles para Fecha Máxima Entrega IMSS (sin fines de semana ni días festivos)
                     let max_ent_imss = add_business_days(d, 120, Some(&*holidays_set));
                     app_data.set_rev_form_fecha_max_entrega_imss(format_date_opt(Some(max_ent_imss)).into());
@@ -5583,7 +5695,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let app_data = ui.global::<AppData>();
                 let f_max_str = app_data.get_rev_form_fecha_max_entrega_rev().to_string();
                 if let Some(d_max) = parse_date_opt(&f_max_str) {
-                    let holidays_set = holidays_clone.read().unwrap();
+                    let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
                     let ent_pror = add_business_days(d_max, 10, Some(&*holidays_set));
                     app_data.set_rev_form_fecha_entrega_con_prorroga(format_date_opt(Some(ent_pror)).into());
                 }
@@ -5827,7 +5939,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if next {
                     let f_max_str = app_data.get_rev_form_fecha_max_entrega_rev().to_string();
                     if let Some(d_max) = parse_date_opt(&f_max_str) {
-                        let holidays_set = holidays_clone.read().unwrap();
+                        let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
                         let ent_pror = add_business_days(d_max, 10, Some(&*holidays_set));
                         app_data.set_rev_form_fecha_entrega_con_prorroga(format_date_opt(Some(ent_pror)).into());
                     }
@@ -7310,7 +7422,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         app_logic.on_remove_cedula_view_file(move |file_id| {
             let id_str = file_id.as_str();
-            let mut sess = session_clone.lock().unwrap();
+            let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
             let target_file = sess.files.iter().find(|f| f.id == id_str).cloned();
             sess.files.retain(|f| f.id != id_str);
 
@@ -7456,7 +7568,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         app_logic.on_cedulas_cambiar_pagina(move |page_num| {
             if let Some(ui) = ui_weak.upgrade() {
-                let mut sess = session_clone.lock().unwrap();
+                let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                 sess.current_page = page_num as usize;
                 render_cedulas_details_page_ui(&ui, &sess);
             }
@@ -7469,7 +7581,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         app_logic.on_cedulas_filtrar_busqueda(move |query| {
             if let Some(ui) = ui_weak.upgrade() {
-                let mut sess = session_clone.lock().unwrap();
+                let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                 sess.search_query = query.to_string();
                 apply_cedulas_details_filtering(&mut sess);
                 render_cedulas_details_page_ui(&ui, &sess);
@@ -7483,7 +7595,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         app_logic.on_cedulas_filtrar_mes(move |mes_idx| {
             if let Some(ui) = ui_weak.upgrade() {
-                let mut sess = session_clone.lock().unwrap();
+                let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                 sess.mes_filter_idx = mes_idx as usize;
                 apply_cedulas_details_filtering(&mut sess);
                 render_cedulas_details_page_ui(&ui, &sess);
@@ -7497,7 +7609,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         app_logic.on_cedulas_filtrar_obra(move |obra_idx| {
             if let Some(ui) = ui_weak.upgrade() {
-                let mut sess = session_clone.lock().unwrap();
+                let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                 sess.obra_filter_idx = obra_idx as usize;
                 apply_cedulas_details_filtering(&mut sess);
                 render_cedulas_details_page_ui(&ui, &sess);
@@ -7523,7 +7635,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     show_toast_message(&ui, "Vista de cédulas y documentos actualizada desde RustFS y base de datos.");
                 } else {
-                    let mut sess = session_clone.lock().unwrap();
+                    let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                     if sess.audit_res.is_some() {
                         update_cedulas_audit_view_ui(&ui, &mut sess);
                     } else {
@@ -7639,13 +7751,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 let target_id = if !rp_id.is_empty() { rp_id } else { rev_id };
 
                 let need_load = {
-                    let sess = cedulas_session_clone.lock().unwrap();
+                    let sess = cedulas_session_clone.lock().unwrap_or_else(|e| e.into_inner());
                     !target_id.is_empty() && (sess.audit_res.is_none() || sess.current_rp_id.as_deref() != Some(&target_id) || sess.files.is_empty())
                 };
                 if need_load {
                     sync_and_load_cedulas_view_data(&ui, &pool_clone, &cedulas_session_clone, &target_id);
                 } else {
-                    let mut sess = cedulas_session_clone.lock().unwrap();
+                    let mut sess = cedulas_session_clone.lock().unwrap_or_else(|e| e.into_inner());
                     if sess.audit_res.is_some() {
                         update_cedulas_view_file_list_ui(&ui, &sess);
                         update_cedulas_audit_view_ui(&ui, &mut sess);
@@ -7721,7 +7833,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_show_cedulas_overwrite_confirm_modal(false);
                 let n_archivos = {
-                    let mut sess = session_clone.lock().unwrap();
+                    let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                     sess.pending_overwrite_months.clear();
                     sess.pending_overwrite_old_files.clear();
                     // En fusión los PDFs previos siguen vigentes: vuelven a la lista y a la auditoría
@@ -7744,7 +7856,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = ui_weak.upgrade() else { return; };
             ui.global::<AppData>().set_show_cedulas_overwrite_confirm_modal(false);
             let (batch_opt, ctx_opt) = {
-                let mut sess = session_clone.lock().unwrap();
+                let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                 let batch = sess.pending_staging_batch_id.take();
                 for p in std::mem::take(&mut sess.pending_staged_local_paths) {
                     let _ = std::fs::remove_file(&p);
@@ -8043,7 +8155,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             Ok(Some(info)) => {
                                 mostrar_actualizacion_disponible(&app_data, &info);
                                 app_data.set_show_update_modal(true);
-                                *store.lock().unwrap() = Some(info);
+                                *store.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
                             }
                             Ok(None) => {
                                 show_toast_message(
@@ -8067,7 +8179,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let file_store = downloaded_update_file.clone();
         let info_store = latest_update_info.clone();
         app_logic.on_start_update_download(move || {
-            let Some(info) = info_store.lock().unwrap().clone() else {
+            let Some(info) = info_store.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
                 return;
             };
 
@@ -8116,7 +8228,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 ad.set_update_ready_to_install(true);
                                 ad.set_update_progress(1.0);
                                 ad.set_update_status_msg("¡Descarga completada con éxito!".into());
-                                *store.lock().unwrap() = Some(path);
+                                *store.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
                                 show_toast_message(&ui, "✓ Actualización descargada correctamente. Lista para instalar.");
                             }
                             Err(e) => {
@@ -8137,8 +8249,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let file_store = downloaded_update_file.clone();
         let info_store = latest_update_info.clone();
         app_logic.on_install_update_now(move || {
-            let path_opt = file_store.lock().unwrap().clone();
-            let info_opt = info_store.lock().unwrap().clone();
+            let path_opt = file_store.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let info_opt = info_store.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let (Some(path), Some(info)) = (path_opt, info_opt) else {
                 if let Some(ui) = ui_weak.upgrade() {
                     show_toast_message(&ui, "No se encontró el archivo de actualización para instalar");
@@ -8189,7 +8301,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak_startup.upgrade() {
                         mostrar_actualizacion_disponible(&ui.global::<AppData>(), &info);
-                        *store.lock().unwrap() = Some(info);
+                        *store.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
                     }
                 });
             }

@@ -1263,6 +1263,10 @@ export global AppData {
     // Control de acceso a Cédulas de Cuotas (deshabilitado hasta acceder desde Registros de Obras)
     in-out property <bool> cedulas_access_allowed: false;
     in-out property <bool> show_cargar_cedulas_modal: false;
+    // Modal para elegir origen de nóminas desde Revisiones (a nivel Registro Patronal)
+    in-out property <bool> show_cargar_nominas_modal: false;
+    // Texto del contexto (RP y, si aplica, revisión) de la vista de carga de nóminas
+    in-out property <string> nominas_upload_contexto: "";
 
     // ─── VISTA DE CARGA DE NÓMINAS (máquina de estados: 0=vacío, 1=archivos, 2=procesado) ───
     // Estado de la vista: 0 = En blanco / Solo subir, 1 = Archivos seleccionados / Por guardar, 2 = Procesado y Guardado en BD
@@ -1778,6 +1782,8 @@ export global AppLogic {
     callback set_sidebar_open(bool);
     callback cargar_cedulas_from_revision(string);
     callback cargar_cedulas_folder_from_revision(string);
+    callback cargar_nominas_from_rp(string);
+    callback cargar_nominas_folder_from_rp(string);
     callback solicitar_cargar_mas_cedulas();
     callback open_resumen_cedulas_from_obras();
     callback open_cedulas_from_obras();

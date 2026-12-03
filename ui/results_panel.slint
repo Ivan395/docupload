@@ -1,4 +1,5 @@
 import { AppData, AppLogic } from "models.slint";
+import { ListView } from "std-widgets.slint";
 
 export component ResultsPanel inherits Rectangle {
     background: #ffffff;
@@ -434,10 +435,18 @@ export component ResultsPanel inherits Rectangle {
             }
 
             // Lista de no procesados
-            VerticalLayout {
-                spacing: 8px;
+            // ListView virtualiza las filas (con miles de no procesados no se congela la UI)
+            ListView {
+                height: min(AppData.unprocessed_items.length * 128px, 480px);
+                width: 100%;
 
                 for item[idx] in AppData.unprocessed_items : Rectangle {
+                    height: 128px; // 120px de tarjeta + 8px de separación
+                    Rectangle {
+                    y: 0px;
+                    width: parent.width;
+                    height: 120px;
+                    clip: true;
                     background: #fffaf0;
                     border-radius: 8px;
                     border-width: 1px;
@@ -527,6 +536,7 @@ export component ResultsPanel inherits Rectangle {
                             color: #b45309;
                             wrap: word-wrap;
                         }
+                    }
                     }
                 }
             }
