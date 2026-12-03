@@ -42,8 +42,36 @@ struct CompanyKey {
 fn resolve_company_context(
     tx: &mut Transaction,
     key: &CompanyKey,
-    revision_id: Uuid,
-) -> Result<(Uuid, Uuid, Uuid), Box<dyn std::error::Error + Send + Sync>> {
+    destino: &crate::nominas::processor::DestinoNominas,
+) -> Result<(Uuid, Uuid, Option<Uuid>), Box<dyn std::error::Error + Send + Sync>> {
+    // Destino explícito de la UI: el registro patronal manda (cliente derivado de él).
+    if let Some(rp) = destino.id_registro_patronal {
+        let row_opt = tx.query_opt(
+            "SELECT id_cliente FROM public.registros_patronales WHERE id = $1",
+            &[&rp],
+        )?;
+        return match row_opt {
+            Some(row) => {
+                let id_cliente: Uuid = row.get(0);
+                Ok((id_cliente, rp, destino.id_revision))
+            }
+            None => Err(format!("El registro patronal {} no existe en la base de datos", rp).into()),
+        };
+    }
+
+    // Solo revisión: cliente y registro patronal se leen de la propia revisión.
+    if let Some(rev) = destino.id_revision {
+        let row_opt = tx.query_opt(
+            "SELECT rp.id_cliente, r.id_registro_patronal FROM public.revisiones r JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
+            &[&rev],
+        )?;
+        return match row_opt {
+            Some(row) => Ok((row.get(0), row.get(1), Some(rev))),
+            None => Err(format!("La revisión {} no existe en la base de datos", rev).into()),
+        };
+    }
+
+    // Sin destino: cliente y registro patronal se derivan del XML, sin revisión.
     // 1. Cliente
     let nombre_emisor_upper = key.nombre_emisor.trim().to_uppercase();
     let rfc_patron = key.rfc_emisor.as_deref().map(|s| {
@@ -114,10 +142,7 @@ fn resolve_company_context(
         }
     };
 
-    // 3. Revisión - DEBE venir de la UI (no se crean sintéticas)
-    let id_revision = revision_id;
-
-    Ok((id_cliente, id_registro_patronal, id_revision))
+    Ok((id_cliente, id_registro_patronal, None))
 }
 
 fn save_single_nomina_tx(
@@ -125,7 +150,7 @@ fn save_single_nomina_tx(
     emp: &Employee,
     id_cliente: Uuid,
     id_registro_patronal: Uuid,
-    id_revision: Uuid,
+    id_revision: Option<Uuid>,
     tipo_concepto_cache: &HashMap<String, Uuid>,
     conceptos_cache: &Mutex<HashMap<(Uuid, String), Uuid>>,
     conceptos_cfdi_cache: &Mutex<HashMap<(String, String), Uuid>>,
@@ -368,7 +393,7 @@ fn save_single_nomina_tx(
         let id_concepto_cfdi: Uuid = if let (Some(cps), Some(ds)) = (&clave_prod_serv, &desc) {
             let key = (cps.clone(), ds.clone());
             let cached_id = {
-                let cache = conceptos_cfdi_cache.lock().unwrap();
+                let cache = conceptos_cfdi_cache.lock().unwrap_or_else(|e| e.into_inner());
                 cache.get(&key).copied()
             };
 
@@ -394,7 +419,7 @@ fn save_single_nomina_tx(
                             r.get(0)
                         }
                     };
-                    conceptos_cfdi_cache.lock().unwrap().insert(key, final_id);
+                    conceptos_cfdi_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, final_id);
                     final_id
                 }
             }
@@ -530,51 +555,53 @@ fn save_single_nomina_tx(
 
     // Mirror to reportes_nominas (Working paper de auditoría)
     let id_rep_nomina = Uuid::now_v7();
-    tx.execute(
-        r#"
-        INSERT INTO public.reportes_nominas (
-            id, id_nomina, id_registro_patronal, id_revision, id_empleado, version_nomina, tipo_nomina, fecha_pago,
-            fecha_inicial_pago, fecha_final_pago, num_dias_pagados, total_sueldos, total_gravado,
-            total_exento, total_otras_deducciones, total_impuestos_retenidos,
-            salario_base_cotizacion_aportacion, salario_diario_integrado, salario_diario_calculado,
-            salario_base_cotizacion_aportacion_calculado, salario_diario_integrado_calculado,
-            timbre_version, timbre_numero_cert_sat, timbre_rfc_proveedor_cert, timbre_uuid,
-            timbre_fecha, nombre_archivo
-        ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-            $21, $22, $23, $24, $25, $26, $27
-        )
-        "#,
-        &[
-            &id_rep_nomina,
-            &id_nomina,
-            &id_registro_patronal,
-            &id_revision,
-            &id_empleado,
-            &truncate_str(emp.nomina.version_nomina.as_deref(), 5),
-            &truncate_str(emp.nomina.tipo_nomina.as_deref(), 3),
-            &emp.nomina.fechapago,
-            &emp.nomina.fechainicialpago,
-            &emp.nomina.fechafinalpago,
-            &emp.nomina.numdiaspagados,
-            &emp.nomina.total_sueldos,
-            &emp.nomina.total_gravado,
-            &emp.nomina.total_exento,
-            &emp.nomina.total_otras_deducciones,
-            &emp.nomina.total_impuestos_retenidos,
-            &emp.salariobasecotapor,
-            &emp.salariodiariointegrado,
-            &emp.salariodiariocalculado,
-            &sbc_calculado,
-            &emp.salariodiariointegradocalculado,
-            &truncate_str(emp.timbre.version.as_deref(), 5),
-            &truncate_str(emp.timbre.no_certificado_sat.as_deref(), 50),
-            &truncate_str(emp.timbre.rfc_prov_certif.as_deref(), 13),
-            &timbre_uuid_parsed,
-            &emp.timbre.fecha_timbrado,
-            &truncate_str(Some(&emp.nombrearchivo), 350),
-        ],
-    )?;
+    if id_revision.is_some() {
+        tx.execute(
+            r#"
+            INSERT INTO public.reportes_nominas (
+                id, id_nomina, id_registro_patronal, id_revision, id_empleado, version_nomina, tipo_nomina, fecha_pago,
+                fecha_inicial_pago, fecha_final_pago, num_dias_pagados, total_sueldos, total_gravado,
+                total_exento, total_otras_deducciones, total_impuestos_retenidos,
+                salario_base_cotizacion_aportacion, salario_diario_integrado, salario_diario_calculado,
+                salario_base_cotizacion_aportacion_calculado, salario_diario_integrado_calculado,
+                timbre_version, timbre_numero_cert_sat, timbre_rfc_proveedor_cert, timbre_uuid,
+                timbre_fecha, nombre_archivo
+            ) VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+                $21, $22, $23, $24, $25, $26, $27
+            )
+            "#,
+            &[
+                &id_rep_nomina,
+                &id_nomina,
+                &id_registro_patronal,
+                &id_revision,
+                &id_empleado,
+                &truncate_str(emp.nomina.version_nomina.as_deref(), 5),
+                &truncate_str(emp.nomina.tipo_nomina.as_deref(), 3),
+                &emp.nomina.fechapago,
+                &emp.nomina.fechainicialpago,
+                &emp.nomina.fechafinalpago,
+                &emp.nomina.numdiaspagados,
+                &emp.nomina.total_sueldos,
+                &emp.nomina.total_gravado,
+                &emp.nomina.total_exento,
+                &emp.nomina.total_otras_deducciones,
+                &emp.nomina.total_impuestos_retenidos,
+                &emp.salariobasecotapor,
+                &emp.salariodiariointegrado,
+                &emp.salariodiariocalculado,
+                &sbc_calculado,
+                &emp.salariodiariointegradocalculado,
+                &truncate_str(emp.timbre.version.as_deref(), 5),
+                &truncate_str(emp.timbre.no_certificado_sat.as_deref(), 50),
+                &truncate_str(emp.timbre.rfc_prov_certif.as_deref(), 13),
+                &timbre_uuid_parsed,
+                &emp.timbre.fecha_timbrado,
+                &truncate_str(Some(&emp.nombrearchivo), 350),
+            ],
+        )?;
+    }
 
     // Detalles de Nómina preparados para máxima velocidad de inserción
     let stmt_det = if !emp.detalles_nomina.is_empty() {
@@ -591,7 +618,8 @@ fn save_single_nomina_tx(
         None
     };
 
-    let stmt_rep_det = if !emp.detalles_nomina.is_empty() {
+    // Espejo de detalles solo si hay revisión (las filas de reportes_nominas sólo existen con revisión)
+    let stmt_rep_det = if id_revision.is_some() && !emp.detalles_nomina.is_empty() {
         Some(tx.prepare(
             r#"
             INSERT INTO public.reportes_detalles_nominas (
@@ -629,7 +657,7 @@ fn save_single_nomina_tx(
 
         let key = (id_tipo_concepto, tipo_sat_3.clone());
         let cached_id = {
-            let cache = conceptos_cache.lock().unwrap();
+            let cache = conceptos_cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.get(&key).copied()
         };
 
@@ -656,7 +684,7 @@ fn save_single_nomina_tx(
                         r.get(0)
                     }
                 };
-                conceptos_cache.lock().unwrap().insert(key, final_id);
+                conceptos_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, final_id);
                 final_id
             }
         };
@@ -709,7 +737,7 @@ pub fn save_nominas_concurrent(
     pool: &DbPool,
     employees: &[Employee],
     progress_cb: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
-    revision_id: Uuid,
+    destino: crate::nominas::processor::DestinoNominas,
 ) -> Result<NominasDbStats, String> {
     if employees.is_empty() {
         return Ok(NominasDbStats::default());
@@ -731,7 +759,7 @@ pub fn save_nominas_concurrent(
     // Pre-cache conceptos
     let conceptos_cache = Mutex::new(HashMap::new());
     if let Ok(c_rows) = init_client.query("SELECT id, id_tipo_concepto, TRIM(tipo) FROM public.conceptos", &[]) {
-        let mut cache = conceptos_cache.lock().unwrap();
+        let mut cache = conceptos_cache.lock().unwrap_or_else(|e| e.into_inner());
         for r in c_rows {
             let id: Uuid = r.get(0);
             let id_tipo: Uuid = r.get(1);
@@ -743,7 +771,7 @@ pub fn save_nominas_concurrent(
     // Pre-cache conceptos_cfdis
     let conceptos_cfdi_cache = Mutex::new(HashMap::new());
     if let Ok(cc_rows) = init_client.query("SELECT id, TRIM(clave_prod_serv), TRIM(descripcion) FROM public.conceptos_cfdis", &[]) {
-        let mut cache = conceptos_cfdi_cache.lock().unwrap();
+        let mut cache = conceptos_cfdi_cache.lock().unwrap_or_else(|e| e.into_inner());
         for r in cc_rows {
             let id: Uuid = r.get(0);
             let cps: String = r.get(1);
@@ -753,7 +781,7 @@ pub fn save_nominas_concurrent(
     }
 
     // Pre-resolve all unique companies
-    let mut company_map: HashMap<CompanyKey, (Uuid, Uuid, Uuid)> = HashMap::new();
+    let mut company_map: HashMap<CompanyKey, (Uuid, Uuid, Option<Uuid>)> = HashMap::new();
     {
         let mut tx = init_client
             .transaction()
@@ -790,7 +818,7 @@ pub fn save_nominas_concurrent(
             };
 
             if !company_map.contains_key(&key) {
-                let context = resolve_company_context(&mut tx, &key, revision_id)
+                let context = resolve_company_context(&mut tx, &key, &destino)
                     .map_err(|e| format!("Error resolviendo cliente/empresa: {}", e))?;
                 company_map.insert(key, context);
             }
@@ -843,7 +871,7 @@ pub fn save_nominas_concurrent(
         let &(id_cliente, id_registro_patronal, id_revision) = match company_map.get(&key) {
             Some(ctx) => ctx,
             None => {
-                errores.lock().unwrap().push(format!(
+                errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
                     "Contexto de empresa no encontrado para nómina: {}",
                     emp.nombrearchivo
                 ));
@@ -854,7 +882,7 @@ pub fn save_nominas_concurrent(
         let mut client = match pool.get() {
             Ok(c) => c,
             Err(e) => {
-                errores.lock().unwrap().push(format!("Error obteniendo conexión del pool: {}", e));
+                errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!("Error obteniendo conexión del pool: {}", e));
                 return;
             }
         };
@@ -862,7 +890,7 @@ pub fn save_nominas_concurrent(
         let mut tx = match client.transaction() {
             Ok(t) => t,
             Err(e) => {
-                errores.lock().unwrap().push(format!("Error iniciando transacción: {}", e));
+                errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!("Error iniciando transacción: {}", e));
                 return;
             }
         };
@@ -879,7 +907,7 @@ pub fn save_nominas_concurrent(
         ) {
             Ok((e_c, c_c, ct_c, n_c, d_c)) => {
                 if let Err(e) = tx.commit() {
-                    errores.lock().unwrap().push(format!(
+                    errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
                         "Error haciendo commit para {}: {}",
                         emp.nombrearchivo, e
                     ));
@@ -893,7 +921,7 @@ pub fn save_nominas_concurrent(
             }
             Err(e) => {
                 let _ = tx.rollback();
-                errores.lock().unwrap().push(format!(
+                errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
                     "Error guardando nómina ({}): {:#?}",
                     emp.nombrearchivo, e
                 ));
@@ -923,7 +951,7 @@ pub fn save_nominas_concurrent(
 pub fn save_nominas_to_db(
     client: &mut Client,
     employees: &[Employee],
-    revision_id: Uuid,
+    destino: crate::nominas::processor::DestinoNominas,
 ) -> Result<NominasDbStats, String> {
     let mut stats = NominasDbStats::default();
 
@@ -939,7 +967,7 @@ pub fn save_nominas_to_db(
 
     let conceptos_cache = Mutex::new(HashMap::new());
     if let Ok(c_rows) = client.query("SELECT id, id_tipo_concepto, TRIM(tipo) FROM public.conceptos", &[]) {
-        let mut cache = conceptos_cache.lock().unwrap();
+        let mut cache = conceptos_cache.lock().unwrap_or_else(|e| e.into_inner());
         for r in c_rows {
             let id: Uuid = r.get(0);
             let id_tipo: Uuid = r.get(1);
@@ -950,7 +978,7 @@ pub fn save_nominas_to_db(
 
     let conceptos_cfdi_cache = Mutex::new(HashMap::new());
     if let Ok(cc_rows) = client.query("SELECT id, TRIM(clave_prod_serv), TRIM(descripcion) FROM public.conceptos_cfdis", &[]) {
-        let mut cache = conceptos_cfdi_cache.lock().unwrap();
+        let mut cache = conceptos_cfdi_cache.lock().unwrap_or_else(|e| e.into_inner());
         for r in cc_rows {
             let id: Uuid = r.get(0);
             let cps: String = r.get(1);
@@ -997,7 +1025,7 @@ pub fn save_nominas_to_db(
             mes_num,
         };
 
-        let context = match resolve_company_context(&mut tx, &key, revision_id) {
+        let context = match resolve_company_context(&mut tx, &key, &destino) {
             Ok(ctx) => ctx,
             Err(e) => {
                 let _ = tx.rollback();

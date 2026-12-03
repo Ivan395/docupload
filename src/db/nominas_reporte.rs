@@ -626,6 +626,32 @@ pub fn sync_reportes_nominas_revision(
     Ok(resumen)
 }
 
+/// Sincroniza el papel de trabajo de nóminas de TODAS las revisiones de un registro patronal.
+/// Las nóminas pertenecen al registro patronal: cada revisión del RP recibe su parte.
+pub fn sync_reportes_nominas_registro_patronal(
+    client: &mut Client,
+    id_registro_patronal: Uuid,
+) -> Result<SyncNominasResumen, String> {
+    let ids: Vec<Uuid> = client
+        .query(
+            "SELECT id FROM public.revisiones WHERE id_registro_patronal = $1",
+            &[&id_registro_patronal],
+        )
+        .map_err(|e| format!("Error consultando revisiones del registro patronal: {}", e))?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+
+    let mut total = SyncNominasResumen::default();
+    for id_rev in ids {
+        let parcial = sync_reportes_nominas_revision(client, id_rev)?;
+        total.insertadas += parcial.insertadas;
+        total.a_fuera_alcance += parcial.a_fuera_alcance;
+        total.a_activo += parcial.a_activo;
+    }
+    Ok(total)
+}
+
 /// Nombres distintos de conceptos de percepción del reporte,
 /// ordenados alfabéticamente. Son los encabezados de columna
 /// del reporte.
@@ -765,7 +791,7 @@ pub fn fetch_all_nominas_for_stats(
             FROM public.nominas n
             JOIN public.empleados e ON e.id = n.id_empleado
             LEFT JOIN public.revisiones r ON r.id = n.id_revision
-            LEFT JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal
+            LEFT JOIN public.registros_patronales rp ON rp.id = COALESCE(n.id_registro_patronal, r.id_registro_patronal)
             LEFT JOIN public.cfdis cf ON cf.id = n.id_cfdi
             LEFT JOIN public.contratos ct ON ct.id_cfdi = n.id_cfdi
             LEFT JOIN per ON per.id_nomina = n.id

@@ -131,6 +131,7 @@ pub fn process_cedulas(
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(num_threads)
         .thread_name(|i| format!("cedulas-pool-{}", i))
+        .stack_size(crate::proteccion::STACK_HILOS_TRABAJO)
         .build()
         .map_err(|e| format!("Error creando thread pool para cédulas: {}", e))?;
 
@@ -143,6 +144,9 @@ pub fn process_cedulas(
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| pdf_path.to_string_lossy().into_owned());
 
+                // Cuerpo protegido: un PDF que provoque pánico no debe tumbar el lote
+                let nombre_panic = file_display_name.clone();
+                let resultado_pdf = crate::proteccion::ejecutar_protegido("procesamiento de cédula", || {
                 // 1. Extract layout text with native MuPDF
                 let raw_text = match extract_with_layout(pdf_path) {
                     Ok(t) => t,
@@ -358,6 +362,26 @@ pub fn process_cedulas(
                 );
 
                 Ok((file_display_name, pdf_sections))
+                });
+                match resultado_pdf {
+                    Ok(r) => r,
+                    Err(msg) => {
+                        invalid_counter.fetch_add(1, Ordering::Relaxed);
+                        let cur = completed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                        let val = valid_counter.load(Ordering::Relaxed);
+                        let rem = total_files.saturating_sub(cur);
+                        progress_callback(cur, total_files, &format!("{}/{} analizadas ({} válidas SUA | Faltan {})", cur, total_files, val, rem));
+                        Err(UnprocessedCedula {
+                            filename: nombre_panic,
+                            registro_patronal: "N/D".to_string(),
+                            razon_social: "N/D".to_string(),
+                            identifier: "DOCUMENTO".to_string(),
+                            periodo: "N/D".to_string(),
+                            category: "ERROR INTERNO".to_string(),
+                            reason: msg,
+                        })
+                    }
+                }
             })
             .collect()
     });

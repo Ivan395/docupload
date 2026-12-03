@@ -60,12 +60,23 @@ export component NominasUploadView inherits Rectangle {
                         }
                     }
 
-                    Text {
-                        text: "Nóminas  ›  Carga y Procesamiento";
-                        font-size: 13px;
-                        font-weight: 800;
-                        color: #0f172a;
-                        vertical-alignment: center;
+                    VerticalLayout {
+                        spacing: 2px;
+                        alignment: center;
+
+                        Text {
+                            text: "Nóminas  ›  Carga y Procesamiento";
+                            font-size: 13px;
+                            font-weight: 800;
+                            color: #0f172a;
+                            vertical-alignment: center;
+                        }
+
+                        if AppData.nominas_upload_contexto != "" : Text {
+                            text: AppData.nominas_upload_contexto;
+                            font-size: 11px;
+                            color: #475569;
+                        }
                     }
 
                     Rectangle {
