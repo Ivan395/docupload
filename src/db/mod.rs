@@ -224,7 +224,11 @@ mod tests {
             rev_id
         };
 
-        let nom_stats = save_nominas_to_db(&mut client, &[emp], revision_id);
+        let nom_stats = save_nominas_to_db(
+            &mut client,
+            &[emp],
+            crate::nominas::processor::DestinoNominas { id_registro_patronal: None, id_revision: Some(revision_id) },
+        );
         assert!(nom_stats.is_ok(), "save_nominas_to_db failed: {:?}", nom_stats.err());
         let nom_s = nom_stats.unwrap();
         eprintln!("nom_s = {:?}", nom_s);

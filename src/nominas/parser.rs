@@ -181,11 +181,11 @@ pub fn parse_xml_file(path: &Path) -> Result<Employee> {
             employee.contrato.cod_antiguedad = Some(val.trim().to_string());
             let trimmed = val.trim().to_uppercase();
             if let Some(w_pos) = trimmed.find('W') {
-                if let Ok(weeks) = trimmed[1..w_pos].parse::<f64>() {
+                if let Some(weeks) = trimmed.get(1..w_pos).and_then(|t| t.parse::<f64>().ok()) {
                     employee.contrato.antiguedad = Some((weeks / 52.0).floor() as i16);
                 }
             } else if let Some(y_pos) = trimmed.find('Y') {
-                if let Ok(years) = trimmed[1..y_pos].parse::<i16>() {
+                if let Some(years) = trimmed.get(1..y_pos).and_then(|t| t.parse::<i16>().ok()) {
                     employee.contrato.antiguedad = Some(years);
                 }
             }
@@ -472,5 +472,30 @@ mod tests {
         assert_eq!(emp.get_sueldo_total_con_septimo(), 4200.00);
         assert_eq!(emp.salariodiariocalculado, Some(600.00));
     }
-}
 
+    #[test]
+    fn test_antiguedad_malformada_no_hace_panic() {
+        // Reusa el XML de ejemplo cambiando solo el atributo Antiguedad del Receptor.
+        let plantilla = r#"<?xml version="1.0" encoding="utf-8"?>
+<cfdi:Comprobante Version="4.0" Total="8500.50" Fecha="2024-05-15T12:00:00" xmlns:cfdi="http://www.sat.gob.mx/cfd/4" xmlns:nomina12="http://www.sat.gob.mx/nomina12" xmlns:tfd="http://www.sat.gob.mx/TimbreFiscalDigital">
+    <cfdi:Emisor Rfc="XAXX010101000" Nombre="EMPRESA DEMO SA DE CV"/>
+    <cfdi:Receptor Rfc="ROGR880101XYZ" Nombre="JUAN PEREZ LOPEZ"/>
+    <cfdi:Complemento>
+        <tfd:TimbreFiscalDigital UUID="34B68007-AC25-45C0-94C3-4809DB7BA826" FechaTimbrado="2024-05-15T12:05:00"/>
+        <nomina12:Nomina Version="1.2" TipoNomina="O" FechaPago="2024-05-15" FechaInicialPago="2024-05-01" FechaFinalPago="2024-05-15" NumDiasPagados="15.000">
+            <nomina12:Receptor NumSeguridadSocial="12345678901" Antiguedad="ANTIGUEDAD_VALOR" SalarioBaseCotApor="550.00" FechaInicioRelLaboral="2020-01-01"/>
+            <nomina12:Percepciones TotalSueldos="7500.00">
+                <nomina12:Percepcion TipoPercepcion="001" Clave="001" Concepto="SUELDO QUINCENAL" ImporteGravado="7500.00" ImporteExento="0.00"/>
+            </nomina12:Percepciones>
+        </nomina12:Nomina>
+    </cfdi:Complemento>
+</cfdi:Comprobante>"#;
+        for valor in ["W", "Y", "", "ñW", "WW", "Yñ", "\u{00e9}Y", "x", "W12", "P2Y"] {
+            let xml = plantilla.replace("ANTIGUEDAD_VALOR", valor);
+            let mut file = NamedTempFile::new().unwrap();
+            file.write_all(xml.as_bytes()).unwrap();
+            // No debe hacer panic; el resultado puede ser Ok o Err, pero nunca un slice inválido.
+            let _ = parse_xml_file(file.path());
+        }
+    }
+}

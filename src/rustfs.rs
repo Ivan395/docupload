@@ -191,6 +191,35 @@ pub fn upload_file_to_rustfs(
     Ok(object_key)
 }
 
+/// Sube un archivo desde disco en streaming (multipart de 8 MiB), sin cargarlo completo en memoria.
+pub fn upload_path_to_rustfs(
+    cliente: &str,
+    rp: &str,
+    revision: &str,
+    subfolder: &str, // "Cedulas_de_cuotas" o "Nominas"
+    rel_path: &str,
+    local_path: &std::path::Path,
+) -> Result<String, String> {
+    ensure_bucket_exists()?;
+    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
+
+    let clean_c = sanitize_path_component(cliente);
+    let clean_rp = sanitize_path_component(rp);
+    let clean_r = sanitize_path_component(revision);
+    let clean_rel = sanitize_relative_path(rel_path);
+
+    let object_key = format!("{}/{}/{}/{}/{}", clean_c, clean_rp, clean_r, subfolder, clean_rel);
+
+    let mut archivo = std::fs::File::open(local_path)
+        .map_err(|e| format!("Error abriendo archivo para RustFS ({}): {}", local_path.display(), e))?;
+    bucket
+        .put_object_stream(&mut archivo, &object_key)
+        .map_err(|e| format!("Error subiendo archivo a RustFS ({}): {}", object_key, e))?;
+
+    log::info!("Archivo subido a RustFS exitosamente: s3://{}/{}", BUCKET_NAME, object_key);
+    Ok(object_key)
+}
+
 pub fn is_trash_key(key: &str) -> bool {
     let lower = key.to_lowercase();
     lower.starts_with("trash/") || lower.contains("/trash/")

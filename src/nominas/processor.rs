@@ -47,6 +47,15 @@ pub struct NominasProcessResult {
     pub excel_path: Option<PathBuf>,
     /// Error al guardar en la base de datos (antes solo se registraba en el log).
     pub error_guardado: Option<String>,
+    /// true solo si se intentó guardar en la BD y no hubo error de guardado.
+    pub guardado_en_bd: bool,
+}
+
+/// A dónde se guardan las nóminas en la BD. `None` = solo validar y generar Excel (sin BD).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DestinoNominas {
+    pub id_registro_patronal: Option<uuid::Uuid>,
+    pub id_revision: Option<uuid::Uuid>,
 }
 
 pub fn process_nominas(
@@ -54,7 +63,7 @@ pub fn process_nominas(
     output_excel_path: &Path,
     temp_dir: &Path,
     progress_callback: impl Fn(usize, usize, &str) + Send + Sync,
-    revision_id: Uuid,
+    destino: Option<DestinoNominas>,
     expected_client_rfc: Option<&str>,
     expected_rp: Option<&str>,
     // Si se indica, las discrepancias (RFC emisor/RP distintos, errores de captura de NSS, RFC,
@@ -76,8 +85,12 @@ pub fn process_nominas(
             invalid_items: Vec::new(),
             excel_path: None,
             error_guardado: None,
+            guardado_en_bd: false,
         });
     }
+
+    // Revisión a la que se guardan las nóminas (None = sin BD; se usa también para el catálogo).
+    let id_revision: Option<Uuid> = destino.and_then(|d| d.id_revision);
 
     let total_files = xml_files.len();
     progress_callback(
@@ -93,6 +106,7 @@ pub fn process_nominas(
     let cpu_pool = rayon::ThreadPoolBuilder::new()
         .num_threads(num_cpus)
         .thread_name(|i| format!("nominas-cpu-{}", i))
+        .stack_size(crate::proteccion::STACK_HILOS_TRABAJO)
         .build()
         .map_err(|e| format!("Error creando thread pool para nóminas: {}", e))?;
 
@@ -101,6 +115,7 @@ pub fn process_nominas(
     let sat_pool = rayon::ThreadPoolBuilder::new()
         .num_threads(sat_threads)
         .thread_name(|i| format!("sat-soap-{}", i))
+        .stack_size(crate::proteccion::STACK_HILOS_TRABAJO)
         .build()
         .map_err(|e| format!("Error creando thread pool para SAT: {}", e))?;
 
@@ -115,16 +130,22 @@ pub fn process_nominas(
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.to_string_lossy().into_owned());
 
-                let res = match parse_xml_file(path) {
+                // Un XML que provoque pánico no debe tumbar el lote: se atrapa y se reporta como ERROR INTERNO
+                let parseado = match crate::proteccion::ejecutar_protegido("parseo XML", || parse_xml_file(path)) {
+                    Ok(Ok(emp)) => Ok(emp),
+                    Ok(Err(e)) => Err(("ERROR XML", format!("Error en estructura XML / lectura: {:#}", e))),
+                    Err(msg) => Err(("ERROR INTERNO", msg)),
+                };
+                let res = match parseado {
                     Ok(emp) => Ok((file_display_name, emp)),
-                    Err(e) => Err(UnprocessedNomina {
+                    Err((categoria, reason)) => Err(UnprocessedNomina {
                         filename: file_display_name,
                         uuid: String::new(),
                         rfc_emisor: String::new(),
                         rfc_receptor: String::new(),
                         total: 0.0,
-                        category: "ERROR XML".to_string(),
-                        reason: format!("Error en estructura XML / lectura: {:#}", e),
+                        category: categoria.to_string(),
+                        reason,
                         is_sat_error: false,
                     }),
                 };
@@ -298,7 +319,24 @@ pub fn process_nominas(
                         is_sat_error: false,
                     })
                 } else {
-                    match call_sat_webservice(&sat_client, &emisor, &receptor, total, &uuid) {
+                    let consulta = crate::proteccion::ejecutar_protegido("consulta SAT", || {
+                        call_sat_webservice(&sat_client, &emisor, &receptor, total, &uuid)
+                    });
+                    match consulta {
+                        Err(msg) => {
+                            invalid_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            Err(UnprocessedNomina {
+                                filename: file_display_name,
+                                uuid,
+                                rfc_emisor: emisor,
+                                rfc_receptor: receptor,
+                                total,
+                                category: "ERROR INTERNO".to_string(),
+                                reason: msg,
+                                is_sat_error: false,
+                            })
+                        }
+                        Ok(consulta_sat) => match consulta_sat {
                         Ok(sat_res) => {
                             if sat_res.is_valid {
                                 valid_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -364,6 +402,7 @@ pub fn process_nominas(
                                 reason: format!("Error de comunicación con el WebService del SAT: {}", e),
                                 is_sat_error: true,
                             })
+                        }
                         }
                     }
                 };
@@ -448,13 +487,16 @@ pub fn process_nominas(
         }
         Some(revisar) => {
             use crate::advertencias_carga as adv;
-            let catalogo = crate::db::get_global_pool()
-                .and_then(|p| p.get().ok())
-                .map(|mut c| {
-                    adv::cargar_catalogo(&mut *c, revision_id).unwrap_or_else(|e| {
-                        log::warn!("Advertencias de nóminas: sin catálogo de empleados ({})", e);
-                        adv::CatalogoEmpleados::default()
-                    })
+            let catalogo = id_revision
+                .and_then(|rev| {
+                    crate::db::get_global_pool()
+                        .and_then(|p| p.get().ok())
+                        .map(|mut c| {
+                            adv::cargar_catalogo(&mut *c, rev).unwrap_or_else(|e| {
+                                log::warn!("Advertencias de nóminas: sin catálogo de empleados ({})", e);
+                                adv::CatalogoEmpleados::default()
+                            })
+                        })
                 })
                 .unwrap_or_default();
             let registros: Vec<adv::RegistroTrabajador> = valid_employees
@@ -599,7 +641,11 @@ pub fn process_nominas(
 
     // Guardar en la base de datos PostgreSQL si hay empleados válidos
     let mut error_guardado: Option<String> = None;
-    if !valid_employees.is_empty() {
+    let mut intento_guardado = false;
+    // Se guarda si hay registro patronal o revisión destino; sin ninguno se omite el bloque de BD.
+    let destino_bd = destino.filter(|d| d.id_registro_patronal.is_some() || d.id_revision.is_some());
+    if let Some(destino_guardado) = destino_bd.filter(|_| !valid_employees.is_empty()) {
+        intento_guardado = true;
         let total_val = valid_employees.len();
         progress_callback(
             0,
@@ -622,7 +668,7 @@ pub fn process_nominas(
                     );
                 };
 
-                match crate::db::save_nominas_concurrent(&pool, &valid_employees, Some(&cb), revision_id) {
+                match crate::db::save_nominas_concurrent(&pool, &valid_employees, Some(&cb), destino_guardado) {
                     Ok(db_stats) => {
                         log::info!(
                             "Nóminas guardadas en PostgreSQL concurrentemente: {} nóminas, {} cfdis, {} contratos, {} detalles, {} empleados",
@@ -660,6 +706,7 @@ pub fn process_nominas(
         not_found_count: stats.not_found_count,
         invalid_items,
         excel_path: generated_excel_path,
+        guardado_en_bd: intento_guardado && error_guardado.is_none(),
         error_guardado,
     })
 }

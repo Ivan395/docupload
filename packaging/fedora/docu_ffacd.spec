@@ -62,6 +62,9 @@ if [ $1 -eq 0 ] ; then
 fi
 
 %changelog
+* Thu Dec 03 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.2-1
+- Sin cierres inesperados en cargas masivas de nóminas y cédulas; nóminas por Registro Patronal con botón Cargar Nóminas en Revisiones.
+
 * Tue Nov 24 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.1-1
 - Errores por campo en formularios, revisión aprobada por IMSS y carga flexible de cédulas y nóminas con advertencias y detección de empleados duplicados.
 

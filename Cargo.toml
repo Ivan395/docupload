@@ -1,6 +1,6 @@
 [package]
 name = "docu_ffacd"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 authors = ["Firma Fiscal ACD <soporte@firmafiscalacd.com>"]
 description = "DocuUpload - Procesamiento concurrente y validación de nóminas CFDI (SAT SOAP) y cédulas SUA IMSS"
@@ -25,7 +25,7 @@ roxmltree = "0.21"
 rust_xlsxwriter = "0.95"
 unidecode = "0.3"
 walkdir = "2.5"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "2.2", default-features = false, features = ["deflate", "deflate64"] }
 reqwest = { version = "0.12", features = ["blocking", "rustls-tls"], default-features = false }
 rfd = "0.15"
 tempfile = "3"
@@ -64,7 +64,7 @@ winres = "0.1"
 name = "DocUpload"
 identifier = "com.docuffacd.docupload"
 icon = ["ui/assets/app_icon.png", "ui/assets/app_icon_256.png", "ui/assets/app_icon.ico", "ui/assets/app_icon.icns"]
-version = "0.6.1"
+version = "0.6.2"
 copyright = "Copyright © 2026 Firma Fiscal ACD. Todos los derechos reservados."
 category = "Business"
 short_description = "DocUpload Fiscal & Nóminas"
