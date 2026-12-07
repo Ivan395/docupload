@@ -406,7 +406,7 @@ WHERE ( n.id_registro_patronal = $1 OR n.id_revision = $1
 ### H-22 ⚪ Configuración y repositorio
 
 - `db_config.example.json` trae un usuario y una contraseña con aspecto real [V].
-- Credenciales RustFS `rustfsadmin` fijas y bucket `"correciones"` [D].
+- Credenciales RustFS fijas en el código (ya movidas a `rustfs_config.json`) y bucket `"correciones"` [D].
 - `actions/workflows/release.yml` duplica `.github/workflows/release.yml` [V: existen ambos].
 
 ---

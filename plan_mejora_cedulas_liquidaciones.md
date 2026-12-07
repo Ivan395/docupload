@@ -110,7 +110,7 @@ Severidad: 🔴 crítico (dato incorrecto o pérdida de trabajo) · 🟠 alto ·
 | G15 | 🟡 | **Obras detectadas en la cédula invisibles** | Vistas 3 y 4 solo muestran `creado_usuario=true`. | El analista no sabe qué números de obra trae la cédula ni puede "adoptarlos" con un clic. |
 | G16 | 🟡 | **UX centrada en filas, no en empleados** | Tabla de 31 columnas y 1 fila por tramo. | Contestar "¿qué obras tiene Juan en marzo–junio?" exige filtrar y paginar. |
 | G17 | ⚪ | Filtros de mes/obra estáticos en Vista 6, badge "Ejercicio 2023" fijo, modal SUA que lista 5 archivos en lugar de 6, atajos decorativos | Doc §6.5 y §7.6. | Confusión. |
-| G18 | ⚪ | Credenciales RustFS `rustfsadmin` fijas y bucket `"correciones"` | `rustfs.rs`. | Seguridad y mantenimiento. |
+| G18 | ⚪ | Credenciales RustFS fijas en el código (ya movidas a `rustfs_config.json`) y bucket `"correciones"` | `rustfs.rs`. | Seguridad y mantenimiento. |
 
 ---
 

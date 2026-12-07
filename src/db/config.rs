@@ -10,8 +10,6 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 pub const DEFAULT_CONFIG_FILENAME: &str = "db_config.json";
 
-pub const DEFAULT_AIVEN_URI: &str = "postgres://avnadmin@pg-20d4e7ff-angelivan395-55bb.a.aivencloud.com:19522/firma_fiscal_acd?sslmode=require";
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DbConfig {
     pub host: String,
@@ -41,8 +39,9 @@ impl Default for DbConfig {
             .and_then(|p| p.parse().ok())
             .unwrap_or(5432);
         let database = env::var("PGDATABASE").unwrap_or_else(|_| "firma_fiscal_acd".to_string());
-        let user = env::var("PGUSER").unwrap_or_else(|_| "ivan395".to_string());
-        let password = env::var("PGPASSWORD").unwrap_or_else(|_| "ABCabc123".to_string());
+        let user = env::var("PGUSER").unwrap_or_else(|_| "postgres".to_string());
+        // Sin contraseña en el código: viene de PGPASSWORD o de db_config.json (que no se versiona).
+        let password = env::var("PGPASSWORD").unwrap_or_default();
 
         Self {
             host,
@@ -131,8 +130,9 @@ pub fn get_local_fallback_config() -> DbConfig {
         .and_then(|p| p.parse().ok())
         .unwrap_or(5432);
     let database = "firma_fiscal_acd".to_string();
-    let user = env::var("PGUSER").unwrap_or_else(|_| "ivan395".to_string());
-    let password = env::var("PGPASSWORD").unwrap_or_else(|_| "ABCabc123".to_string());
+    let user = env::var("PGUSER").unwrap_or_else(|_| "postgres".to_string());
+    // Sin contraseña en el código: viene de PGPASSWORD o de db_config.json (que no se versiona).
+    let password = env::var("PGPASSWORD").unwrap_or_default();
 
     DbConfig {
         host,
