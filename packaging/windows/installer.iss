@@ -45,10 +45,40 @@ Name: "{autoprograms}\{#MyAppPublisher}\{#MyAppName}"; Filename: "{app}\{#MyAppE
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\app_icon.ico"; Tasks: desktopicon
 
 [Run]
+; Archivo de conexión del analista (conexion_docu_*.json) junto al instalador: se importa como el usuario
+; que instala (no como administrador), para que quede en su %APPDATA%\DocUpload.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--importar-conexion ""{code:ArchivoConexion}"""; StatusMsg: "Configurando la conexión al servidor..."; Flags: runasoriginaluser runhidden waituntilterminated; Check: HayArchivoConexion
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: DebeRelanzar
 
 [Code]
+var
+  RutaConexion: String;
+
+{ Busca conexion_docu*.json en la carpeta desde la que se ejecuta el instalador. }
+function HayArchivoConexion(): Boolean;
+var
+  Busqueda: TFindRec;
+begin
+  if RutaConexion = '' then
+  begin
+    if FindFirst(ExpandConstant('{src}\conexion_docu*.json'), Busqueda) then
+    begin
+      try
+        RutaConexion := ExpandConstant('{src}\') + Busqueda.Name;
+      finally
+        FindClose(Busqueda);
+      end;
+    end;
+  end;
+  Result := RutaConexion <> '';
+end;
+
+function ArchivoConexion(Param: String): String;
+begin
+  Result := RutaConexion;
+end;
+
 function DebeRelanzar(): Boolean;
 begin
   { Relanzar solo cuando la propia app ejecuta la actualizacion silenciosa con /RELAUNCH=1 }

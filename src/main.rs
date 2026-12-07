@@ -37,6 +37,7 @@
 // Comentario
 
 pub mod app_logger;
+pub mod conexion;
 pub mod proteccion;
 pub mod archives;
 pub mod calendario_view_logic;
@@ -3801,6 +3802,13 @@ fn main() -> Result<(), slint::PlatformError> {
         crate::app_logger::registrar_panic(&mensaje);
     }));
     crate::app_logger::init_app_logger();
+    // `--importar-conexion <archivo>` (lo usa el instalador): configura la conexión y termina sin abrir la ventana.
+    let argumentos: Vec<String> = std::env::args().collect();
+    if let Some(codigo) = crate::conexion::ejecutar_desde_argumentos(&argumentos) {
+        std::process::exit(codigo);
+    }
+    // Primer arranque sin db_config.json: importa el archivo de conexión o pide seleccionarlo.
+    crate::conexion::preparar_conexion_inicial();
     crate::deps_check::verificar_dependencias_sistema();
     let _ = slint::set_xdg_app_id("docu_ffacd");
     let main_window = MainWindow::new()?;

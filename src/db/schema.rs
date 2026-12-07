@@ -480,7 +480,22 @@ fn exec_schema_step(
     Ok(())
 }
 
+/// `true` si la base es el servidor central preparado con `scripts/servidor/` (tiene la bitácora
+/// `public.sync_cambios`). Ahí el esquema lo administran esos scripts: la app no lo modifica, porque
+/// sus triggers de negocio reemplazarían a los del servidor (que respetan `docu.origen = 'sync'`) y
+/// los analistas no son dueños de las tablas.
+pub fn es_servidor_central(client: &mut Client) -> Result<bool, postgres::Error> {
+    let fila = client.query_one("SELECT to_regclass('public.sync_cambios') IS NOT NULL", &[])?;
+    Ok(fila.get(0))
+}
+
 pub fn ensure_schema(client: &mut Client) -> Result<(), postgres::Error> {
+    if es_servidor_central(client)? {
+        log::info!(
+            "Servidor central detectado: el esquema lo administran los scripts de scripts/servidor; no se modifica."
+        );
+        return Ok(());
+    }
     log::info!("Verificando y asegurando esquema de base de datos PostgreSQL...");
 
     // 1. Extensions & Schema (safe for concurrent execution)

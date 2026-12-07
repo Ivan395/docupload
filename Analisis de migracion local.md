@@ -1,6 +1,6 @@
 # Análisis de migración a operación 100 % local (SQLite cifrado + bóveda cifrada) con sincronización horaria de dos vías a PostgreSQL y RustFS
 
-> **Versión 2 — 2026-12-07.** Reemplaza la versión 1 (generada con Gemini). Incorpora las tres rondas de decisiones del usuario, corrige los fallos de lógica detectados en la v1 (sección 16) y verifica las cifras contra el código de `v0.6.2`. **No se ha modificado código fuente.**
+> **Versión 2 — 2026-12-07.** Reemplaza la versión 1 (generada con Gemini). Incorpora las tres rondas de decisiones del usuario, corrige los fallos de lógica detectados en la v1 (sección 16) y verifica las cifras contra el código de `v0.6.2`. Agrega D36 (creación automática de la base, 12.2).
 >
 > Las credenciales (contraseñas, llaves) **nunca** se escriben en este documento: es un archivo del repositorio.
 
@@ -225,7 +225,7 @@ El servicio corre a nivel de sistema, así que la DEK de cada perfil se protege 
 ### 5.6 Recuperación (D3)
 
 - Con olvido de contraseña pero el almacén de máquina intacto, **no se pierde nada**: `docu_ffacd admin cambiar-contrasena-maestra` (con permisos de administrador del SO) toma la DEK del almacén y la vuelve a envolver con la contraseña nueva.
-- Si se perdió también el almacén (disco nuevo, reinstalación del SO): `docu_ffacd rehidratar` crea un perfil nuevo y baja todo del servidor. **Se pierde lo que no se haya sincronizado.** El aviso de 2 días limita esa pérdida.
+- Si se perdió también el almacén (disco nuevo, reinstalación del SO): al no poder abrir la base, la app la aparta, crea un perfil nuevo y baja todo del servidor (12.2, D36). `docu_ffacd rehidratar` lo fuerza a mano. **Se pierde lo que no se haya sincronizado.** El aviso de 2 días limita esa pérdida.
 
 ---
 
@@ -617,15 +617,41 @@ Con `docu_ffacd admin restablecer-contrasena <analista>` se resetea la contrase�
 3. Sube los objetos del RustFS local al RustFS central con la misma clave. Si la clave ya existe con otro sha256, sube con sufijo `__<sha12>` y reporta.
 4. Emite un reporte con filas por tabla, fusiones, conflictos, archivos y huérfanos.
 
-### 12.2 Instalación local (por equipo)
+### 12.2 Instalación local y creación automática de la base (D36)
 
-`docu_ffacd migrar-desde-servidor`:
-1. Crea el perfil y las llaves.
-2. Baja **todo** (D28) en lotes.
-3. Baja y cifra todos los archivos en la bóveda.
-4. Verifica conteos y hashes.
-5. Fija el cursor de bajada.
-6. Registra el servicio.
+No hay un comando manual de migración: **cada vez que se instala el programa, o si por cualquier razón falta la base SQLite, la app la crea sola y la llena con los datos del servidor** la primera vez. La misma rutina (`inicializar_base_local()`) cubre la instalación nueva, un perfil de usuario nuevo en un equipo compartido (D6), la base borrada y la rehidratación (5.6).
+
+**Orden del primer arranque:**
+1. **Conexión.** Si falta la configuración, se importa el archivo `conexion_docu_<analista>.json` (sección 17.4): el instalador de Windows lo toma de la carpeta del instalador y la app lo busca en Descargas, Escritorio, Documentos y junto al ejecutable, o pide seleccionarlo. En la versión SQLite el importador escribe `remote_config.enc` y `credenciales.enc` (5.3) en lugar de los JSON actuales.
+2. **Llaves.** Se crea o se recupera la DEK del perfil (5.1, 5.2) y se registra el perfil para el servicio.
+3. **Base.** Se revisa `db/docupload.db`:
+
+| Estado encontrado | Qué hace |
+|---|---|
+| Existe, abre con la llave y `sync_estado.hidratacion = 'COMPLETA'` | Arranque normal. Si su versión de esquema es menor que la de la app, aplica las migraciones locales en su lugar (no rehidrata) |
+| No existe | La crea y la hidrata (abajo) |
+| Existe pero no abre con la llave, está dañada o su hidratación quedó incompleta | La **mueve a un lado** (`docupload.db.danada-<fecha>`, nunca se borra: puede tener cambios sin subir que se recuperen con la contraseña maestra, 5.6), avisa al usuario y crea una nueva |
+
+4. **Hidratación inicial** (una sola vez por base):
+   - Comprueba que la versión de esquema del servidor (`migraciones_aplicadas`) sea la que espera la app. Si no coincide, no descarga nada y pide actualizar la app.
+   - Crea `db/docupload.db.nueva` cifrada, con el esquema embebido en el programa, un **dispositivo nuevo** y `hidratacion = 'PENDIENTE'`.
+   - En el servidor abre **una** transacción `REPEATABLE READ READ ONLY`; dentro, toma el cursor `pg_snapshot_xmin(pg_current_snapshot())` y lee todas las tablas en orden de llaves foráneas, en lotes por `id`, más `sync_versiones_campo`. Con la misma foto, nada queda a medias y los cambios hechos durante la descarga llegan en la primera sincronización normal (cursor `xid8`, 10.4). Basta el permiso de lectura que ya tiene `docu_analistas`.
+   - Inserta en local con `aplicando_bajada = 1`, así los triggers de captura no encolan nada para subir (10.2).
+   - Verifica los conteos por tabla contra los del servidor en la misma foto.
+   - Guarda el cursor, `hidratacion = 'COMPLETA'` y la fecha; cierra, sincroniza a disco y **renombra de forma atómica** `docupload.db.nueva` → `docupload.db`. Si algo se interrumpe (corte de luz, sin red, app cerrada), solo queda la `.nueva`, que se descarta y se repite desde cero en el siguiente arranque; con el volumen esperado (D30) son minutos.
+   - Un candado `hidratacion.lock` por perfil evita que la app y el servicio hidraten a la vez.
+5. **Archivos.** Los registros de `vault_objects` se crean como `PENDIENTE_BAJADA` y se descargan **en segundo plano** con la app ya en uso; si el analista abre uno que aún no baja, se descarga en ese momento. Si la bóveda conserva un `.enc` con el mismo sha256 (reinstalación con la bóveda intacta), se reutiliza.
+6. **Servicio.** Se registra (o se confirma) la sincronización horaria.
+
+**Interfaz durante la hidratación:** pantalla "Preparando la base local" con la tabla en curso y el avance. **La app no abre con la base vacía:** capturar sin los clientes y catálogos del servidor crearía duplicados que después habría que fusionar. Sin conexión, la pantalla muestra la causa (sin VPN, credenciales rechazadas, servidor caído, versión distinta) y un botón **Reintentar**; no hay modo sin conexión hasta la primera hidratación completa. Desde ahí la app trabaja sin el servidor (principio 1).
+
+**El servicio sin sesión** usa la misma rutina: si un perfil registrado no tiene base, la crea e hidrata, para que esté lista cuando el analista abra la app.
+
+**Consecuencias:**
+- Se pierde lo que la base borrada o dañada no haya subido (riesgo 7). Por eso la base dañada se aparta en lugar de borrarse.
+- Cada base nueva es un dispositivo nuevo en `sync_dispositivos`. Los dispositivos que no sincronizan en 30 días se marcan inactivos para que no detengan la purga de `sync_cambios` (riesgo 8).
+- `docu_ffacd rehidratar` queda como forma de forzar lo mismo: aparta la base actual y vuelve a crearla.
+- La versión actual (PostgreSQL local) ya crea su esquema sola al arrancar (`ensure_schema`); eso se conserva hasta el cambio a SQLite.
 
 ### 12.3 Migración en días distintos (D28)
 
@@ -664,7 +690,7 @@ Con `docu_ffacd admin restablecer-contrasena <analista>` se resetea la contrase�
 | 4 | Puerto de `src/db` a sqlx/SQLite por módulo, triggers a Rust, recálculo de reportes en su lugar | 5–7 sem |
 | 5 | Servidor: roles, `preparar-servidor`, funciones de sync, bitácora, historial, alertas | 2–3 sem |
 | 6 | Motor de sync de dos vías, fusión recursiva, permisos, alertas en UI, aviso de 2 días | 3–4 sem |
-| 7 | Consolidación, `migrar-desde-servidor`, rehidratación, administración de analistas | 2 sem |
+| 7 | Consolidación, creación automática de la base e hidratación inicial (D36), rehidratación, administración de analistas | 2 sem |
 | 8 | Instaladores (`.pkg` en macOS, servicios en Inno/deb/rpm/Arch), pruebas de punta a punta con y sin conexión en los 3 SO | 2 sem |
 | | **Total estimado** | **19–26 sem** |
 
@@ -677,6 +703,7 @@ Con `docu_ffacd admin restablecer-contrasena <analista>` se resetea la contrase�
 - **D33.** RustFS usa una sola credencial de servicio por equipo (5.3); la autoría queda en PostgreSQL.
 - **D34.** "Usuario de la aplicación" = rol de PostgreSQL del analista. No se pide inicio de sesión al abrir la app; la protege la cuenta del sistema operativo.
 - **D35.** El administrador temporal `docu_admin_temporal` vence el 2027-01-31 (prorrogable con `ALTER ROLE ... VALID UNTIL`). Lo crea el dueño del servidor con el superusuario `postgres` (11.1).
+- **D36.** Cada vez que se instala el programa, o si por cualquier razón la base SQLite no existe, la app la crea automáticamente y la primera vez la llena con los datos del servidor (12.2). Sin intervención del usuario ni comando de migración.
 
 No quedan decisiones abiertas. El servidor ya quedó preparado (sección 17). Lo siguiente es la **Fase 0** (sección 14).
 
@@ -734,6 +761,19 @@ Scripts en `scripts/servidor/`. Las contraseñas se leen de variables de entorno
 - Antes se ensayó todo contra un PostgreSQL 19 desechable, incluida una segunda ejecución del paso 2 (es idempotente).
 
 **Respaldo previo:** `~/respaldos_docupload/2026-12-07/` (dump de la base local, roles, copia del bucket y huellas).
+
+### 17.4 Archivo de conexión por analista
+
+Las credenciales no viajan dentro del instalador (es público). El administrador genera un archivo por analista y se lo entrega por un canal privado:
+
+```bash
+./scripts/servidor/nuevo_analista.sh ana "Ana Pérez"        # alta: crea analista_ana y lo enlaza en analistas.usuario_pg
+RESTABLECER=1 ./scripts/servidor/nuevo_analista.sh ana "Ana Pérez"   # contraseña nueva para un rol existente
+```
+
+- Usa `docu_admin_temporal` y la credencial de servicio de RustFS de `credenciales.env`. La contraseña se genera al momento, viaja a `psql` solo por variable de entorno y queda únicamente en `~/conexiones_docupload/conexion_docu_<usuario>.json` (permisos 600).
+- La app (v0.6.3 en adelante) lo importa con `docu_ffacd --importar-conexion <archivo>` (lo hace el instalador de Windows si el archivo está junto al `setup.exe`) o, en el primer arranque sin `db_config.json`, lo busca en las carpetas habituales o pide seleccionarlo. Escribe `db_config.json` y `rustfs_config.json` con permisos solo para el usuario.
+- Con la v0.6.x, el rol del analista solo puede **leer** el servidor (la escritura llegará con `sync_aplicar_lote`). La app detecta el servidor central (`sync_cambios`) y no modifica su esquema.
 
 **Pendiente para la Fase 5:** las funciones `sync_aplicar_lote` y `sync_cambios_desde`, y el `EXECUTE` de los analistas sobre ellas. Se construyen y prueban junto con el cliente.
 
