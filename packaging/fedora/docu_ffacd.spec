@@ -62,6 +62,9 @@ if [ $1 -eq 0 ] ; then
 fi
 
 %changelog
+* Mon Dec 07 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.3-1
+- Credenciales de PostgreSQL y RustFS fuera del código: se leen de db_config.json, rustfs_config.json o variables de entorno.
+
 * Thu Dec 03 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.2-1
 - Sin cierres inesperados en cargas masivas de nóminas y cédulas; nóminas por Registro Patronal con botón Cargar Nóminas en Revisiones.
 

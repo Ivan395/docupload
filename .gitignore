@@ -1,3 +1,8 @@
 /target
 db_config.json
 /logs/
+
+# Credenciales locales (nunca versionar)
+credenciales.env
+*.env
+rustfs_config.json

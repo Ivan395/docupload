@@ -10,10 +10,88 @@ use crate::cedulas::business::Business;
 use crate::cedulas::view_logic::{inspect_cedula_file, CedulaFileCardInfo};
 use crate::db::client::DbPool;
 
-pub const RUSTFS_ENDPOINT: &str = "http://127.0.0.1:9000";
-pub const RUSTFS_ACCESS_KEY: &str = "rustfsadmin";
-pub const RUSTFS_SECRET_KEY: &str = "rustfsadmin";
 pub const BUCKET_NAME: &str = "correciones";
+
+/// Archivo con la conexión a RustFS, junto a `db_config.json`. No se versiona (está en `.gitignore`).
+pub const RUSTFS_CONFIG_FILENAME: &str = "rustfs_config.json";
+const RUSTFS_ENDPOINT_PREDETERMINADO: &str = "http://127.0.0.1:9000";
+
+/// Conexión a RustFS. Las credenciales nunca están en el código: vienen de las variables de entorno
+/// `RUSTFS_ENDPOINT`, `RUSTFS_ACCESS_KEY` y `RUSTFS_SECRET_KEY`, o de `rustfs_config.json`.
+#[derive(Debug, Clone)]
+pub struct RustfsConexion {
+    pub endpoint: String,
+    pub access_key: String,
+    pub secret_key: String,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct RustfsConfigArchivo {
+    endpoint: Option<String>,
+    access_key: Option<String>,
+    secret_key: Option<String>,
+}
+
+static CONEXION_RUSTFS: std::sync::OnceLock<RustfsConexion> = std::sync::OnceLock::new();
+
+fn no_vacio(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Combina variables de entorno (prioridad) y archivo de configuración.
+fn resolver_conexion(
+    archivo: RustfsConfigArchivo,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<RustfsConexion, String> {
+    let endpoint = no_vacio(env("RUSTFS_ENDPOINT"))
+        .or(no_vacio(archivo.endpoint))
+        .unwrap_or_else(|| RUSTFS_ENDPOINT_PREDETERMINADO.to_string());
+    let access_key = no_vacio(env("RUSTFS_ACCESS_KEY")).or(no_vacio(archivo.access_key));
+    let secret_key = no_vacio(env("RUSTFS_SECRET_KEY")).or(no_vacio(archivo.secret_key));
+    match (access_key, secret_key) {
+        (Some(access_key), Some(secret_key)) => Ok(RustfsConexion { endpoint, access_key, secret_key }),
+        _ => Err(format!(
+            "Faltan las credenciales de RustFS: define RUSTFS_ACCESS_KEY y RUSTFS_SECRET_KEY, o crea '{}' junto a '{}'.",
+            RUSTFS_CONFIG_FILENAME,
+            crate::db::config::DEFAULT_CONFIG_FILENAME
+        )),
+    }
+}
+
+/// Ruta de `rustfs_config.json`: misma carpeta que el `db_config.json` activo.
+pub fn ruta_config_rustfs() -> PathBuf {
+    let ruta_db = crate::db::config::get_active_config_path();
+    ruta_db
+        .parent()
+        .map(|p| p.join(RUSTFS_CONFIG_FILENAME))
+        .unwrap_or_else(|| PathBuf::from(RUSTFS_CONFIG_FILENAME))
+}
+
+/// Conexión activa a RustFS (se lee una vez y queda en memoria).
+pub fn conexion_rustfs() -> Result<RustfsConexion, String> {
+    if let Some(c) = CONEXION_RUSTFS.get() {
+        return Ok(c.clone());
+    }
+    let ruta = ruta_config_rustfs();
+    let archivo = match fs::read_to_string(&ruta) {
+        Ok(texto) => serde_json::from_str::<RustfsConfigArchivo>(&texto)
+            .map_err(|e| format!("'{}' no es válido: {}", ruta.display(), e))?,
+        Err(_) => RustfsConfigArchivo::default(),
+    };
+    let conexion = resolver_conexion(archivo, |k| std::env::var(k).ok())?;
+    Ok(CONEXION_RUSTFS.get_or_init(|| conexion).clone())
+}
+
+fn region_y_credenciales() -> Result<(Region, Credentials), String> {
+    let c = conexion_rustfs()?;
+    let region = Region::Custom {
+        region: "us-east-1".to_string(),
+        endpoint: c.endpoint,
+    };
+    let credentials = Credentials::new(Some(&c.access_key), Some(&c.secret_key), None, None, None)
+        .map_err(|e| format!("Error credenciales S3: {}", e))?;
+    Ok((region, credentials))
+}
 
 #[derive(Debug, Clone)]
 pub struct RustfsFileInfo {
@@ -23,17 +101,7 @@ pub struct RustfsFileInfo {
 }
 
 pub fn get_rustfs_bucket(bucket_name: &str) -> Result<Box<Bucket>, String> {
-    let region = Region::Custom {
-        region: "us-east-1".to_string(),
-        endpoint: RUSTFS_ENDPOINT.to_string(),
-    };
-    let credentials = Credentials::new(
-        Some(RUSTFS_ACCESS_KEY),
-        Some(RUSTFS_SECRET_KEY),
-        None,
-        None,
-        None,
-    ).map_err(|e| format!("Error credenciales S3: {}", e))?;
+    let (region, credentials) = region_y_credenciales()?;
 
     let mut bucket = Bucket::new(bucket_name, region, credentials)
         .map_err(|e| format!("Error inicializando bucket S3: {}", e))?;
@@ -64,17 +132,7 @@ pub fn sanitize_path_component(input: &str) -> String {
 
 /// Verifica si el bucket "correciones" existe, y si no, lo crea
 pub fn ensure_bucket_exists() -> Result<(), String> {
-    let region = Region::Custom {
-        region: "us-east-1".to_string(),
-        endpoint: RUSTFS_ENDPOINT.to_string(),
-    };
-    let credentials = Credentials::new(
-        Some(RUSTFS_ACCESS_KEY),
-        Some(RUSTFS_SECRET_KEY),
-        None,
-        None,
-        None,
-    ).map_err(|e| format!("Error credenciales S3: {}", e))?;
+    let (region, credentials) = region_y_credenciales()?;
 
     let mut bucket = Bucket::new(BUCKET_NAME, region.clone(), credentials.clone())
         .map_err(|e| format!("Error inicializando bucket S3: {}", e))?;
@@ -1451,6 +1509,46 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
 
     log::info!("Limpieza de base de datos de claves completada: {:?}", stats);
     Ok(stats)
+}
+
+#[cfg(test)]
+mod pruebas_conexion_rustfs {
+    use super::*;
+
+    fn archivo(e: Option<&str>, a: Option<&str>, s: Option<&str>) -> RustfsConfigArchivo {
+        RustfsConfigArchivo {
+            endpoint: e.map(String::from),
+            access_key: a.map(String::from),
+            secret_key: s.map(String::from),
+        }
+    }
+
+    #[test]
+    fn sin_credenciales_es_error() {
+        let r = resolver_conexion(RustfsConfigArchivo::default(), |_| None);
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn usa_archivo_y_endpoint_predeterminado() {
+        let c = resolver_conexion(archivo(None, Some("k"), Some("s")), |_| None).unwrap();
+        assert_eq!(c.endpoint, RUSTFS_ENDPOINT_PREDETERMINADO);
+        assert_eq!((c.access_key.as_str(), c.secret_key.as_str()), ("k", "s"));
+    }
+
+    #[test]
+    fn el_entorno_tiene_prioridad_y_se_ignoran_vacios() {
+        let env = |k: &str| match k {
+            "RUSTFS_ACCESS_KEY" => Some("env_k".to_string()),
+            "RUSTFS_SECRET_KEY" => Some("  ".to_string()),
+            "RUSTFS_ENDPOINT" => Some("http://servidor:9000".to_string()),
+            _ => None,
+        };
+        let c = resolver_conexion(archivo(Some("http://otro:9000"), Some("k"), Some("s")), env).unwrap();
+        assert_eq!(c.endpoint, "http://servidor:9000");
+        assert_eq!(c.access_key, "env_k");
+        assert_eq!(c.secret_key, "s");
+    }
 }
 
 #[cfg(test)]

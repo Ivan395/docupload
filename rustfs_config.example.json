@@ -1,0 +1,5 @@
+{
+  "endpoint": "http://127.0.0.1:9000",
+  "access_key": "CAMBIAR_ACCESS_KEY",
+  "secret_key": "CAMBIAR_SECRET_KEY"
+}
