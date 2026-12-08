@@ -1,8 +1,8 @@
 //! Ubicación de los archivos de configuración locales de la app.
 //!
 //! La app ya no se conecta a PostgreSQL (sección 4): la conexión al servidor central vive cifrada en el perfil
-//! (`docu_local::config`). Esta ruta solo sirve para encontrar `rustfs_config.json` y la preferencia del
-//! analista, que siguen junto al antiguo `db_config.json`.
+//! (`docu_local::config`) y los archivos van a la bóveda cifrada. Esta ruta solo sirve para encontrar la preferencia
+//! del analista, que sigue junto al antiguo `db_config.json`.
 
 use std::env;
 use std::path::PathBuf;

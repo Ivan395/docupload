@@ -915,11 +915,8 @@ pub fn wire_nominas_callbacks(
             &st.all_rows
         };
 
-        let output_dir = std::path::PathBuf::from("output");
-        if let Err(e) = std::fs::create_dir_all(&output_dir) {
-            crate::show_toast_message(&win, &format!("Error creando carpeta output: {}", e));
-            return;
-        }
+        // Se genera en los temporales protegidos (8.4) y el usuario elige dónde guardar la copia.
+        let output_dir = crate::temporales::subdir("reportes");
 
         let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
         let client_name = win.global::<AppData>().get_selected_cliente_nombre().to_string();
@@ -944,11 +941,17 @@ pub fn wire_nominas_callbacks(
             if client_name.trim().is_empty() || client_name == "Todos los Clientes" { "Empresa" } else { client_name.trim() },
         ) {
             Ok(_) => {
-                crate::show_toast_message(
-                    &win,
-                    &format!("Excel generado exitosamente: {}", filename),
-                );
-                crate::open_folder_in_os(&output_dir);
+                match crate::temporales::guardar_como(&out_file, "Guardar Reporte de Nóminas", crate::temporales::FILTRO_EXCEL) {
+                    Ok(Some(destino)) => {
+                        crate::show_toast_message(&win, &format!("Excel guardado: {}", destino.display()));
+                        if let Some(carpeta) = destino.parent() {
+                            crate::open_folder_in_os(carpeta);
+                        }
+                    }
+                    Ok(None) => crate::show_toast_message(&win, "No se guardó el Excel."),
+                    Err(e) => crate::show_toast_message(&win, &e),
+                }
+                let _ = std::fs::remove_file(&out_file);
             }
             Err(e) => {
                 log::error!("Error exportando excel de nóminas: {}", e);

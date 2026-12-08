@@ -12,6 +12,30 @@ pub use super::local::{Client, DbPool, PooledClient};
 
 static GLOBAL_POOL: RwLock<Option<Arc<DbPool>>> = RwLock::new(None);
 
+/// Bóveda cifrada del perfil (sección 8) con la llave de datos con que se abrió la base.
+pub struct BovedaApp {
+    pub boveda: docu_local::boveda::Boveda,
+    pub dek: docu_local::crypto::Llave,
+    pub rutas: RutasPerfil,
+}
+
+static BOVEDA: RwLock<Option<Arc<BovedaApp>>> = RwLock::new(None);
+
+/// Bóveda del perfil. Si la base aún no está abierta, la abre (la bóveda usa la misma llave).
+pub fn boveda() -> Result<Arc<BovedaApp>, String> {
+    if let Some(b) = BOVEDA.read().ok().and_then(|g| g.clone()) {
+        return Ok(b);
+    }
+    if get_global_pool().is_none() {
+        reload_global_pool(0)?;
+    }
+    BOVEDA
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or_else(|| "La bóveda de archivos de este equipo no está disponible.".to_string())
+}
+
 /// Ya no hay base de respaldo: se conserva por compatibilidad con la interfaz.
 pub fn is_fallback_active() -> bool {
     false
@@ -62,9 +86,9 @@ fn rutas() -> RutasPerfil {
     RutasPerfil::predeterminada()
 }
 
-/// Llave de la base del perfil: del llavero del sistema o, si no está, con la contraseña maestra del archivo de
-/// conexión. Nunca crea una llave nueva (eso lo hace la sincronización al crear la base).
-fn llave_base(r: &RutasPerfil) -> Result<docu_local::sqlite::LlaveBase, String> {
+/// Llave de datos del perfil (DEK): del llavero del sistema o, si no está, con la contraseña maestra del archivo
+/// de conexión. Nunca crea una llave nueva (eso lo hace la sincronización al crear la base).
+fn llave_datos(r: &RutasPerfil) -> Result<docu_local::crypto::Llave, String> {
     if !r.llave_envuelta().exists() {
         return Err("Este equipo aún no tiene la llave de sus datos locales.".into());
     }
@@ -76,7 +100,7 @@ fn llave_base(r: &RutasPerfil) -> Result<docu_local::sqlite::LlaveBase, String> 
         docu_local::crypto::ParamsArgon::default(),
     )
     .map_err(|e| format!("No se pudo abrir la llave de los datos locales: {e}"))?;
-    Ok(docu_local::sqlite::llave_de_base(&dek))
+    Ok(dek)
 }
 
 /// Espera máxima a que otra parte (el hilo de sincronización o el servicio) termine de crear la base local.
@@ -105,10 +129,15 @@ pub fn create_pool(max_size: u32) -> Result<DbPool, String> {
             std::thread::sleep(std::time::Duration::from_secs(3));
         }
     }
-    let llave = llave_base(&r)?;
+    let dek = llave_datos(&r)?;
+    let llave = docu_local::sqlite::llave_de_base(&dek);
     let n = if max_size == 0 { optimal_pool_size() } else { max_size.max(optimal_pool_size()) };
     let pool = DbPool::abrir(&r.db(), &llave, n).map_err(|e| format!("No se pudo abrir la base local: {e}"))?;
     log::info!("Base local abierta: {}", r.db().display());
+    let boveda = docu_local::boveda::Boveda::new(r.boveda(), &dek);
+    if let Ok(mut g) = BOVEDA.write() {
+        *g = Some(Arc::new(BovedaApp { boveda, dek, rutas: r }));
+    }
     Ok(pool)
 }
 

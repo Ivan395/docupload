@@ -49,6 +49,7 @@ pub mod nominas;
 pub mod nominas_upload_view_logic;
 pub mod nominas_view_logic;
 pub mod rustfs;
+pub mod temporales;
 pub mod reporte_view_logic;
 pub mod asignacion_view_logic;
 mod asistente_asignacion;
@@ -1238,18 +1239,14 @@ fn spawn_nominas_worker(
             }
         }
 
-        let temp_dir_handle = tempfile::Builder::new()
-            .prefix("docu_ffacd_nom_")
-            .tempdir();
+        let temp_dir_handle = crate::temporales::carpeta("docu_ffacd_nom_");
         let temp_dir = match temp_dir_handle {
             Ok(ref d) => d.path().to_path_buf(),
-            Err(_) => std::env::temp_dir(),
+            Err(_) => crate::temporales::dir(),
         };
 
-        let output_dir = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("output");
-        let _ = fs::create_dir_all(&output_dir);
+        // El Excel queda en los temporales protegidos; "Descargar Excel" guarda la copia donde elija el usuario.
+        let output_dir = crate::temporales::subdir("reportes");
         let nominas_out_path = output_dir.join("reporte_nominas.xlsx");
 
         let ui_for_cb = ui_w.clone();
@@ -1445,18 +1442,14 @@ fn spawn_cedulas_worker(
     let ui_error = ui_weak.clone();
     crate::proteccion::lanzar_hilo("auditoria-cedulas", move || {
         let resultado = crate::proteccion::ejecutar_protegido("auditoría de cédulas", move || {
-        let temp_dir_handle = tempfile::Builder::new()
-            .prefix("docu_ffacd_ced_")
-            .tempdir();
+        let temp_dir_handle = crate::temporales::carpeta("docu_ffacd_ced_");
         let temp_dir = match temp_dir_handle {
             Ok(ref d) => d.path().to_path_buf(),
-            Err(_) => std::env::temp_dir(),
+            Err(_) => crate::temporales::dir(),
         };
 
-        let output_dir = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("output");
-        let _ = fs::create_dir_all(&output_dir);
+        // El Excel queda en los temporales protegidos; "Descargar Excel" guarda la copia donde elija el usuario.
+        let output_dir = crate::temporales::subdir("reportes");
         let cedulas_out_path = output_dir.join("reporte_liquidaciones.xlsx");
 
         let ui_for_cb = ui_w.clone();
@@ -2048,10 +2041,10 @@ fn handle_cedulas_upload_and_inspect(
             }
         }
 
-        let temp_dir_handle = tempfile::Builder::new().prefix("docu_ffacd_upload_").tempdir();
+        let temp_dir_handle = crate::temporales::carpeta("docu_ffacd_upload_");
         let temp_dir = match temp_dir_handle {
             Ok(ref d) => d.path().to_path_buf(),
-            Err(_) => std::env::temp_dir(),
+            Err(_) => crate::temporales::dir(),
         };
 
         let items = match crate::archives::collect_prepared_upload_items(&paths, "pdf", &temp_dir) {
@@ -2089,7 +2082,7 @@ fn handle_cedulas_upload_and_inspect(
         });
 
         let cache_key_dir = if !revision_id.trim().is_empty() { &revision_id } else { &rp_id };
-        let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(cache_key_dir);
+        let cache_dir = crate::temporales::subdir("cache_cedulas").join(cache_key_dir);
 
         // 1. Obtener archivos existentes en RustFS estrictamente para esta revisión
         let existing_cards = crate::rustfs::sync_and_load_cedulas_view_files(
@@ -2459,7 +2452,7 @@ fn spawn_cedulas_view_worker(
         };
 
         if session.files.is_empty() && !effective_rp.is_empty() && !c_nom.is_empty() {
-            let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(&effective_rp);
+            let cache_dir = crate::temporales::subdir("cache_cedulas").join(&effective_rp);
             let rustfs_cards = crate::rustfs::sync_and_load_cedulas_view_files(
                 &c_nom,
                 &rp,
@@ -2541,12 +2534,10 @@ fn spawn_cedulas_view_worker(
         let resultado = crate::proteccion::ejecutar_protegido("vista de cédulas", move ||{
 
 
-        let temp_dir_handle = tempfile::Builder::new()
-            .prefix("docu_ffacd_cedview_")
-            .tempdir();
+        let temp_dir_handle = crate::temporales::carpeta("docu_ffacd_cedview_");
         let temp_dir = match temp_dir_handle {
             Ok(ref d) => d.path().to_path_buf(),
-            Err(_) => std::env::temp_dir(),
+            Err(_) => crate::temporales::dir(),
         };
 
         let temp_excel = temp_dir.join("cedulas_sua_audit_tmp.xlsx");
@@ -2610,7 +2601,7 @@ fn spawn_cedulas_view_worker(
         }
 
         let cache_key = if !effective_rp_id.is_empty() { effective_rp_id.clone() } else { revision_id.clone() };
-        let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(&cache_key);
+        let cache_dir = crate::temporales::subdir("cache_cedulas").join(&cache_key);
         let files_to_process: Vec<PathBuf> = if !input_paths.is_empty() {
             input_paths.clone()
         } else {
@@ -2938,7 +2929,7 @@ fn spawn_cedulas_view_worker(
                                     let old_local = cache_dir_hook.join("cedulas_de_cuotas").join(old_fname);
                                     let _ = std::fs::remove_file(&old_local);
                                 }
-                                let almacen = crate::cedulas::almacen::AlmacenRustfs;
+                                let almacen = crate::cedulas::almacen::AlmacenBoveda;
                                 let mut fallos: Vec<String> = Vec::new();
                                 for (staging, final_key) in &claves_a_promover {
                                     if let Err(e) = crate::cedulas::almacen::AlmacenArchivos::promover(&almacen, staging, final_key) {
@@ -3502,7 +3493,7 @@ fn sync_and_load_cedulas_view_data(
     }
 
     // 2. Sincronizar y descargar archivos de RustFS
-    let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(&effective_rp_id);
+    let cache_dir = crate::temporales::subdir("cache_cedulas").join(&effective_rp_id);
     let mut rustfs_files = crate::rustfs::sync_and_load_cedulas_view_files(
         &cliente_nombre,
         &rp_registro,
@@ -3683,7 +3674,7 @@ fn handle_confirmar_borrar_todas_cedulas(
         }
 
         // Limpiar caché local
-        let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(&target_id);
+        let cache_dir = crate::temporales::subdir("cache_cedulas").join(&target_id);
         let _ = std::fs::remove_dir_all(&cache_dir);
 
         let pool_for_ui = pool_to_use.clone();
@@ -3803,6 +3794,8 @@ fn main() -> Result<(), slint::PlatformError> {
         crate::app_logger::registrar_panic(&mensaje);
     }));
     crate::app_logger::init_app_logger();
+    // Temporales en claro de una sesión anterior (p. ej. si la app se cerró de golpe).
+    crate::temporales::limpiar();
     // `--importar-conexion <archivo>` (lo usa el instalador): configura la conexión y termina sin abrir la ventana.
     let argumentos: Vec<String> = std::env::args().collect();
     if let Some(codigo) = crate::conexion::ejecutar_desde_argumentos(&argumentos) {
@@ -3969,7 +3962,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 match pool_reintento.get() {
                     Ok(mut client) => match crate::db::ingesta::reintentar_promociones_pendientes(
                         &mut client,
-                        &crate::cedulas::almacen::AlmacenRustfs,
+                        &crate::cedulas::almacen::AlmacenBoveda,
                         5,
                     ) {
                         Ok((promovidos, fallidos)) => {
@@ -4692,21 +4685,25 @@ fn main() -> Result<(), slint::PlatformError> {
             let dir_opt = last_nom_dir_clone.lock().ok().and_then(|g| g.clone());
             let (target_dir, is_saved_dir) = if let Some(dir) = dir_opt {
                 (dir, true)
-            } else if let Some(src) = last_nom_clone.lock().ok().and_then(|g| g.clone()) {
-                (src.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("output")), false)
             } else {
-                (std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("output"), false)
+                // El reporte generado está en los temporales protegidos: no se abre esa carpeta.
+                if let Some(ui) = ui_weak.upgrade() {
+                    let msg = if last_nom_clone.lock().ok().and_then(|g| g.clone()).is_some() {
+                        "Primero guarda el Excel con «Descargar»; luego podrás abrir la carpeta donde lo guardaste."
+                    } else {
+                        "Aún no hay un reporte generado."
+                    };
+                    show_toast_message(&ui, msg);
+                }
+                return;
             };
 
             let _ = fs::create_dir_all(&target_dir);
             open_folder_in_os(&target_dir);
             if let Some(ui) = ui_weak.upgrade() {
-                let msg = if is_saved_dir {
-                    format!("Abriendo carpeta de descarga: {}", target_dir.display())
-                } else {
-                    format!("Abriendo carpeta del reporte: {}", target_dir.display())
-                };
-                show_toast_message(&ui, &msg);
+                if is_saved_dir {
+                    show_toast_message(&ui, &format!("Abriendo carpeta de descarga: {}", target_dir.display()));
+                }
             }
         });
     }
@@ -4720,21 +4717,25 @@ fn main() -> Result<(), slint::PlatformError> {
             let dir_opt = last_ced_dir_clone.lock().ok().and_then(|g| g.clone());
             let (target_dir, is_saved_dir) = if let Some(dir) = dir_opt {
                 (dir, true)
-            } else if let Some(src) = last_ced_clone.lock().ok().and_then(|g| g.clone()) {
-                (src.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("output")), false)
             } else {
-                (std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("output"), false)
+                // El reporte generado está en los temporales protegidos: no se abre esa carpeta.
+                if let Some(ui) = ui_weak.upgrade() {
+                    let msg = if last_ced_clone.lock().ok().and_then(|g| g.clone()).is_some() {
+                        "Primero guarda el Excel con «Descargar»; luego podrás abrir la carpeta donde lo guardaste."
+                    } else {
+                        "Aún no hay un reporte generado."
+                    };
+                    show_toast_message(&ui, msg);
+                }
+                return;
             };
 
             let _ = fs::create_dir_all(&target_dir);
             open_folder_in_os(&target_dir);
             if let Some(ui) = ui_weak.upgrade() {
-                let msg = if is_saved_dir {
-                    format!("Abriendo carpeta de descarga: {}", target_dir.display())
-                } else {
-                    format!("Abriendo carpeta del reporte: {}", target_dir.display())
-                };
-                show_toast_message(&ui, &msg);
+                if is_saved_dir {
+                    show_toast_message(&ui, &format!("Abriendo carpeta de descarga: {}", target_dir.display()));
+                }
             }
         });
     }
@@ -4743,14 +4744,12 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = main_window.as_weak();
         app_logic.on_open_output_folder(move || {
-            let output_dir = std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("output");
-            let _ = fs::create_dir_all(&output_dir);
-            open_folder_in_os(&output_dir);
-
+            // Ya no hay carpeta fija de resultados en claro (8.4): cada Excel se guarda con "Guardar como".
             if let Some(ui) = ui_weak.upgrade() {
-                show_toast_message(&ui, "Abriendo carpeta de resultados...");
+                show_toast_message(
+                    &ui,
+                    "Los reportes ya no se guardan en una carpeta fija: usa «Descargar Excel» para elegir dónde guardarlos.",
+                );
             }
         });
     }
@@ -8328,6 +8327,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let resultado = main_window.run();
     // Cerrar la base antes de salir: un hilo de sqlx que la libera durante la salida del proceso puede fallar.
     crate::db::cerrar_global_pool();
+    crate::temporales::limpiar();
     resultado
 }
 

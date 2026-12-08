@@ -1559,7 +1559,6 @@ dependencies = [
  "reqwest",
  "rfd",
  "roxmltree",
- "rust-s3",
  "rust_decimal",
  "rust_xlsxwriter",
  "semver",

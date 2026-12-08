@@ -865,3 +865,27 @@ Probado el 2026-12-08 en contenedores limpios: `instalar-dependencias` instala N
   - El prorrateo en BD ahora se calcula en Rust (`recalcular_prorrateo_tx`), porque en SQLite los importes son REAL.
 - Se quitaron `depuracion_fase1.rs` y las dependencias `postgres`, `r2d2`, `r2d2_postgres`, `tokio-postgres-rustls`, `rustls` y `webpki-roots`.
 - Verificado solo con `cargo check`/`cargo clippy` y el lint SQL; las pruebas (`cargo test`) no se corrieron en esta fase.
+
+### 17.8 Fase 2: la app usa la bóveda cifrada (2026-12-08)
+
+- `src/db/client.rs` guarda la bóveda del perfil (`crate::db::client::boveda()`) junto con la llave de datos y las rutas del perfil. La bóveda se abre al abrir la base, con la misma DEK.
+- `src/rustfs.rs` conserva los nombres y firmas que usa la app, pero ya no habla con RustFS: cifra en `<perfil>/vault/` y registra cada archivo en `vault_objects` con su clave de siempre (`<Cliente>/<RP>/<Revisión>/<Subcarpeta>/...`).
+  - Staging de una carga: estado `STAGED` (no se sube). Promover lo pasa a `ACTIVO` y `PENDIENTE_SUBIDA`; el rollback borra la fila y la copia cifrada.
+  - Papelera: `s3_key` pasa a la ubicación `Trash` de siempre y `trash_s3_key` guarda la anterior, así que la clave original queda libre. Si el lugar en la papelera ya está ocupado, se añade `~<id>`.
+  - Leer un archivo que subió el otro equipo y aún no se baja (`PENDIENTE_BAJADA`) lo baja en el momento con la conexión del perfil.
+  - `ensure_*` ya no crean carpetas. La conexión a RustFS (`rustfs_config.json`, `RUSTFS_*`) y la dependencia `rust-s3` se quitaron de la app; solo `docu_local` habla con RustFS.
+- `AlmacenRustfs` (cédulas) se reemplazó por `AlmacenBoveda`. `descartar` borra aquí lo que nunca se subió y marca `ELIMINADO`/`PENDIENTE_BORRADO` lo que ya está en el servidor.
+- `docu_local::sync::sincronizar_archivos`:
+  - Antes de subir, replica la papelera (`mover`; si el original nunca llegó, sube la copia local directo a la papelera) y los borrados.
+  - Ignora `.keep`, `Trash/` y `.staging_` al listar.
+  - Un archivo sincronizado que desaparece de RustFS lo retiró el otro equipo: aquí pasa a la papelera local (la copia cifrada se conserva). Un pendiente de bajar que desaparece se olvida.
+- Temporales protegidos (`src/temporales.rs`): `<perfil>/tmp/`, `0700` en Unix, se vacía al arrancar y al salir.
+  - Ahí van los extraídos de ZIP/RAR, la caché de cédulas de la vista y los Excel generados.
+  - Ya no se usa la carpeta temporal del sistema ni `./output` fuera de las pruebas.
+  - Los Excel (nóminas, liquidaciones, entregables y borradores) se entregan con "Guardar como". El entregable registrado queda además en la bóveda (categoría `Entregables`).
+  - Los botones "Abrir carpeta" solo abren la carpeta donde el usuario guardó la copia.
+- La reconciliación y la limpieza de cédulas leen los PDF de la bóveda y extraen el texto en memoria (`extract_with_layout_bytes`, MuPDF desde bytes), sin escribirlos en disco.
+- Pendiente fuera de esta fase: la exportación SUA sigue escribiendo directo en la carpeta que elige el usuario (ya es un "Guardar como").
+- Pruebas nuevas:
+  - Bóveda de la app: guardar/listar/leer/reemplazar, staging, papelera, descartar y bajada en el momento.
+  - `docu_local`: sincronización de archivos entre dos equipos con RustFS en memoria.

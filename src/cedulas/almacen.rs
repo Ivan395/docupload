@@ -2,13 +2,14 @@
 //!
 //! Flujo: `subir_staging` escribe el archivo bajo `.staging_<batch>/` dentro de la
 //! carpeta de cédulas; `promover` lo copia a su clave final y elimina el staging.
-//! La implementación `AlmacenRustfs` usa el bucket real; `AlmacenMemoria` sirve para pruebas.
+//! La implementación `AlmacenBoveda` usa la bóveda cifrada del perfil (la sincronización sube a RustFS lo ya
+//! promovido); `AlmacenMemoria` sirve para pruebas.
 
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use crate::rustfs::{ensure_bucket_exists, get_rustfs_bucket, sanitize_path_component, BUCKET_NAME};
+use crate::rustfs::sanitize_path_component;
 
 /// Longitud del prefijo hexadecimal del hash incluido en el nombre estándar.
 const LONGITUD_HASH_NOMBRE: usize = 12;
@@ -81,92 +82,39 @@ pub trait AlmacenArchivos: Send + Sync {
     fn existe(&self, clave: &str) -> Result<bool, String>;
 }
 
-/// Implementación sobre RustFS (bucket `crate::rustfs::BUCKET_NAME`).
-pub struct AlmacenRustfs;
+/// Implementación sobre la bóveda cifrada del perfil (`crate::rustfs`): el staging queda en estado `STAGED` (no
+/// se sube) y al promoverlo pasa a `ACTIVO`, listo para la siguiente sincronización.
+pub struct AlmacenBoveda;
 
-impl AlmacenArchivos for AlmacenRustfs {
+impl AlmacenBoveda {
+    fn con<T>(
+        f: impl FnOnce(&mut crate::db::local::PooledClient, &docu_local::boveda::Boveda) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let b = crate::db::client::boveda()?;
+        let mut c = crate::db::client::create_client().map_err(|e| format!("No se pudo abrir la base local: {e}"))?;
+        f(&mut c, &b.boveda)
+    }
+}
+
+impl AlmacenArchivos for AlmacenBoveda {
     fn subir_staging(&self, clave_final: &str, batch_id: &str, datos: &[u8]) -> Result<String, String> {
-        ensure_bucket_exists()?;
-        let bucket = get_rustfs_bucket(BUCKET_NAME)?;
         let clave = clave_staging(clave_final, batch_id);
-        let respuesta = bucket
-            .put_object(&clave, datos)
-            .map_err(|e| format!("Error subiendo staging de cédula a RustFS ({}): {}", clave, e))?;
-        // rust-s3 sin `fail-on-err` devuelve Ok también ante 4xx/5xx: validar el status explícitamente
-        if !(200..300).contains(&respuesta.status_code()) {
-            return Err(format!(
-                "RustFS respondió {} al subir staging ({})",
-                respuesta.status_code(),
-                clave
-            ));
-        }
+        Self::con(|c, b| {
+            crate::rustfs::guardar_objeto(c, b, &clave, docu_local::boveda::CATEGORIA_CEDULAS, "STAGED", datos)
+        })?;
         Ok(clave)
     }
 
     fn promover(&self, clave_staging: &str, clave_final: &str) -> Result<(), String> {
-        let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-
-        let respuesta = bucket
-            .get_object(clave_staging)
-            .map_err(|e| format!("Error leyendo staging de RustFS ({}): {}", clave_staging, e))?;
-
-        if respuesta.status_code() != 200 {
-            // Staging ausente: solo es válido si la promoción ya se realizó antes.
-            return if self.existe(clave_final)? {
-                Ok(())
-            } else {
-                Err(format!(
-                    "No se puede promover: ni staging ({}) ni final ({}) existen",
-                    clave_staging, clave_final
-                ))
-            };
-        }
-
-        let copia = bucket
-            .put_object(clave_final, respuesta.as_slice())
-            .map_err(|e| format!("Error copiando cédula a ruta final ({}): {}", clave_final, e))?;
-        if !(200..300).contains(&copia.status_code()) {
-            return Err(format!(
-                "RustFS respondió {} al copiar a la ruta final ({})",
-                copia.status_code(),
-                clave_final
-            ));
-        }
-
-        if !self.existe(clave_final)? {
-            return Err(format!(
-                "La verificación posterior a la promoción falló, no existe la clave final: {}",
-                clave_final
-            ));
-        }
-
-        bucket
-            .delete_object(clave_staging)
-            .map_err(|e| format!("Error eliminando staging ({}) tras promoción: {}", clave_staging, e))?;
-        Ok(())
+        Self::con(|c, b| crate::rustfs::promover_objeto(c, b, clave_staging, clave_final))
     }
 
     fn descartar(&self, clave: &str) -> Result<(), String> {
-        let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-        bucket
-            .delete_object(clave)
-            .map_err(|e| format!("Error eliminando archivo de RustFS ({}): {}", clave, e))?;
-        Ok(())
+        Self::con(|c, b| crate::rustfs::descartar_objeto(c, b, clave))
     }
 
     fn existe(&self, clave: &str) -> Result<bool, String> {
-        let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-        let respuesta = bucket
-            .get_object(clave)
-            .map_err(|e| format!("Error verificando existencia en RustFS ({}): {}", clave, e))?;
-        match respuesta.status_code() {
-            200 => Ok(true),
-            404 => Ok(false),
-            otro => Err(format!(
-                "Respuesta inesperada de RustFS ({}) al verificar {}",
-                otro, clave
-            )),
-        }
+        Self::con(|c, _| crate::rustfs::existe_objeto(c, clave))
     }
 }
 

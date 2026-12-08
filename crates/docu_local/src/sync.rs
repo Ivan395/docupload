@@ -45,6 +45,10 @@ pub struct ResumenSync {
     pub archivos_subidos: u64,
     pub archivos_bajados: u64,
     pub archivos_con_error: u64,
+    /// Archivos de este equipo replicados en la papelera o borrados en RustFS.
+    pub archivos_retirados: u64,
+    /// Archivos que el otro equipo mandó a la papelera o borró (aquí pasan a la papelera local).
+    pub archivos_retirados_remotos: u64,
 }
 
 impl ResumenSync {
@@ -59,7 +63,14 @@ impl ResumenSync {
             self.archivos_subidos,
             self.archivos_bajados,
             if self.archivos_con_error > 0 { format!(", archivos con error {}", self.archivos_con_error) } else { String::new() }
-        )
+        ) + &if self.archivos_retirados + self.archivos_retirados_remotos > 0 {
+            format!(
+                ", archivos a la papelera: {} de este equipo, {} del otro",
+                self.archivos_retirados, self.archivos_retirados_remotos
+            )
+        } else {
+            String::new()
+        }
     }
 }
 
@@ -330,6 +341,52 @@ async fn sincronizar_archivos(
     boveda: &Boveda,
     r: &mut ResumenSync,
 ) -> Resultado<()> {
+    // 0. Papelera y bajas de este equipo, ANTES de subir: si se vuelve a subir un archivo con la misma clave, el
+    //    anterior ya está en la papelera de RustFS y no se pisa.
+    let a_papelera = sqlx::query(
+        "SELECT id, s3_key, trash_s3_key, local_present FROM vault_objects WHERE sync_state = 'PENDIENTE_TRASH'",
+    )
+    .fetch_all(&base.lectura)
+    .await?;
+    for f in a_papelera {
+        let (id, destino, origen, presente): (Uuid, String, Option<String>, bool) =
+            (f.try_get(0)?, f.try_get(1)?, f.try_get(2)?, f.try_get(3)?);
+        let origen = origen.unwrap_or_default();
+        let a = almacen.clone();
+        let (o2, d2) = (origen.clone(), destino.clone());
+        let mut res = tokio::task::spawn_blocking(move || if o2.is_empty() { Err(Error::otro("sin origen")) } else { a.mover(&o2, &d2) })
+            .await
+            .map_err(|e| Error::otro(e.to_string()))?;
+        if res.is_err() && presente {
+            // Nunca llegó a RustFS (o ya no está en su lugar): se sube la copia local directo a la papelera.
+            let datos = boveda.leer_bytes(&id)?.to_vec();
+            let a = almacen.clone();
+            let d2 = destino.clone();
+            res = tokio::task::spawn_blocking(move || a.subir(&d2, &datos)).await.map_err(|e| Error::otro(e.to_string()))?;
+        }
+        marcar_archivo(base, &id, res.as_ref().err(), "SINCRONIZADO").await?;
+        if res.is_ok() { r.archivos_retirados += 1 } else { r.archivos_con_error += 1 }
+    }
+    let a_borrar = sqlx::query("SELECT id, s3_key FROM vault_objects WHERE sync_state = 'PENDIENTE_BORRADO'")
+        .fetch_all(&base.lectura)
+        .await?;
+    for f in a_borrar {
+        let (id, llave): (Uuid, String) = (f.try_get(0)?, f.try_get(1)?);
+        let a = almacen.clone();
+        let res = tokio::task::spawn_blocking(move || a.borrar(&llave)).await.map_err(|e| Error::otro(e.to_string()))?;
+        match res {
+            Ok(()) => {
+                sqlx::query("DELETE FROM vault_objects WHERE id = ?").bind(id).execute(&base.escritura).await?;
+                boveda.eliminar(&id)?;
+                r.archivos_retirados += 1;
+            }
+            Err(e) => {
+                marcar_archivo(base, &id, Some(&e), "PENDIENTE_BORRADO").await?;
+                r.archivos_con_error += 1;
+            }
+        }
+    }
+
     // 1. Subir lo nuevo de este equipo (en RustFS van en claro, con la jerarquía de siempre: D5).
     let pendientes = sqlx::query("SELECT id, s3_key FROM vault_objects WHERE sync_state = 'PENDIENTE_SUBIDA' AND estado = 'ACTIVO'")
         .fetch_all(&base.lectura)
@@ -349,9 +406,47 @@ async fn sincronizar_archivos(
     let remotos = tokio::task::spawn_blocking(move || a.listar()).await.map_err(|e| Error::otro(e.to_string()))??;
     let conocidos: BTreeSet<String> =
         sqlx::query_scalar::<_, String>("SELECT s3_key FROM vault_objects").fetch_all(&base.lectura).await?.into_iter().collect();
-    for llave in remotos.into_iter().filter(|k| !conocidos.contains(k) && !k.ends_with('/')) {
-        let nombre = llave.rsplit('/').next().unwrap_or(&llave).to_string();
-        crate::boveda::registrar_pendiente_bajada(&base.escritura, &llave, categoria_de(&llave), None, &nombre).await?;
+    let remotos: BTreeSet<String> = remotos.into_iter().filter(|k| !crate::boveda::llave_ignorada(k)).collect();
+    for llave in remotos.iter().filter(|k| !conocidos.contains(*k)) {
+        let nombre = llave.rsplit('/').next().unwrap_or(llave).to_string();
+        crate::boveda::registrar_pendiente_bajada(&base.escritura, llave, categoria_de(llave), None, &nombre).await?;
+    }
+
+    // 2b. Lo que ya estaba sincronizado y desapareció de RustFS lo retiró el otro equipo: pasa a la papelera local
+    //     (no se borra: la copia cifrada se conserva).
+    let sincronizados = sqlx::query("SELECT id, s3_key FROM vault_objects WHERE estado = 'ACTIVO' AND sync_state = 'SINCRONIZADO'")
+        .fetch_all(&base.lectura)
+        .await?;
+    for f in sincronizados {
+        let (id, llave): (Uuid, String) = (f.try_get(0)?, f.try_get(1)?);
+        if remotos.contains(&llave) || crate::boveda::llave_ignorada(&llave) {
+            continue;
+        }
+        let mut destino = crate::boveda::llave_papelera(&llave);
+        if conocidos.contains(&destino) {
+            destino = format!("{destino}~{}", id.simple());
+        }
+        sqlx::query(
+            "UPDATE vault_objects SET estado = 'TRASH', trash_s3_key = s3_key, s3_key = ?,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+        )
+        .bind(&destino)
+        .bind(id)
+        .execute(&base.escritura)
+        .await?;
+        r.archivos_retirados_remotos += 1;
+    }
+
+    // 2c. Lo que estaba por bajar y ya no está en RustFS (el otro equipo lo retiró antes): no hay nada que bajar.
+    let por_bajar_ausentes: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, s3_key FROM vault_objects WHERE sync_state = 'PENDIENTE_BAJADA' AND local_present = 0")
+            .fetch_all(&base.lectura)
+            .await?;
+    for (id, llave) in por_bajar_ausentes {
+        if !remotos.contains(&llave) {
+            sqlx::query("DELETE FROM vault_objects WHERE id = ?").bind(id).execute(&base.escritura).await?;
+            r.archivos_retirados_remotos += 1;
+        }
     }
 
     // 3. Bajar y cifrar en la bóveda.
@@ -441,6 +536,92 @@ mod tests {
 
     async fn razon_social(base: &BaseLocal, id: Uuid) -> Option<String> {
         sqlx::query_scalar("SELECT razon_social FROM clientes WHERE id = ?").bind(id).fetch_one(&base.lectura).await.unwrap()
+    }
+
+    async fn base_con_esquema(dir: &std::path::Path) -> (BaseLocal, Boveda) {
+        let base = BaseLocal::abrir(&dir.join("db"), &crate::sqlite::LlaveBase::new([3; 32]), true).await.unwrap();
+        let mut c = base.escritura.acquire().await.unwrap();
+        crate::esquema::aplicar_esquema(&mut c, &Uuid::now_v7()).await.unwrap();
+        drop(c);
+        (base, Boveda::new(dir.join("vault"), &Llave::aleatoria()))
+    }
+
+    async fn estado_archivo(base: &BaseLocal, llave: &str) -> Option<(String, String)> {
+        sqlx::query_as("SELECT estado, sync_state FROM vault_objects WHERE s3_key = ?")
+            .bind(llave)
+            .fetch_optional(&base.lectura)
+            .await
+            .unwrap()
+    }
+
+    /// Archivos entre dos equipos con un RustFS en memoria: subida, bajada, papelera, borrado y claves ignoradas.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archivos_papelera_y_borrado_entre_equipos() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, bov_a) = base_con_esquema(&d.path().join("a")).await;
+        let (b, bov_b) = base_con_esquema(&d.path().join("b")).await;
+        let mem = Arc::new(AlmacenMemoria::default());
+        mem.subir("C/RP/R/Nominas/.keep", b"").unwrap();
+        mem.subir("C/RP/R/Nominas/Trash/viejo.xml", b"v").unwrap();
+        mem.subir("C/RP/R/Cedulas_de_cuotas/.staging_X/s.pdf", b"s").unwrap();
+        let almacen: Arc<dyn AlmacenObjetos> = mem.clone();
+        let k = "C/RP/R/Nominas/a.xml";
+        crate::boveda::registrar_nuevo(&a, &bov_a, k, crate::boveda::CATEGORIA_NOMINAS, "a.xml", &b"<a/>"[..]).await.unwrap();
+
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut r).await.unwrap();
+        assert_eq!((r.archivos_subidos, r.archivos_con_error), (1, 0));
+        // B baja solo el archivo real (no .keep, papelera ni staging).
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&b, almacen.clone(), &bov_b, &mut r).await.unwrap();
+        assert_eq!(r.archivos_bajados, 1);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vault_objects").fetch_one(&b.lectura).await.unwrap();
+        assert_eq!(n, 1);
+
+        // A lo manda a la papelera: RustFS lo mueve y B lo pasa a su papelera local.
+        let papelera = crate::boveda::llave_papelera(k);
+        crate::boveda::mover_a_papelera(&a, k, &papelera).await.unwrap();
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut r).await.unwrap();
+        assert_eq!(r.archivos_retirados, 1);
+        assert!(mem.bajar(k).is_err() && mem.bajar(&papelera).unwrap() == b"<a/>");
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&b, almacen.clone(), &bov_b, &mut r).await.unwrap();
+        assert_eq!(r.archivos_retirados_remotos, 1);
+        assert_eq!(estado_archivo(&b, &papelera).await, Some(("TRASH".into(), "SINCRONIZADO".into())));
+
+        // A la papelera sin haberse subido nunca: se sube la copia local directo a la papelera.
+        let k2 = "C/RP/R/Nominas/b.xml";
+        crate::boveda::registrar_nuevo(&a, &bov_a, k2, crate::boveda::CATEGORIA_NOMINAS, "b.xml", &b"<b/>"[..]).await.unwrap();
+        crate::boveda::mover_a_papelera(&a, k2, &crate::boveda::llave_papelera(k2)).await.unwrap();
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut r).await.unwrap();
+        assert_eq!((r.archivos_retirados, r.archivos_subidos), (1, 0));
+        assert!(mem.bajar(k2).is_err() && mem.bajar(&crate::boveda::llave_papelera(k2)).unwrap() == b"<b/>");
+
+        // Borrado de algo ya subido: se borra en RustFS y desaparece del índice y de la bóveda.
+        let k3 = "C/RP/R/Nominas/c.xml";
+        let g = crate::boveda::registrar_nuevo(&a, &bov_a, k3, crate::boveda::CATEGORIA_NOMINAS, "c.xml", &b"<c/>"[..])
+            .await
+            .unwrap();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut ResumenSync::default()).await.unwrap();
+        // B lo registra para bajar, pero A lo borra antes de que B lo baje.
+        sqlx::query("UPDATE vault_objects SET estado = 'ELIMINADO', sync_state = 'PENDIENTE_BORRADO' WHERE s3_key = ?")
+            .bind(k3)
+            .execute(&a.escritura)
+            .await
+            .unwrap();
+        crate::boveda::registrar_pendiente_bajada(&b.escritura, k3, crate::boveda::CATEGORIA_NOMINAS, None, "c.xml").await.unwrap();
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut r).await.unwrap();
+        assert_eq!(r.archivos_retirados, 1);
+        assert!(mem.bajar(k3).is_err() && estado_archivo(&a, k3).await.is_none() && !bov_a.existe(&g.id));
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&b, almacen.clone(), &bov_b, &mut r).await.unwrap();
+        assert_eq!((r.archivos_con_error, r.archivos_retirados_remotos), (0, 1));
+        assert!(estado_archivo(&b, k3).await.is_none());
+        a.cerrar().await;
+        b.cerrar().await;
     }
 
     /// Dos equipos contra un PostgreSQL desechable con `05_funciones_sync.sql` aplicado:
