@@ -171,10 +171,11 @@ pub fn wire_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPool>>) {
                     "Fusión de empleado duplicado {} (NSS {}) en {} (NSS {}) desde la app",
                     origen.nombre, origen.nss, destino.nombre, destino.nss
                 );
-                let res = pool
-                    .get()
-                    .map_err(|e| format!("Error de conexión: {}", e))
-                    .and_then(|mut c| dup::fusionar_empleados(&mut c, origen.id, destino.id, &motivo));
+                let res = crate::sync_local::con_candado_mantenimiento(crate::sync_local::HERRAMIENTA_FUSION_DUPLICADOS, || {
+                    pool.get()
+                        .map_err(|e| format!("Error de conexión: {}", e))
+                        .and_then(|mut c| dup::fusionar_empleados(&mut c, origen.id, destino.id, &motivo))
+                });
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = w2.upgrade() else { return };
                     let app = ui.global::<AppData>();

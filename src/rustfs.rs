@@ -674,8 +674,12 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
         rp_map.insert(clean, (id_rp, id_cl));
     }
 
+    // Solo las revisiones editables en este equipo (las del otro analista sin permiso se reparan en su equipo).
     let rev_rows = client
-        .query("SELECT id FROM revisiones", &[])
+        .query(
+            "SELECT r.id FROM revisiones r WHERE NOT EXISTS (SELECT 1 FROM revisiones_bloqueadas b WHERE b.id = r.id)",
+            &[],
+        )
         .map_err(|e| format!("Error consultando revisiones: {}", e))?;
     let all_revisions: Vec<Uuid> = rev_rows.iter().map(|r| r.get(0)).collect();
 

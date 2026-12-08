@@ -1,3 +1,4 @@
+pub mod alertas;
 pub mod analistas;
 pub mod asignacion_ops;
 pub mod bitacora_reportes;
@@ -16,7 +17,9 @@ pub mod local;
 pub mod nominas;
 pub mod nominas_reporte;
 pub mod obras_ops;
+pub mod permisos;
 pub mod prorrateo;
+pub mod recalculo_sync;
 pub mod reporte_liquidaciones;
 pub mod revisiones;
 pub mod schema;

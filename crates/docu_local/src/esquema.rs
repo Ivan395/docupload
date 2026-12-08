@@ -4,6 +4,9 @@
 //!   servidor (`scripts/servidor/generar_esquema_sqlite.py`): mismas tablas, columnas y UUID.
 //! - `migraciones/0002_sync_local.sql`: cola de salida, versiones por campo, reloj y `vault_objects`.
 //! - `migraciones/0003_reglas_locales.sql`: lo que hacían los disparadores BEFORE de PostgreSQL (7.4).
+//! - `migraciones/0004_permisos_locales.sql`: solo lectura de las revisiones ajenas sin permiso vigente (9.3).
+//!
+//! Todo el SQL es idempotente: subir [`VERSION_ESQUEMA`] lo reaplica completo en las bases ya creadas.
 //! - Los disparadores de captura se generan aquí desde el catálogo: `AFTER INSERT` (fila completa),
 //!   `AFTER UPDATE` (solo campos que cambiaron) y `AFTER DELETE`. Capturan también los cambios masivos y
 //!   las cascadas. Mientras se aplica una bajada (`sync_estado.aplicando_bajada = '1'`) no encolan nada.
@@ -17,12 +20,14 @@ use sqlx::SqliteConnection;
 use crate::Resultado;
 
 /// Versión del esquema local. Subirla al agregar una migración.
-pub const VERSION_ESQUEMA: i64 = 1;
+pub const VERSION_ESQUEMA: i64 = 2;
 
 pub const SQL_BASE: &str = include_str!("../migraciones/0001_esquema_base.sql");
 pub const SQL_SYNC: &str = include_str!("../migraciones/0002_sync_local.sql");
 /// Reglas de los disparadores BEFORE de PostgreSQL (mayúsculas, RP de la obra). Van antes que los de captura.
 pub const SQL_REGLAS: &str = include_str!("../migraciones/0003_reglas_locales.sql");
+/// Solo lectura de las revisiones ajenas sin permiso vigente (9.3). Desde el esquema 2.
+pub const SQL_PERMISOS: &str = include_str!("../migraciones/0004_permisos_locales.sql");
 const CATALOGO_JSON: &str = include_str!("../migraciones/tablas.json");
 
 /// Columnas que no viajan en los `UPDATE` capturados (las mantiene cada lado).
@@ -213,6 +218,7 @@ pub async fn aplicar_esquema(con: &mut SqliteConnection, dispositivo: &uuid::Uui
     sqlx::raw_sql(SQL_BASE).execute(&mut *tx).await?;
     sqlx::raw_sql(SQL_SYNC).execute(&mut *tx).await?;
     sqlx::raw_sql(SQL_REGLAS).execute(&mut *tx).await?;
+    sqlx::raw_sql(SQL_PERMISOS).execute(&mut *tx).await?;
     sqlx::query("INSERT OR IGNORE INTO sync_reloj (id, ms, dispositivo) VALUES (1, 0, ?)")
         .bind(dispositivo.simple().to_string())
         .execute(&mut *tx)

@@ -62,6 +62,7 @@ mod obras_lote_view_logic;
 mod empleados_view_logic;
 // Selector de analista de la sesión (ADD-05, D-6 a)
 mod analista_view_logic;
+mod colaboracion_view_logic;
 mod revisiones_lote_logic;
 // Alta masiva de revisiones (ADD-03)
 mod revisiones_lote_view_logic;
@@ -5090,6 +5091,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     reset_cedulas_ui_to_state_zero(&ui, &mut sess);
                 }
                 app_data.set_selected_revision_id(rev_id.clone());
+                colaboracion_view_logic::al_abrir_revision(&ui, pool_clone.clone(), rev_id.as_str());
                 app_data.set_selected_revision_nombre(rev_nombre);
                 app_data.set_selected_revision_folio(rev_folio);
                 app_data.set_current_view(4);
@@ -7932,6 +7934,7 @@ fn main() -> Result<(), slint::PlatformError> {
     crate::empleados_view_logic::wire_empleados_callbacks(&main_window, db_pool.clone());
     // Selector de analista de la sesión (ADD-05)
     analista_view_logic::wire_analista_callbacks(&main_window, db_pool.clone());
+    colaboracion_view_logic::wire_colaboracion_callbacks(&main_window, db_pool.clone());
     // Errores de formularios y modales (campos en rojo + causa general)
     form_errors::wire_callbacks(&main_window);
     // Revisión de discrepancias antes de cargar cédulas/nóminas
@@ -8043,7 +8046,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 .spawn(move || {
                     // Fallo del paso 1 (limpieza): no aborta la reconciliación, pero se informa al usuario
                     let mut aviso_limpieza: Option<String> = None;
-                    let resultado: Result<crate::rustfs::ReconcileStats, String> = match pool_hilo {
+                    let resultado: Result<crate::rustfs::ReconcileStats, String> = crate::sync_local::con_candado_mantenimiento(
+                        crate::sync_local::HERRAMIENTA_REPARACION,
+                        || match pool_hilo {
                         None => Err("No hay conexión a la base de datos disponible".to_string()),
                         Some(pool) => match pool.get() {
                             Err(e) => Err(format!("No se pudo obtener conexión: {}", e)),
@@ -8071,7 +8076,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 }
                             }
                         },
-                    };
+                    });
 
                     let mensaje = match resultado {
                         Ok(stats) => format!(

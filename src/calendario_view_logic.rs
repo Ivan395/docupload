@@ -795,10 +795,12 @@ pub fn register_calendar_callbacks(
     // Ir a la vista de revisiones seleccionando esa revisión
     {
         let ui_weak = main_window.as_weak();
+        let pool_clone = pool_opt.clone();
         app_logic.on_cal_go_to_revision_view(move |rev_id| {
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
-                app_data.set_selected_revision_id(rev_id);
+                app_data.set_selected_revision_id(rev_id.clone());
+                crate::colaboracion_view_logic::al_abrir_revision(&ui, pool_clone.clone(), rev_id.as_str());
                 ui.global::<AppLogic>().invoke_navigate_view(3);
             }
         });

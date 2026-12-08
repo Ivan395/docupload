@@ -969,9 +969,22 @@ impl DbPool {
         DbPool { pool, max }
     }
 
-    /// Abre la base local cifrada del perfil.
+    /// Abre la base local cifrada del perfil. Si la base es de un esquema anterior (p. ej. sin los disparadores
+    /// de permisos), lo actualiza antes de usarla.
     pub fn abrir(ruta: &std::path::Path, llave: &docu_local::sqlite::LlaveBase, conexiones: u32) -> Result<Self, Error> {
         let pool = bloquear(docu_local::sqlite::pool_app(ruta, llave, conexiones))?;
+        let p = pool.clone();
+        bloquear(async move {
+            let mut con = p.acquire().await.map_err(|e| Error::nuevo(e.to_string()))?;
+            let disp = docu_local::esquema::estado(&mut *con, "dispositivo")
+                .await
+                .map_err(|e| Error::nuevo(e.to_string()))?
+                .and_then(|d| Uuid::parse_str(&d).ok())
+                .unwrap_or_else(Uuid::now_v7);
+            docu_local::esquema::aplicar_esquema(&mut con, &disp)
+                .await
+                .map_err(|e| Error::nuevo(format!("No se pudo actualizar el esquema de la base local: {e}")))
+        })?;
         Ok(DbPool { pool, max: conexiones })
     }
 
