@@ -1,0 +1,11 @@
+[Unit]
+Description=DocUpload: instala NordVPN (acceso al servidor central)
+Documentation=https://github.com/Ivan395/docupload
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Lo arranca el paquete de DocUpload al instalarse; reintenta mientras el gestor de paquetes siga ocupado.
+ExecStart=/usr/lib/docu_ffacd/instalar-dependencias --esperar
+TimeoutStartSec=45min

@@ -1,0 +1,48 @@
+[package]
+name = "docu_local"
+version = "0.1.0"
+edition = "2024"
+description = "DocUpload: base SQLite cifrada, bóveda cifrada, llaves, logs cifrados y sincronización de dos vías"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+# SQLite cifrado (SQLCipher con OpenSSL compilado y enlazado estático) y PostgreSQL central, ambos con sqlx (D15).
+# `libsqlite3-sys` se declara solo para activar SQLCipher en el SQLite que compila sqlx (Cargo unifica las
+# features); debe ser la misma versión que usa sqlx-sqlite.
+sqlx = { version = "0.9.1", default-features = false, features = ["derive", "runtime-tokio", "tls-rustls-ring-webpki", "sqlite-bundled", "postgres", "uuid", "chrono", "json", "rust_decimal", "regexp"] }
+libsqlite3-sys = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "fs"] }
+# Llaves: Argon2id (KEK) + HKDF (subllaves); cifrado XChaCha20-Poly1305 (bóveda, logs, configuración)
+argon2 = "0.5"
+hkdf = "0.12"
+sha2 = "0.10"
+chacha20poly1305 = { version = "0.10", features = ["stream"] }
+zeroize = { version = "1", features = ["derive"] }
+rand = "0.8"
+hex = "0.4"
+uuid = { version = "1.10", features = ["v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rust_decimal = "1.36"
+log = "0.4"
+thiserror = "2"
+# Llavero del sistema: Credential Manager (Windows), Keychain (macOS), Secret Service por zbus (Linux, Rust puro)
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+# RustFS (S3): misma versión y features que la app (API síncrona; se llama desde spawn_blocking)
+rust-s3 = { version = "0.37.2", default-features = false, features = ["sync-rustls-tls"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# Llave de máquina del servicio sin sesión (5.2): la app sella la DEK de su perfil con la llave pública del equipo.
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+
+[target.'cfg(unix)'.dependencies]
+# Servicio de sincronización: datos de la cuenta (getpwuid_r) y dueño de los archivos.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# DPAPI con alcance de máquina para la llave privada del equipo.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[dev-dependencies]
+tempfile = "3"

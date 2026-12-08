@@ -12,7 +12,10 @@
 #   DOCU_ADMIN_USER / DOCU_ADMIN_PW            administrador temporal (no superusuario)
 #   RUSTFS_REMOTO_KEY / RUSTFS_REMOTO_SECRET   credencial de servicio de RustFS (una por equipo, D33)
 # Opcionales: REMOTO_HOST, REMOTO_PGPORT, RUSTFS_ENDPOINT, SALIDA_DIR (carpeta del archivo generado),
-#             RESTABLECER=1 (si el rol ya existe, le asigna una contraseña nueva; sin esto, se niega).
+#             ARCHIVO_SALIDA (ruta completa; por defecto $SALIDA_DIR/conexion_docu_<usuario>.json),
+#             RESTABLECER=1 (si el rol ya existe, le asigna una contraseña nueva; sin esto, se niega),
+#             NOMBRE_ACTUAL="<nombre>" (enlaza la fila de analistas que hoy se llama así y la renombra a <Nombre>),
+#             DOCU_CONTRASENA_MAESTRA (D2: si está, el archivo es versión 2 y la incluye; así el equipo no la pide).
 #
 # La contraseña nueva se genera aquí, viaja a psql solo por variable de entorno y queda únicamente en el
 # archivo generado (permisos 600).
@@ -42,18 +45,19 @@ REMOTO_PGPORT="${REMOTO_PGPORT:-5432}"
 RUSTFS_ENDPOINT="${RUSTFS_ENDPOINT:-http://$REMOTO_HOST:9000}"
 SALIDA_DIR="${SALIDA_DIR:-$HOME/conexiones_docupload}"
 RESTABLECER="${RESTABLECER:-0}"
+NOMBRE_ACTUAL="${NOMBRE_ACTUAL:-$NOMBRE}"
 ROL="analista_$USUARIO"
 IMG="postgres:19"
 
 : "${DOCU_ADMIN_USER:?falta}" "${DOCU_ADMIN_PW:?falta}" "${RUSTFS_REMOTO_KEY:?falta}" "${RUSTFS_REMOTO_SECRET:?falta}"
 
 NUEVO_PW="$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32)"
-export NUEVO_PW NOMBRE ROL RESTABLECER
+export NUEVO_PW NOMBRE NOMBRE_ACTUAL ROL RESTABLECER
 
 psql_admin() {
     # Las contraseñas y el nombre pasan como variables de entorno (-e VAR sin valor): no aparecen en `ps`.
     PGPASSWORD="$DOCU_ADMIN_PW" docker run --rm -i --network host \
-        -e PGPASSWORD -e NUEVO_PW -e NOMBRE -e ROL -e RESTABLECER "$IMG" \
+        -e PGPASSWORD -e NUEVO_PW -e NOMBRE -e NOMBRE_ACTUAL -e ROL -e RESTABLECER "$IMG" \
         psql -h "$REMOTO_HOST" -p "$REMOTO_PGPORT" -U "$DOCU_ADMIN_USER" -d firma_fiscal_acd -X -q -At "$@"
 }
 
@@ -61,6 +65,7 @@ psql_admin <<'SQL'
 \set ON_ERROR_STOP on
 \getenv nuevo_pw NUEVO_PW
 \getenv nombre NOMBRE
+\getenv nombre_actual NOMBRE_ACTUAL
 \getenv rol ROL
 \getenv restablecer RESTABLECER
 BEGIN;
@@ -76,11 +81,12 @@ SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'rol') AS rol_existe \gse
 \endif
 SELECT format('GRANT docu_analistas TO %I', :'rol') \gexec
 
--- Enlace con la tabla analistas (sin distinguir mayúsculas ni espacios de más).
+-- Enlace con la tabla analistas (sin distinguir mayúsculas ni espacios de más). Con NOMBRE_ACTUAL se
+-- enlaza la fila que hoy tiene ese nombre y se renombra.
 UPDATE public.analistas SET usuario_pg = NULL
- WHERE usuario_pg = :'rol' AND upper(btrim(nombre)) <> upper(btrim(:'nombre'));
-UPDATE public.analistas SET usuario_pg = :'rol'
- WHERE upper(btrim(nombre)) = upper(btrim(:'nombre'));
+ WHERE usuario_pg = :'rol' AND upper(btrim(nombre)) <> upper(btrim(:'nombre_actual'));
+UPDATE public.analistas SET usuario_pg = :'rol', nombre = btrim(:'nombre')
+ WHERE upper(btrim(nombre)) = upper(btrim(:'nombre_actual'));
 INSERT INTO public.analistas (nombre, usuario_pg)
 SELECT btrim(:'nombre'), :'rol'
  WHERE NOT EXISTS (SELECT 1 FROM public.analistas WHERE upper(btrim(nombre)) = upper(btrim(:'nombre')));
@@ -88,16 +94,22 @@ COMMIT;
 SQL
 
 mkdir -p "$SALIDA_DIR"; chmod 700 "$SALIDA_DIR"
-SALIDA="$SALIDA_DIR/conexion_docu_$USUARIO.json"
+SALIDA="${ARCHIVO_SALIDA:-$SALIDA_DIR/conexion_docu_$USUARIO.json}"
+mkdir -p "$(dirname "$SALIDA")"
 umask 077
+VERSION_ARCHIVO=1
+[ -n "${DOCU_CONTRASENA_MAESTRA:-}" ] && VERSION_ARCHIVO=2
 jq -n \
+    --argjson version "$VERSION_ARCHIVO" --arg maestra "${DOCU_CONTRASENA_MAESTRA:-}" \
     --arg analista "$NOMBRE" --arg host "$REMOTO_HOST" --argjson port "$REMOTO_PGPORT" \
     --arg user "$ROL" --arg password "$NUEVO_PW" \
     --arg endpoint "$RUSTFS_ENDPOINT" --arg ak "$RUSTFS_REMOTO_KEY" --arg sk "$RUSTFS_REMOTO_SECRET" \
-    '{formato: "docupload-conexion", version: 1, analista: $analista,
+    '{formato: "docupload-conexion", version: $version, analista: $analista}
+     + (if $maestra != "" then {contrasena_maestra: $maestra} else {} end)
+     + {
       postgres: {host: $host, port: $port, database: "firma_fiscal_acd", user: $user,
                  password: $password, ssl_mode: "disable"},
-      rustfs: {endpoint: $endpoint, access_key: $ak, secret_key: $sk}}' > "$SALIDA"
+      rustfs: {endpoint: $endpoint, access_key: $ak, secret_key: $sk, bucket: "correciones"}}' > "$SALIDA"
 chmod 600 "$SALIDA"
 
 echo "Analista listo: rol $ROL enlazado a «$NOMBRE»."

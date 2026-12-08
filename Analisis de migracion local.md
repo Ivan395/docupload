@@ -181,17 +181,23 @@ El servicio corre a nivel de sistema, así que la DEK de cada perfil se protege 
 
 | SO | Servicio | Almacén de la DEK |
 |---|---|---|
-| Windows | Tarea programada como `SYSTEM`, cada hora, `StartWhenAvailable` | DPAPI con alcance de máquina, en `C:\ProgramData\DocUpload\llaves\<SID>.bin`, con ACL solo para `SYSTEM` y Administradores |
-| macOS | `LaunchDaemon` (`/Library/LaunchDaemons/com.docuffacd.sync.plist`, `StartInterval 3600`), instalado por el `.pkg` | Llavero del sistema (`/Library/Keychains/System.keychain`) |
-| Linux (.deb/.rpm/Arch) | `docu-ffacd-sync.service` + `.timer` del sistema (`OnUnitActiveSec=1h`, `Persistent=true`) | `systemd-creds encrypt` (TPM2 si existe, si no la llave del host) en `/var/lib/docu_ffacd/llaves/<uid>.cred`, con modo `0600 root` |
+| Windows | Tarea programada como `SYSTEM`, cada hora, `StartWhenAvailable` | Llave privada del equipo con DPAPI de máquina en `C:\ProgramData\DocUpload\llaves\maquina.dpapi`, con ACL solo para `SYSTEM` y Administradores |
+| macOS | `LaunchDaemon` (`/Library/LaunchDaemons/com.docuffacd.sync.plist`, `StartInterval 3600`), instalado por el `.pkg` | Llave privada del equipo en `/Library/Application Support/DocUpload/llaves/maquina.key`, `0600 root` (el disco lo protege FileVault) |
+| Linux (.deb/.rpm/Arch) | `docu-ffacd-sync.service` + `.timer` del sistema (`OnCalendar=hourly`, `Persistent=true`) | Llave privada del equipo con `systemd-creds encrypt` (TPM2 si existe, si no la llave del host) en `/var/lib/docu_ffacd/llaves/maquina.cred`, `0600 root`; sin `systemd-creds`, `maquina.key` `0600 root` |
 | AppImage / portable | Temporizador de usuario (`systemd --user`) o hilo interno con la app abierta | Llavero del usuario (Secret Service / Credential Manager): **solo sincroniza con sesión iniciada** (D18) |
 
 **Consecuencia aceptada:** un administrador del equipo puede obtener la llave. El cifrado protege contra robo del disco, copia de la carpeta y otros usuarios no administradores.
 
-**Registro de perfiles:**
-- La primera vez que un usuario del sistema abre la app, esta registra su perfil (ruta de datos y SID o UID) en `C:\ProgramData\DocUpload\perfiles.json`, `/Library/Application Support/DocUpload/perfiles.json` o `/var/lib/docu_ffacd/perfiles.json`.
-- El servicio sincroniza cada perfil registrado.
-- El instalador crea esos directorios con permiso para que los usuarios agreguen su perfil.
+**Llave de máquina y registro de perfiles (implementado el 2026-12-08, `crates/docu_local/src/maquina.rs`):**
+
+La app corre como el usuario y no puede escribir en un almacén de administradores, y el servicio no puede leer el llavero de cada usuario. Por eso la DEK de cada perfil no se guarda en un almacén de máquina, sino **sellada** para una llave del equipo:
+
+- **Llave del equipo:** par X25519 que crea el instalador con `docu_ffacd --preparar-maquina`, como administrador. Si falta, la crea el servicio en su primera ejecución. La privada se guarda como dice la tabla. La pública queda en `maquina.pub`, legible por todos, en la carpeta de máquina (`/var/lib/docu_ffacd`, `/Library/Application Support/DocUpload` o `C:\ProgramData\DocUpload`).
+- **Registro:** cada vez que la app abre la DEK del perfil instalado (al importar el archivo de conexión y en cada sincronización), escribe `perfiles/<uid>.json` (en Windows, `perfiles/perfil-<hash>.json`). Ese archivo lleva la ruta de datos, el UID y la DEK sellada para la llave pública (X25519 efímera + HKDF-SHA256 + XChaCha20-Poly1305). Solo vuelve a escribirlo si cambian la ruta, la DEK o la llave del equipo. El perfil portable y la AppImage no se registran (D18).
+- **Servicio** (`--sync-once --todos-los-perfiles`): abre cada DEK con la llave privada. En Linux y macOS lanza, por cada perfil, `docu_ffacd --sync-once --perfil <ruta> --llave-stdin` con el UID y el grupo del dueño; la DEK viaja por stdin y los archivos nuevos quedan a nombre del usuario. En Windows sincroniza en el mismo proceso (las ACL se heredan de la carpeta del usuario).
+- **Protecciones (Unix):** `perfiles/` es `1733`: cada cuenta crea su archivo, pero no puede listar ni leer los de otras. El servicio descarta un registro si el archivo, su nombre o la carpeta de datos no pertenecen al UID que declara, o si es un enlace simbólico.
+- **Turnos:** el servicio sincroniza si ya pasó el intervalo menos 10 minutos. Así, un retraso aleatorio del temporizador no hace saltar una hora completa. Si la app está abierta, sincroniza ella misma; el candado del perfil evita que ambos lo hagan a la vez.
+- Si la llave del equipo cambia (TPM reiniciado, carpeta borrada), los registros viejos se reconocen por su huella y la app los rehace la siguiente vez que se abre. Una llave privada que existe pero no se puede abrir no se reemplaza sola.
 
 **VPN:**
 - El servicio solo llega al servidor si la VPN está activa.
@@ -775,7 +781,15 @@ RESTABLECER=1 ./scripts/servidor/nuevo_analista.sh ana "Ana Pérez"   # contrase
 - La app (v0.6.3 en adelante) lo importa con `docu_ffacd --importar-conexion <archivo>` (lo hace el instalador de Windows si el archivo está junto al `setup.exe`) o, en el primer arranque sin `db_config.json`, lo busca en las carpetas habituales o pide seleccionarlo. Escribe `db_config.json` y `rustfs_config.json` con permisos solo para el usuario.
 - Con la v0.6.x, el rol del analista solo puede **leer** el servidor (la escritura llegará con `sync_aplicar_lote`). La app detecta el servidor central (`sync_cambios`) y no modifica su esquema.
 
-**Pendiente para la Fase 5:** las funciones `sync_aplicar_lote` y `sync_cambios_desde`, y el `EXECUTE` de los analistas sobre ellas. Se construyen y prueban junto con el cliente.
+**Fase 5 (funciones de sincronización):** escritas en `05_funciones_sync.sql` (`sync_aplicar_lote`, `sync_cambios_desde`, `sync_cursor_inicial` y el `EXECUTE` de los analistas). **Probadas el 2026-12-07 en un PostgreSQL 19 desechable con una copia del servidor; aún no aplicadas al servidor real.** Resultados con dos analistas:
+
+- Alta, LWW por campo (gana el HLC mayor; el que pierde recibe `CONFLICTO_CAMPO`), rechazo sin permiso sobre la revisión (`CAMBIO_RECHAZADO`), borrado más viejo que la última edición descartado (`BORRADO_AJENO` al autor), borrado posterior aplicado.
+- Fusión por clave natural **normalizada** (mayúsculas, sin espacios sobrantes; 9.4): RFC en minúsculas y cliente sin RFC por nombre. El hijo subido con el id local queda apuntando al id del servidor. La alerta `FUSION_AUTOMATICA` trae cada diferencia con `antes`, `despues` y `perdio` (D31).
+- Una fila fusionada siempre responde `estado: fusionado` con `id_servidor`, aunque todos sus campos pierdan por LWW (antes respondía `descartado` sin el id y el equipo no podía remapear).
+- La bajada excluye los cambios del propio dispositivo; un analista no puede escribir directo en las tablas; el script es idempotente.
+- Hidratación de punta a punta con `docu_local` (prueba `hidrata_desde_servidor_de_prueba`, ignorada por defecto): 28 911 filas en ~7 s, conteos iguales al servidor, sin llaves foráneas rotas, cola de salida vacía.
+
+Para aplicarlo al servidor: `psql -h <host> -U docu_admin_temporal -d firma_fiscal_acd -f scripts/servidor/05_funciones_sync.sql`.
 
 ### 17.2 La copia del servidor es una foto del 2026-12-07
 
@@ -793,3 +807,41 @@ El día de la migración, antes de instalar la versión nueva, se vuelve a copia
 | S2 | `pg_hba.conf` aceptaba `host all all all scram-sha-256` con `listen_addresses = '*'` y `ssl = off` | Alto si el servidor tiene una interfaz pública | **Parcial (2026-12-07):** la regla abierta se cambió por `100.64.0.0/10` (VPN) y `172.16.0.0/12` (puentes de Docker), respaldo en `pg_hba.conf.bak-2026-12-07`. **No basta:** Docker 29 publica el puerto con `docker-proxy`, así que PostgreSQL ve toda conexión externa como `172.18.0.1` y no distingue VPN de LAN. Falta, con `sudo`: (a) `network_mode: host` en el compose de PostgreSQL, quitar la regla `172.16.0.0/12` y pasar `127.0.0.1`/`::1` de `trust` a `scram-sha-256`, después de asignar `nordlynx` a la zona `trusted` de firewalld (la zona `FedoraServer` de `enp3s0` solo deja pasar ssh/cockpit); o (b) bloquear 5432 desde `enp3s0` en la cadena `DOCKER-USER`. El tráfico ya va cifrado por WireGuard (Meshnet), por eso `ssl = off` no es urgente |
 | S3 | RustFS remoto con las credenciales por defecto | **Crítico**: acceso total al bucket | **Resuelto (2026-12-07):** llaves nuevas en `~/Development/Docker/Rustfs/.env` (600) del servidor; el compose (también `init-rustfs`) las lee de ahí. Comprobado por la VPN: la llave nueva ve los 28 archivos y la vieja es rechazada. `credenciales.env` ya usa la nueva. Respaldo del volumen en `~/respaldos/2026-12-07/` del servidor |
 
+
+### 17.5 Instaladores: dependencias y servicios del sistema (2026-12-08)
+
+Cada instalador deja el equipo listo para la versión nueva: carpetas de máquina (perfiles y llaves, 5.2), sincronización cada hora sin sesión iniciada (10.3) y NordVPN, sin el cual no se llega al servidor central. Desde el 2026-12-08 el servicio sincroniza de verdad cada perfil registrado (ver 5.2 y 17.6), y los instaladores crean la llave del equipo con `--preparar-maquina`.
+
+| Sistema | Paquete | Sincronización cada hora | NordVPN |
+|---|---|---|---|
+| Windows | `setup.exe` (Inno Setup) | Tarea programada `\DocUpload\Sincronizacion` como SYSTEM | Tarea marcada por defecto: descarga el instalador oficial, comprueba su firma Authenticode de Nord y lo instala (si la instalación sin ventanas falla, abre el instalador normal) |
+| macOS | `.pkg` nuevo (el `.dmg` sigue para el actualizador) | LaunchDaemon `com.docuffacd.sync` | LaunchDaemon de un solo uso: descarga `NordVPN.pkg`, comprueba la firma de Apple/Nord y lo instala al terminar la instalación de DocUpload |
+| Debian/Ubuntu, Fedora | `.deb`, `.rpm` | `docu-ffacd-sync.timer` (systemd) | `docu-ffacd-dependencias.service` en segundo plano, con el instalador oficial (repositorio firmado); reintenta mientras el gestor de paquetes esté ocupado |
+| Arch | `.pkg.tar.zst`, PKGBUILD | `docu-ffacd-sync.timer` | Igual, desde AUR (`nordvpn-bin`): con `paru`/`yay` si existen; si no, `makepkg` con una cuenta normal y `pacman -U` |
+| AppImage | — | Solo con sesión iniciada (D18) | La app lo ofrece al abrir (con `pkexec`); si la persona dice que no, no vuelve a preguntar |
+
+En Linux el instalador agrega las cuentas de usuario al grupo `nordvpn`. Lo que sigue siendo manual en cada cuenta: cerrar sesión y volver a entrar, iniciar sesión en NordVPN y activar Meshnet.
+
+Probado el 2026-12-08 en contenedores limpios: `instalar-dependencias` instala NordVPN 6.1.1 en Debian 13, Fedora y Arch (en Arch sin ayudante de AUR) y agrega la cuenta al grupo. Sin probar todavía: el instalador de Windows (en particular, si NordVPN acepta `/VERYSILENT`) y el `.pkg` de macOS. Ambos se arman en el CI.
+
+### 17.6 Ciclo de sincronización y servicio sin sesión (2026-12-08)
+
+**Hecho:**
+- `crates/docu_local/src/sync.rs`: ciclo de dos vías. Sube la cola `sync_salida` en lotes a `sync_aplicar_lote`, aplica el resultado de cada fila (fusionado con remapeo al `id_servidor`, rechazado o descartado) y baja con `sync_cambios_desde`. Sube y baja los archivos de la bóveda.
+- `motor.rs`: importación del archivo de conexión y ciclo completo, que crea e hidrata la base si falta (D36). También el intervalo, con 60 min por defecto (`--intervalo-sync <min>`, entre 5 y 1440, o `DOCU_SYNC_INTERVALO_MIN`), la fecha de la última sincronización y el aviso de 2 días (D17).
+- `maquina.rs` y el servicio sin sesión, descritos en 5.2.
+- App (`src/sync_local.rs`, `src/conexion.rs`, `src/main.rs`): hilo de sincronización mientras la app está abierta, aviso de días sin sincronizar y estos argumentos: `--sync-once [--forzar]`, `--sync-once --todos-los-perfiles`, `--sync-once --perfil <ruta> --llave-stdin`, `--preparar-maquina` e `--intervalo-sync`. El archivo de conexión ya configura la capa local cifrada en lugar de `db_config.json`.
+
+**Pruebas:**
+- `dos_equipos_convergen` (ignorada por defecto) contra un PostgreSQL 19 desechable con `05_funciones_sync.sql`: dos analistas suben y bajan, un alta duplicada se fusiona y el segundo ciclo de A recibe los cambios de B.
+- De punta a punta en un contenedor Fedora 45 limpio, como root, con un RustFS desechable:
+  - `postinstalar.sh` creó la llave del equipo con `systemd-creds`.
+  - La cuenta `ana` importó su archivo y quedó registrada.
+  - El servicio creó su base (28 908 filas, 7 s) en un proceso que corría como `ana`, sin ningún archivo de root en su perfil. La segunda pasada no sincronizó porque no tocaba.
+  - La cuenta `beto` no pudo leer el registro de `ana`, ni sobrescribirlo, ni hacerse pasar por ella.
+- `docu_local` compila para Windows (`x86_64-pc-windows-gnu`, incluida la parte de DPAPI).
+
+**Pendiente:**
+- La app todavía lee y escribe en PostgreSQL (Fase 4). La base local se crea y sincroniza, pero la interfaz aún no la usa.
+- Faltan las alertas en la interfaz y las solicitudes de permiso (Fase 6, parte visible).
+- Sin probar en equipos reales: Windows (DPAPI y tarea de SYSTEM) y macOS (LaunchDaemon y TCC).

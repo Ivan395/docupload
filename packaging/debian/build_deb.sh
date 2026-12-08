@@ -24,7 +24,8 @@ else
     fi
 
     if command -v apt-get >/dev/null 2>&1; then
-        DEB_BUILD_DEPS="libfontconfig1-dev libfreetype6-dev zlib1g-dev libx11-dev pkg-config build-essential clang libclang-dev g++"
+        # perl: compila OpenSSL y SQLCipher dentro del binario (crate docu_local)
+        DEB_BUILD_DEPS="libfontconfig1-dev libfreetype6-dev zlib1g-dev libx11-dev pkg-config build-essential clang libclang-dev g++ perl make"
         MISSING_DEPS=""
         for dep in $DEB_BUILD_DEPS; do
             if ! dpkg -s "$dep" >/dev/null 2>&1; then
@@ -71,6 +72,8 @@ install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_256.png" "$BUILD_DIR/usr/share/
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_64.png" "$BUILD_DIR/usr/share/icons/hicolor/64x64/apps/docu_ffacd.png"
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_32.png" "$BUILD_DIR/usr/share/icons/hicolor/32x32/apps/docu_ffacd.png"
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon.svg" "$BUILD_DIR/usr/share/icons/hicolor/scalable/apps/docu_ffacd.svg"
+# Ayudantes (/usr/lib/docu_ffacd) y unidades de systemd: sincronización cada hora e instalación de NordVPN.
+"$PROJECT_ROOT/packaging/linux/copiar_archivos_sistema.sh" "$BUILD_DIR"
 
 # Compute installed size in KB
 INSTALLED_SIZE=$(du -sk "$BUILD_DIR" | cut -f1)
@@ -81,8 +84,8 @@ Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: $ARCH
-Depends: libc6 (>= 2.28), libgcc-s1, libstdc++6, libfontconfig1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libgl1, xdg-utils
-Recommends: xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome
+Depends: libc6 (>= 2.28), libgcc-s1, libstdc++6, libfontconfig1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libgl1, xdg-utils, systemd, passwd, ca-certificates, curl | wget
+Recommends: xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, gnome-keyring | kwalletmanager, dbus-user-session
 Maintainer: Firma Fiscal ACD <soporte@firmafiscalacd.com>
 Installed-Size: $INSTALLED_SIZE
 Description: DocuUpload Fiscal y Nominas
@@ -93,14 +96,21 @@ EOF
 cat <<'EOF' > "$BUILD_DIR/DEBIAN/postinst"
 #!/bin/sh
 set -e
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database -q /usr/share/applications || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+# Carpetas de máquina, temporizador de sincronización e instalación de NordVPN en segundo plano.
+if [ "$1" = "configure" ]; then
+    /usr/lib/docu_ffacd/postinstalar || true
 fi
 EOF
 chmod 755 "$BUILD_DIR/DEBIAN/postinst"
+
+cat <<'EOF' > "$BUILD_DIR/DEBIAN/prerm"
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ]; then
+    /usr/lib/docu_ffacd/prequitar || true
+fi
+EOF
+chmod 755 "$BUILD_DIR/DEBIAN/prerm"
 
 cat <<'EOF' > "$BUILD_DIR/DEBIAN/postrm"
 #!/bin/sh
@@ -110,6 +120,9 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 EOF
 chmod 755 "$BUILD_DIR/DEBIAN/postrm"

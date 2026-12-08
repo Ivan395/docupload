@@ -10,7 +10,12 @@ repository = "https://github.com/Ivan395/docupload"
 keywords = ["sat", "cfdi", "sua", "imss", "nominas"]
 categories = ["office-software", "gui"]
 
+[workspace]
+members = [".", "crates/docu_local"]
+
 [dependencies]
+# Capa local nueva: SQLite cifrado, bóveda, llaves, logs cifrados y sincronización con el servidor central
+docu_local = { path = "crates/docu_local" }
 # Aritmética decimal exacta para el prorrateo de cuotas IMSS (redondeo igual a ROUND(numeric, 2) de PostgreSQL)
 rust_decimal = "1.36"
 # Lectura de Excel (.xlsx) para importar asignaciones de obra desde la plantilla del analista

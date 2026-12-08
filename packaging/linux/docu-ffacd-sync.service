@@ -1,0 +1,13 @@
+[Unit]
+Description=DocUpload: sincronización con el servidor central
+Documentation=https://github.com/Ivan395/docupload
+Wants=network-online.target
+After=network-online.target nordvpnd.service
+
+[Service]
+Type=oneshot
+# Sincroniza cada perfil registrado en /var/lib/docu_ffacd/perfiles (análisis 5.2 y 10.3).
+ExecStart=/usr/bin/docu_ffacd --sync-once --todos-los-perfiles
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=50min

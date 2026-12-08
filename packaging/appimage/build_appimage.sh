@@ -96,6 +96,9 @@ install -m 644 "$PROJECT_ROOT/packaging/linux/docu_ffacd.desktop" "$APPDIR/usr/s
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_256.png" "$APPDIR/docu_ffacd.png"
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_256.png" "$APPDIR/.DirIcon"
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/docu_ffacd.png"
+# Instalador de NordVPN: la app lo ofrece (con pkexec) si NordVPN no está. Sin servicios de systemd: la AppImage
+# solo sincroniza con la sesión iniciada (D18).
+"$PROJECT_ROOT/packaging/linux/copiar_archivos_sistema.sh" "$APPDIR" --sin-systemd
 
 echo "==> [AppImage] Empaquetando librerías compartidas (.so) necesarias..."
 # Se omiten glibc/ld, la pila gráfica (GL/EGL/DRM/GBM/Wayland/X11/xcb/xkbcommon)

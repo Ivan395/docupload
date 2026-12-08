@@ -1,0 +1,199 @@
+//! Base SQLite cifrada con SQLCipher (7.1, 7.2).
+//!
+//! - La llave es cruda (32 bytes derivados de la DEK con HKDF): `PRAGMA key = "x'…'"`, sin KDF de SQLCipher.
+//! - Dos pools: **escritura con 1 conexión** (evita `SQLITE_BUSY` entre escritores) y lectura con varias.
+//! - Pragmas: `journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=15000; temp_store=MEMORY`.
+//! - [`verificar_cifrado`] comprueba que el archivo **no** empiece con `SQLite format 3\0`: protege contra
+//!   enlazar por error un SQLite sin cifrado (riesgo 1).
+
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::time::Duration;
+
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
+use zeroize::Zeroizing;
+
+use crate::{Error, Resultado};
+
+/// Encabezado de un archivo SQLite sin cifrar.
+pub const ENCABEZADO_SQLITE_EN_CLARO: &[u8; 16] = b"SQLite format 3\0";
+
+/// Llave cruda de la base (32 bytes). Se borra de memoria al soltarse.
+#[derive(Clone)]
+pub struct LlaveBase(Zeroizing<[u8; 32]>);
+
+impl LlaveBase {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        LlaveBase(Zeroizing::new(bytes))
+    }
+
+    pub fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Valor del `PRAGMA key` en formato de llave cruda de SQLCipher.
+    fn pragma(&self) -> Zeroizing<String> {
+        Zeroizing::new(format!("\"x'{}'\"", hex::encode_upper(*self.0)))
+    }
+}
+
+impl std::fmt::Debug for LlaveBase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LlaveBase(**oculta**)")
+    }
+}
+
+/// Base local abierta: pool de escritura (1 conexión) y pool de lectura.
+#[derive(Clone, Debug)]
+pub struct BaseLocal {
+    pub ruta: PathBuf,
+    pub escritura: SqlitePool,
+    pub lectura: SqlitePool,
+}
+
+fn opciones(ruta: &Path, llave: &LlaveBase, crear: bool, solo_lectura: bool) -> Resultado<SqliteConnectOptions> {
+    let url = format!("sqlite://{}", ruta.display());
+    let o = SqliteConnectOptions::from_str(&url)?
+        // `key` debe ser el primer pragma: sqlx lo reserva en primer lugar para SQLCipher.
+        .pragma("key", llave.pragma().to_string())
+        .create_if_missing(crear)
+        .read_only(solo_lectura)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_millis(15_000))
+        .pragma("temp_store", "MEMORY");
+    Ok(o)
+}
+
+impl BaseLocal {
+    /// Abre (o crea, si `crear`) la base cifrada. Verifica la llave con una lectura y el encabezado cifrado.
+    pub async fn abrir(ruta: &Path, llave: &LlaveBase, crear: bool) -> Resultado<Self> {
+        if let Some(padre) = ruta.parent() {
+            if !padre.as_os_str().is_empty() {
+                std::fs::create_dir_all(padre)?;
+                crate::permisos::carpeta_privada(padre);
+            }
+        }
+        let escritura = SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .connect_with(opciones(ruta, llave, crear, false)?)
+            .await
+            .map_err(|e| traducir_error_apertura(ruta, e))?;
+        // Una lectura real comprueba la llave: con una llave incorrecta falla con "file is not a database".
+        sqlx::query("SELECT count(*) FROM sqlite_master")
+            .execute(&escritura)
+            .await
+            .map_err(|e| traducir_error_apertura(ruta, e))?;
+        verificar_cifrado(ruta)?;
+        crate::permisos::archivo_privado(ruta);
+        let lectura = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(opciones(ruta, llave, false, false)?)
+            .await?;
+        Ok(BaseLocal { ruta: ruta.to_path_buf(), escritura, lectura })
+    }
+
+    /// Cierra los dos pools (necesario antes de renombrar o mover el archivo).
+    pub async fn cerrar(&self) {
+        self.lectura.close().await;
+        self.escritura.close().await;
+    }
+}
+
+fn traducir_error_apertura(ruta: &Path, e: sqlx::Error) -> Error {
+    let texto = e.to_string();
+    if texto.contains("file is not a database") || texto.contains("not a database") {
+        Error::LlaveIncorrecta(ruta.display().to_string())
+    } else {
+        Error::Sql(e)
+    }
+}
+
+/// Falla si el archivo existe y empieza como un SQLite en claro.
+pub fn verificar_cifrado(ruta: &Path) -> Resultado<()> {
+    use std::io::Read;
+    let mut f = match std::fs::File::open(ruta) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut enc = [0u8; 16];
+    let n = f.read(&mut enc)?;
+    if n == 16 && &enc == ENCABEZADO_SQLITE_EN_CLARO {
+        return Err(Error::otro(format!(
+            "La base '{}' NO está cifrada: el programa se compiló sin SQLCipher.",
+            ruta.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Versión de SQLCipher enlazada (`None` si el SQLite enlazado no es SQLCipher).
+pub async fn version_sqlcipher(base: &BaseLocal) -> Resultado<Option<String>> {
+    let v: Option<String> = sqlx::query_scalar("PRAGMA cipher_version")
+        .fetch_optional(&base.lectura)
+        .await?;
+    Ok(v.filter(|s| !s.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn llave(b: u8) -> LlaveBase {
+        LlaveBase::new([b; 32])
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn la_base_queda_cifrada_y_no_abre_sin_la_llave() {
+        let dir = tempfile::tempdir().unwrap();
+        let ruta = dir.path().join("db").join("docupload.db");
+        let base = BaseLocal::abrir(&ruta, &llave(7), true).await.unwrap();
+        assert!(version_sqlcipher(&base).await.unwrap().is_some(), "no se enlazó SQLCipher");
+        sqlx::query("CREATE TABLE t (id BLOB PRIMARY KEY, v TEXT)").execute(&base.escritura).await.unwrap();
+        sqlx::query("INSERT INTO t VALUES (?, 'secreto-visible')")
+            .bind(uuid::Uuid::now_v7())
+            .execute(&base.escritura)
+            .await
+            .unwrap();
+        let modo: String = sqlx::query_scalar("PRAGMA journal_mode").fetch_one(&base.lectura).await.unwrap();
+        assert_eq!(modo.to_lowercase(), "wal");
+        base.cerrar().await;
+
+        // Encabezado y contenido ilegibles.
+        let bytes = std::fs::read(&ruta).unwrap();
+        assert_ne!(&bytes[..16], ENCABEZADO_SQLITE_EN_CLARO);
+        assert!(!bytes.windows(15).any(|w| w == b"secreto-visible"));
+
+        // Llave incorrecta: error claro.
+        match BaseLocal::abrir(&ruta, &llave(8), false).await {
+            Err(Error::LlaveIncorrecta(_)) => {}
+            otro => panic!("se esperaba LlaveIncorrecta, llegó {:?}", otro.map(|_| ())),
+        }
+        // Llave correcta: los datos siguen ahí.
+        let base = BaseLocal::abrir(&ruta, &llave(7), false).await.unwrap();
+        let v: String = sqlx::query_scalar("SELECT v FROM t").fetch_one(&base.lectura).await.unwrap();
+        assert_eq!(v, "secreto-visible");
+        base.cerrar().await;
+    }
+
+    #[test]
+    fn detecta_un_sqlite_en_claro() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("claro.db");
+        let mut contenido = ENCABEZADO_SQLITE_EN_CLARO.to_vec();
+        contenido.extend_from_slice(&[0u8; 100]);
+        std::fs::write(&p, contenido).unwrap();
+        assert!(verificar_cifrado(&p).is_err());
+        assert!(verificar_cifrado(&dir.path().join("no_existe.db")).is_ok());
+    }
+
+    #[test]
+    fn la_llave_no_se_imprime() {
+        assert_eq!(format!("{:?}", llave(1)), "LlaveBase(**oculta**)");
+    }
+}

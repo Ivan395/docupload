@@ -892,6 +892,8 @@ mod tests {
             "docu_ffacd-0.6.0-1.x86_64.rpm",
             "docu_ffacd-0.6.0-1-x86_64.pkg.tar.zst",
             "DocuUpload-0.6.0-macos-universal.dmg",
+            // Instalador inicial de macOS: el actualizador debe seguir eligiendo el .dmg.
+            "DocuUpload-0.6.0-macos-universal.pkg",
             "SHA256SUMS",
         ]
         .iter()
