@@ -126,7 +126,7 @@ pub fn leer(ruta: &Path, llave_logs: &Llave) -> Resultado<(Vec<String>, usize)> 
     let (mut lineas, mut danados, mut i) = (Vec::new(), 0usize, 0usize);
     while i + 4 <= datos.len() {
         let n = u32::from_le_bytes(datos[i..i + 4].try_into().unwrap()) as usize;
-        if n < 24 + 16 || n > MAX_MARCO || i + 4 + n > datos.len() {
+        if !(24 + 16..=MAX_MARCO).contains(&n) || i + 4 + n > datos.len() {
             if i + 4 + n > datos.len() && n <= MAX_MARCO {
                 // Último marco cortado (corte de luz).
                 danados += 1;

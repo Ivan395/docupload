@@ -82,8 +82,8 @@ pub async fn hidratar(
                 let fila: Value = f.try_get("fila")?;
                 let obj = fila.as_object().ok_or_else(|| Error::otro("fila no es un objeto"))?;
                 upsert_fila(&mut tx, t, obj).await?;
-                if nombre == "archivos_cedulas" || nombre == "exportaciones_reportes" {
-                    if let Some(llave) = obj.get("rustfs_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if (nombre == "archivos_cedulas" || nombre == "exportaciones_reportes")
+                    && let Some(llave) = obj.get("rustfs_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                         let categoria = if nombre == "archivos_cedulas" {
                             crate::boveda::CATEGORIA_CEDULAS
                         } else {
@@ -100,7 +100,6 @@ pub async fn hidratar(
                         .await?;
                         res.archivos_pendientes += 1;
                     }
-                }
                 ultimo = id;
                 n += 1;
             }

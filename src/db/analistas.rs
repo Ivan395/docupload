@@ -12,7 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 
-use postgres::GenericClient;
+use crate::db::local::GenericClient;
 use uuid::Uuid;
 
 use crate::db::config::DbConfig;
@@ -57,7 +57,7 @@ pub fn nombre_analista_actual() -> String {
 pub fn listar_analistas<C: GenericClient>(client: &mut C) -> Result<Vec<Analista>, String> {
     let filas = client
         .query(
-            "SELECT id, nombre FROM public.analistas WHERE activo ORDER BY nombre",
+            "SELECT id, nombre FROM analistas WHERE activo ORDER BY nombre",
             &[],
         )
         .map_err(|e| format!("listar_analistas: {}", format_pg_error(&e)))?;
@@ -79,7 +79,7 @@ pub fn crear_o_obtener_analista<C: GenericClient>(client: &mut C, nombre: &str) 
     }
     let fila = client
         .query_one(
-            "INSERT INTO public.analistas (nombre) VALUES ($1) \
+            "INSERT INTO analistas (nombre) VALUES ($1) \
              ON CONFLICT (nombre) DO UPDATE SET activo = true \
              RETURNING id, nombre",
             &[&nombre],

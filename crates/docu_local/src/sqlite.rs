@@ -64,20 +64,33 @@ fn opciones(ruta: &Path, llave: &LlaveBase, crear: bool, solo_lectura: bool) -> 
         .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_millis(15_000))
-        .pragma("temp_store", "MEMORY");
+        .pragma("temp_store", "MEMORY")
+        // `REGEXP` (sintaxis del crate `regex`): reemplaza a `~*` de PostgreSQL.
+        .with_regexp();
     Ok(o)
+}
+
+/// Opciones de pool comunes: cada conexión nueva registra las funciones SQL propias ([`crate::funciones`]).
+fn pool_opciones() -> SqlitePoolOptions {
+    SqlitePoolOptions::new().after_connect(|con, _meta| {
+        Box::pin(async move {
+            let mut h = con.lock_handle().await?;
+            // SAFETY: el handle es válido y está bloqueado por este hilo mientras se registran las funciones.
+            unsafe { crate::funciones::registrar(h.as_raw_handle().as_ptr()) }
+                .map_err(|e| sqlx::Error::Configuration(e.into()))
+        })
+    })
 }
 
 impl BaseLocal {
     /// Abre (o crea, si `crear`) la base cifrada. Verifica la llave con una lectura y el encabezado cifrado.
     pub async fn abrir(ruta: &Path, llave: &LlaveBase, crear: bool) -> Resultado<Self> {
-        if let Some(padre) = ruta.parent() {
-            if !padre.as_os_str().is_empty() {
+        if let Some(padre) = ruta.parent()
+            && !padre.as_os_str().is_empty() {
                 std::fs::create_dir_all(padre)?;
                 crate::permisos::carpeta_privada(padre);
             }
-        }
-        let escritura = SqlitePoolOptions::new()
+        let escritura = pool_opciones()
             .max_connections(1)
             .min_connections(1)
             .connect_with(opciones(ruta, llave, crear, false)?)
@@ -90,7 +103,7 @@ impl BaseLocal {
             .map_err(|e| traducir_error_apertura(ruta, e))?;
         verificar_cifrado(ruta)?;
         crate::permisos::archivo_privado(ruta);
-        let lectura = SqlitePoolOptions::new()
+        let lectura = pool_opciones()
             .max_connections(4)
             .connect_with(opciones(ruta, llave, false, false)?)
             .await?;
@@ -101,6 +114,46 @@ impl BaseLocal {
     pub async fn cerrar(&self) {
         self.lectura.close().await;
         self.escritura.close().await;
+    }
+}
+
+/// Espera máxima de la app por el candado de escritura: la sincronización aplica bajadas grandes en una sola
+/// transacción y la app no debe fallar con `SQLITE_BUSY` mientras tanto.
+pub const ESPERA_ESCRITURA_APP: Duration = Duration::from_secs(120);
+
+/// Llave de la base local derivada de la DEK del perfil.
+pub fn llave_de_base(dek: &crate::crypto::Llave) -> LlaveBase {
+    LlaveBase::new(*dek.derivar(crate::crypto::ETIQUETA_SQLITE).bytes())
+}
+
+/// Pool de la interfaz: varias conexiones de lectura y escritura sobre la base ya creada.
+///
+/// La app llama a la base desde muchos hilos que retienen su conexión durante una operación completa (como hacía
+/// con PostgreSQL), así que no puede compartir un único escritor. SQLite en WAL admite lectores simultáneos y un
+/// escritor a la vez: los demás esperan hasta [`ESPERA_ESCRITURA_APP`]. Las transacciones empiezan con
+/// `BEGIN IMMEDIATE` para que la espera ocurra al empezar y no al primer `UPDATE`.
+pub async fn pool_app(ruta: &Path, llave: &LlaveBase, conexiones: u32) -> Resultado<SqlitePool> {
+    if !ruta.exists() {
+        return Err(Error::otro(format!("La base local '{}' no existe.", ruta.display())));
+    }
+    let o = opciones(ruta, llave, false, false)?.busy_timeout(ESPERA_ESCRITURA_APP);
+    let pool = pool_opciones()
+        .max_connections(conexiones.max(1))
+        .min_connections(1)
+        .acquire_timeout(ESPERA_ESCRITURA_APP)
+        .connect_with(o)
+        .await
+        .map_err(|e| traducir_error_apertura(ruta, e))?;
+    verificar_cifrado(ruta)?;
+    Ok(pool)
+}
+
+/// ¿La conexión quedó con una transacción abierta? (p. ej. un hilo que entró en pánico a la mitad).
+pub async fn en_transaccion(con: &mut sqlx::SqliteConnection) -> bool {
+    match con.lock_handle().await {
+        // SAFETY: el handle es válido mientras se tiene el candado de la conexión.
+        Ok(mut h) => unsafe { libsqlite3_sys::sqlite3_get_autocommit(h.as_raw_handle().as_ptr()) == 0 },
+        Err(_) => false,
     }
 }
 

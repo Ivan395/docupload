@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use chrono::{Datelike, NaiveDate};
-use postgres::Client;
+use crate::db::local::Client;
 use uuid::Uuid;
 use crate::db::revisiones::add_business_days;
 
@@ -129,12 +129,7 @@ pub fn spanish_month_name(month: u32) -> &'static str {
 pub fn fetch_all_holidays(client: &mut Client) -> Result<Vec<CalendarHoliday>, String> {
     let has_es_sistema: bool = client
         .query_one(
-            "SELECT EXISTS (
-                SELECT 1 FROM information_schema.columns 
-                WHERE table_schema = 'public' 
-                  AND table_name = 'imss_inhabiles' 
-                  AND column_name = 'es_sistema'
-            )",
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('imss_inhabiles') WHERE name = 'es_sistema')",
             &[],
         )
         .map(|r| r.get(0))
@@ -142,11 +137,11 @@ pub fn fetch_all_holidays(client: &mut Client) -> Result<Vec<CalendarHoliday>, S
 
     let query_str = if has_es_sistema {
         "SELECT id, fecha, COALESCE(dia, ''), COALESCE(motivo, ''), COALESCE(es_sistema, false)
-         FROM public.imss_inhabiles
+         FROM imss_inhabiles
          ORDER BY fecha ASC"
     } else {
         "SELECT id, fecha, COALESCE(dia, ''), COALESCE(motivo, ''), false
-         FROM public.imss_inhabiles
+         FROM imss_inhabiles
          ORDER BY fecha ASC"
     };
 
@@ -194,7 +189,7 @@ pub fn insert_user_holiday(
     // Validación estricta: No permitir superposición de días festivos
     let count: i64 = client
         .query_one(
-            "SELECT COUNT(*)::bigint FROM public.imss_inhabiles WHERE fecha = $1",
+            "SELECT COUNT(*) FROM imss_inhabiles WHERE fecha = $1",
             &[&fecha],
         )
         .map_err(|e| format!("Error verificando superposición de festivo: {}", e))?
@@ -210,7 +205,7 @@ pub fn insert_user_holiday(
     let dia = spanish_weekday_upper(fecha);
     let row = client
         .query_one(
-            "INSERT INTO public.imss_inhabiles (fecha, dia, motivo, es_sistema)
+            "INSERT INTO imss_inhabiles (fecha, dia, motivo, es_sistema)
              VALUES ($1, $2, $3, false)
              RETURNING id",
             &[&fecha, &dia, &motivo_trimmed],
@@ -235,7 +230,7 @@ pub fn delete_user_holiday(client: &mut Client, id_str: &str) -> Result<(), Stri
 
     let row_opt = client
         .query_opt(
-            "SELECT es_sistema, fecha, motivo FROM public.imss_inhabiles WHERE id = $1",
+            "SELECT es_sistema, fecha, motivo FROM imss_inhabiles WHERE id = $1",
             &[&uuid],
         )
         .map_err(|e| format!("Error consultando día festivo: {}", e))?;
@@ -259,7 +254,7 @@ pub fn delete_user_holiday(client: &mut Client, id_str: &str) -> Result<(), Stri
 
     let rows_affected = client
         .execute(
-            "DELETE FROM public.imss_inhabiles WHERE id = $1 AND es_sistema = false",
+            "DELETE FROM imss_inhabiles WHERE id = $1 AND es_sistema = false",
             &[&uuid],
         )
         .map_err(|e| format!("Error eliminando día festivo del usuario: {}", e))?;
@@ -293,11 +288,11 @@ pub fn fetch_all_revisions_for_calendar(
             r.fecha_aprobacion_prorroga,
             r.fecha_entrega_con_prorroga,
             COALESCE(r.pidio_prorroga, false)
-        FROM public.revisiones r
-        JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal
-        JOIN public.clientes cl ON cl.id = rp.id_cliente
-        LEFT JOIN public.estatus e ON e.id = r.id_estatus
-        LEFT JOIN public.estatus e_imss ON e_imss.id = r.id_estatus_imss
+        FROM revisiones r
+        JOIN registros_patronales rp ON rp.id = r.id_registro_patronal
+        JOIN clientes cl ON cl.id = rp.id_cliente
+        LEFT JOIN estatus e ON e.id = r.id_estatus
+        LEFT JOIN estatus e_imss ON e_imss.id = r.id_estatus_imss
         ORDER BY r.created_at DESC;
     "#;
 
@@ -834,7 +829,7 @@ pub fn recalculate_affected_revisions(
                 fecha_aprobacion_prorroga, 
                 fecha_entrega_con_prorroga, 
                 COALESCE(pidio_prorroga, false) 
-             FROM public.revisiones",
+             FROM revisiones",
             &[],
         )
         .map_err(|e| format!("Error consultando revisiones para recálculo: {}", e))?;
@@ -872,7 +867,7 @@ pub fn recalculate_affected_revisions(
         if has_changed {
             client
                 .execute(
-                    "UPDATE public.revisiones SET
+                    "UPDATE revisiones SET
                         fecha_maxima_aprobacion_imss = $2,
                         fecha_maxima_entrega_revision = $3,
                         fecha_maxima_entrega_imss = $4,

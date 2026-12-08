@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use chrono::{Datelike, NaiveDate};
-use postgres::GenericClient;
+use crate::db::local::GenericClient;
 use uuid::Uuid;
 
 use crate::db::reporte_liquidaciones::calculate_employee_active_intervals;
@@ -64,24 +64,24 @@ pub fn fetch_tramos_historial<C: GenericClient>(
     let filas = c
         .query(
             "SELECT rl.id_revision,
-                    COALESCE(rv.nombre, '')::text,
+                    COALESCE(rv.nombre, ''),
                     ro.id,
-                    TRIM(ro.numero)::text,
+                    TRIM(ro.numero),
                     ro.fecha_inicio,
                     ro.fecha_fin,
                     rl.anio_periodo,
                     rl.mes_periodo_int,
-                    SUM(COALESCE(d.dias_registro_obra, 0))::int,
-                    rl.estado::text,
+                    SUM(COALESCE(d.dias_registro_obra, 0)),
+                    rl.estado,
                     rl.id
-             FROM public.reportes_liquidaciones rl
-             JOIN public.revisiones rv ON rv.id = rl.id_revision
-             JOIN public.reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id
-             JOIN public.registros_obras ro ON ro.id = d.id_registro_obra AND ro.activa
+             FROM reportes_liquidaciones rl
+             JOIN revisiones rv ON rv.id = rl.id_revision
+             JOIN reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id
+             JOIN registros_obras ro ON ro.id = d.id_registro_obra AND ro.activa
              WHERE rl.id_empleado = $1
                AND rl.estado = 'ACTIVO'
                AND rl.anio_periodo IS NOT NULL AND rl.mes_periodo_int IS NOT NULL
-               AND ($2::uuid IS NULL OR rl.id_revision = $2)
+               AND ($2 IS NULL OR rl.id_revision = $2)
              GROUP BY rl.id_revision, rv.nombre, ro.id, ro.numero, ro.fecha_inicio, ro.fecha_fin,
                       rl.anio_periodo, rl.mes_periodo_int, rl.estado, rl.id
              ORDER BY rl.anio_periodo, rl.mes_periodo_int, ro.numero",
@@ -97,9 +97,9 @@ pub fn fetch_tramos_historial<C: GenericClient>(
     if !ids_reporte.is_empty() {
         let movs = c
             .query(
-                "SELECT id_reporte_liquidacion, COALESCE(TRIM(clave), '')::text, fecha
-                 FROM public.reportes_detalles_liquidaciones
-                 WHERE id_reporte_liquidacion = ANY($1)
+                "SELECT id_reporte_liquidacion, COALESCE(TRIM(clave), ''), fecha
+                 FROM reportes_detalles_liquidaciones
+                 WHERE id_reporte_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
                  ORDER BY fecha",
                 &[&ids_reporte],
             )

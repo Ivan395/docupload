@@ -10,7 +10,7 @@
 use crate::db::prorrateo::{factor_prorrateo, prorratear, ImportesTramo};
 use crate::db::revisiones::{create_obra_tx, RegistroObraItem};
 use chrono::NaiveDate;
-use postgres::{Client, Transaction};
+use crate::db::local::Transaction;
 use uuid::Uuid;
 
 /// Columnas monetarias comparadas (nombre, índice en la consulta de originales/guardados).
@@ -19,7 +19,7 @@ const RAMAS: [&str; 14] = [
     "patronal", "obrera", "subtotal",
 ];
 
-fn importes_desde(fila: &postgres::Row, inicio: usize) -> ImportesTramo {
+fn importes_desde(fila: &crate::db::local::Row, inicio: usize) -> ImportesTramo {
     let g = |i: usize| -> f64 { fila.get::<_, Option<f64>>(inicio + i).unwrap_or(0.0) };
     ImportesTramo {
         cf: g(0),
@@ -58,7 +58,7 @@ fn sync_incremental_no_destructiva_bd() {
     };
     let revisiones: Vec<Uuid> = client
         .query(
-            "SELECT DISTINCT id_revision FROM public.reportes_liquidaciones WHERE id_revision IS NOT NULL",
+            "SELECT DISTINCT id_revision FROM reportes_liquidaciones WHERE id_revision IS NOT NULL",
             &[],
         )
         .expect("revisiones con reportes")
@@ -69,13 +69,13 @@ fn sync_incremental_no_destructiva_bd() {
     let cols_d = RAMAS.iter().map(|c| format!("d.{c}")).collect::<Vec<_>>().join(", ");
     let cols_r = RAMAS.iter().map(|c| format!("r.{c}")).collect::<Vec<_>>().join(", ");
     let sql_tramos = format!(
-        "SELECT r.id, (r.id_registro_obra IS NOT NULL), COALESCE(r.dias,0)::int, COALESCE(r.dias_registro_obra,0)::int, \
+        "SELECT r.id, (r.id_registro_obra IS NOT NULL), COALESCE(r.dias,0), COALESCE(r.dias_registro_obra,0), \
                 COALESCE(r.lic,0), COALESCE(r.inc,0), COALESCE(r.aus,0), {cols_d}, {cols_r} \
-         FROM public.reportes_detalles_liquidaciones r \
-         JOIN public.reportes_liquidaciones rl ON rl.id = r.id_reporte_liquidacion \
-         JOIN LATERAL (SELECT d.* FROM public.detalles_liquidaciones d WHERE d.id_liquidacion = rl.id_liquidacion \
-             AND COALESCE(BTRIM(LOWER(d.clave)),'') = COALESCE(BTRIM(LOWER(r.clave)),'') \
-             AND d.fecha IS NOT DISTINCT FROM r.fecha ORDER BY d.id LIMIT 1) d ON true \
+         FROM reportes_detalles_liquidaciones r \
+         JOIN reportes_liquidaciones rl ON rl.id = r.id_reporte_liquidacion \
+         JOIN detalles_liquidaciones d ON d.id = (SELECT x.id FROM detalles_liquidaciones x WHERE x.id_liquidacion = rl.id_liquidacion \
+             AND COALESCE(BTRIM(LOWER(x.clave)),'') = COALESCE(BTRIM(LOWER(r.clave)),'') \
+             AND x.fecha IS NOT DISTINCT FROM r.fecha ORDER BY x.id LIMIT 1) \
          WHERE rl.id_revision = $1"
     );
 
@@ -85,45 +85,45 @@ fn sync_incremental_no_destructiva_bd() {
     crate::db::schema::ensure_schema(&mut client).expect("ensure_schema");
     let mut tx = client.transaction().expect("transacción");
     for rev in &revisiones {
-        let conteo = |tx: &mut postgres::Transaction, sql: &str| -> i64 {
+        let conteo = |tx: &mut crate::db::local::Transaction, sql: &str| -> i64 {
             tx.query_one(sql, &[rev]).expect("conteo").get(0)
         };
-        let rl_antes = conteo(&mut tx, "SELECT COUNT(*)::bigint FROM public.reportes_liquidaciones WHERE id_revision = $1");
+        let rl_antes = conteo(&mut tx, "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_revision = $1");
         // Solo los reportes EDITADOS por el analista están protegidos; los no editados reflejan la cédula.
         let obra_antes = conteo(
             &mut tx,
-            "SELECT COUNT(*)::bigint FROM public.reportes_detalles_liquidaciones r JOIN public.reportes_liquidaciones rl \
+            "SELECT COUNT(*) FROM reportes_detalles_liquidaciones r JOIN reportes_liquidaciones rl \
              ON rl.id = r.id_reporte_liquidacion WHERE rl.id_revision = $1 AND r.id_registro_obra IS NOT NULL AND rl.editado_usuario",
         );
         let no_editados_obra_antes = conteo(
             &mut tx,
-            "SELECT COUNT(*)::bigint FROM public.reportes_detalles_liquidaciones r JOIN public.reportes_liquidaciones rl \
+            "SELECT COUNT(*) FROM reportes_detalles_liquidaciones r JOIN reportes_liquidaciones rl \
              ON rl.id = r.id_reporte_liquidacion WHERE rl.id_revision = $1 AND r.id_registro_obra IS NOT NULL AND NOT rl.editado_usuario",
         );
         let huerfanos_no_editados = conteo(
             &mut tx,
-            "SELECT COUNT(*)::bigint FROM public.reportes_detalles_liquidaciones r JOIN public.reportes_liquidaciones rl \
+            "SELECT COUNT(*) FROM reportes_detalles_liquidaciones r JOIN reportes_liquidaciones rl \
              ON rl.id = r.id_reporte_liquidacion WHERE rl.id_revision = $1 AND NOT rl.editado_usuario AND r.id_registro_obra IS NOT NULL \
-             AND NOT EXISTS (SELECT 1 FROM public.detalles_liquidaciones d WHERE d.id_liquidacion = rl.id_liquidacion \
+             AND NOT EXISTS (SELECT 1 FROM detalles_liquidaciones d WHERE d.id_liquidacion = rl.id_liquidacion \
                  AND COALESCE(BTRIM(LOWER(d.clave)),'') = COALESCE(BTRIM(LOWER(r.clave)),'') AND d.fecha IS NOT DISTINCT FROM r.fecha)",
         );
 
         crate::db::reporte_liquidaciones::sync_reportes_liquidaciones_for_revision_tx(&mut tx, *rev)
             .unwrap_or_else(|e| panic!("sync de la revisión {rev} falló: {e}"));
 
-        let rl_despues = conteo(&mut tx, "SELECT COUNT(*)::bigint FROM public.reportes_liquidaciones WHERE id_revision = $1");
+        let rl_despues = conteo(&mut tx, "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_revision = $1");
         let fuera = conteo(
             &mut tx,
-            "SELECT COUNT(*)::bigint FROM public.reportes_liquidaciones WHERE id_revision = $1 AND estado = 'FUERA_PERIODO'",
+            "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_revision = $1 AND estado = 'FUERA_PERIODO'",
         );
         let obra_despues = conteo(
             &mut tx,
-            "SELECT COUNT(*)::bigint FROM public.reportes_detalles_liquidaciones r JOIN public.reportes_liquidaciones rl \
+            "SELECT COUNT(*) FROM reportes_detalles_liquidaciones r JOIN reportes_liquidaciones rl \
              ON rl.id = r.id_reporte_liquidacion WHERE rl.id_revision = $1 AND r.id_registro_obra IS NOT NULL AND rl.editado_usuario",
         );
         let no_editados_obra_despues = conteo(
             &mut tx,
-            "SELECT COUNT(*)::bigint FROM public.reportes_detalles_liquidaciones r JOIN public.reportes_liquidaciones rl \
+            "SELECT COUNT(*) FROM reportes_detalles_liquidaciones r JOIN reportes_liquidaciones rl \
              ON rl.id = r.id_reporte_liquidacion WHERE rl.id_revision = $1 AND r.id_registro_obra IS NOT NULL AND NOT rl.editado_usuario",
         );
         println!(
@@ -155,14 +155,14 @@ fn sync_incremental_no_destructiva_bd() {
         }
     }
     // Invariante de dinero tras sincronizar: suma de tramos hermanos <= importe de la cédula (+ 5 centavos)
-    let sql_dup = "SELECT g.id_reporte_liquidacion::text, g.c, COALESCE(g.fecha::text,''), g.suma::float8, COALESCE(g.original,0)::float8, g.dias_obra::int, g.dias_ced::int \
+    let sql_dup = "SELECT g.id_reporte_liquidacion, g.c, COALESCE(g.fecha,''), g.suma, COALESCE(g.original,0), g.dias_obra, g.dias_ced \
         FROM (SELECT r.id_reporte_liquidacion, COALESCE(BTRIM(LOWER(r.clave)),'') AS c, r.fecha, SUM(COALESCE(r.subtotal,0)) AS suma, \
                      MAX(dl.subtotal) AS original, SUM(COALESCE(r.dias_registro_obra,0)) AS dias_obra, MAX(COALESCE(r.dias,0)) AS dias_ced \
-              FROM public.reportes_detalles_liquidaciones r \
-              JOIN public.reportes_liquidaciones rl ON rl.id = r.id_reporte_liquidacion AND rl.estado = 'ACTIVO' \
-              JOIN LATERAL (SELECT d.subtotal FROM public.detalles_liquidaciones d WHERE d.id_liquidacion = rl.id_liquidacion \
+              FROM reportes_detalles_liquidaciones r \
+              JOIN reportes_liquidaciones rl ON rl.id = r.id_reporte_liquidacion AND rl.estado = 'ACTIVO' \
+              JOIN detalles_liquidaciones dl ON dl.id = (SELECT d.id FROM detalles_liquidaciones d WHERE d.id_liquidacion = rl.id_liquidacion \
                   AND COALESCE(BTRIM(LOWER(d.clave)),'') = COALESCE(BTRIM(LOWER(r.clave)),'') AND d.fecha IS NOT DISTINCT FROM r.fecha \
-                  ORDER BY d.id LIMIT 1) dl ON true \
+                  ORDER BY d.id LIMIT 1) \
               GROUP BY 1, 2, 3) g WHERE g.suma > COALESCE(g.original,0) + 0.05";
     let duplicados = tx.query(sql_dup, &[]).expect("invariante");
     println!("SYNC invariante: movimientos con cuota duplicada tras sincronizar = {}", duplicados.len());
@@ -195,19 +195,19 @@ fn diagnostico_tramos_obra_perdidos_bd() {
     };
     let rev: Uuid = client
         .query_one(
-            "SELECT rl.id_revision FROM public.reportes_liquidaciones rl GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1",
+            "SELECT rl.id_revision FROM reportes_liquidaciones rl GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1",
             &[],
         )
         .expect("rev")
         .get(0);
-    let sql = "SELECT r.id, rl.id, COALESCE(BTRIM(LOWER(r.clave)),''), COALESCE(r.fecha::text,''), BTRIM(ro.numero), \
-                      COALESCE(ro.creado_usuario,false), rl.estado::text, ro.id_revision = rl.id_revision \
-               FROM public.reportes_detalles_liquidaciones r \
-               JOIN public.reportes_liquidaciones rl ON rl.id = r.id_reporte_liquidacion \
-               JOIN public.registros_obras ro ON ro.id = r.id_registro_obra \
+    let sql = "SELECT r.id, rl.id, COALESCE(BTRIM(LOWER(r.clave)),''), COALESCE(r.fecha,''), BTRIM(ro.numero), \
+                      COALESCE(ro.creado_usuario,false), rl.estado, ro.id_revision = rl.id_revision \
+               FROM reportes_detalles_liquidaciones r \
+               JOIN reportes_liquidaciones rl ON rl.id = r.id_reporte_liquidacion \
+               JOIN registros_obras ro ON ro.id = r.id_registro_obra \
                WHERE rl.id_revision = $1 AND NOT rl.editado_usuario";
     let mut tx = client.transaction().expect("tx");
-    let antes: Vec<postgres::Row> = tx.query(sql, &[&rev]).expect("antes");
+    let antes: Vec<crate::db::local::Row> = tx.query(sql, &[&rev]).expect("antes");
     crate::db::reporte_liquidaciones::sync_reportes_liquidaciones_for_revision_tx(&mut tx, rev).expect("sync");
     let despues: std::collections::HashSet<Uuid> =
         tx.query(sql, &[&rev]).expect("despues").iter().map(|r| r.get::<_, Uuid>(0)).collect();
@@ -220,7 +220,7 @@ fn diagnostico_tramos_obra_perdidos_bd() {
         let rep: Uuid = r.get(1);
         let sigue_tramo: i64 = tx
             .query_one(
-                "SELECT COUNT(*)::bigint FROM public.reportes_detalles_liquidaciones x WHERE x.id = $1",
+                "SELECT COUNT(*) FROM reportes_detalles_liquidaciones x WHERE x.id = $1",
                 &[&id],
             )
             .expect("x")
@@ -261,26 +261,26 @@ fn crear_contexto_universo(tx: &mut Transaction<'_>) -> (Uuid, Uuid, Uuid) {
     let registro = format!("U{:010}", uuid.as_u128() % 10_000_000_000);
 
     let id_cliente: Uuid = tx
-        .query_one("INSERT INTO public.clientes (nombre) VALUES ($1) RETURNING id", &[&nombre_cliente])
+        .query_one("INSERT INTO clientes (nombre) VALUES ($1) RETURNING id", &[&nombre_cliente])
         .expect("crear cliente de prueba")
         .get(0);
     let id_rp: Uuid = tx
         .query_one(
-            "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
             &[&id_cliente, &registro],
         )
         .expect("crear registro patronal de prueba")
         .get(0);
     let id_revision: Uuid = tx
         .query_one(
-            "INSERT INTO public.revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
             &[&id_rp, &format!("ZZ REVISION UNIVERSO {}", uuid.simple())],
         )
         .expect("crear revisión de prueba")
         .get(0);
     let id_empleado: Uuid = tx
         .query_one(
-            "INSERT INTO public.empleados (id_cliente, nombre, nss) VALUES ($1, $2, $3) RETURNING id",
+            "INSERT INTO empleados (id_cliente, nombre, nss) VALUES ($1, $2, $3) RETURNING id",
             &[&id_cliente, &"PRUEBA UNIVERSO 1", &"12345678903"],
         )
         .expect("crear empleado de prueba")
@@ -292,7 +292,7 @@ fn crear_contexto_universo(tx: &mut Transaction<'_>) -> (Uuid, Uuid, Uuid) {
 fn crear_liquidacion_mes(tx: &mut Transaction<'_>, id_rp: Uuid, id_empleado: Uuid, anio: i32, mes: u32) -> Uuid {
     let id_liquidacion: Uuid = tx
         .query_one(
-            "INSERT INTO public.liquidaciones
+            "INSERT INTO liquidaciones
                 (id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo, nombre_archivo)
              VALUES ($1, $2, $3, $4, $5, 'PRUEBA_UNIVERSO.xlsx')
              RETURNING id",
@@ -301,7 +301,7 @@ fn crear_liquidacion_mes(tx: &mut Transaction<'_>, id_rp: Uuid, id_empleado: Uui
         .expect("crear liquidación de prueba")
         .get(0);
     tx.execute(
-        "INSERT INTO public.detalles_liquidaciones (id_liquidacion, clave, fecha, dias, sdi, cf, patronal, obrera, subtotal)
+        "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias, sdi, cf, patronal, obrera, subtotal)
          VALUES ($1, 'PRUEBA', $2, 10, 300.0, 10.0, 5.0, 5.0, 10.0)",
         &[&id_liquidacion, &fecha_prueba(anio, mes, 15)],
     )
@@ -332,8 +332,8 @@ fn item_ro_usuario(id_revision: Uuid, id_rp: Uuid, numero: &str, inicio: NaiveDa
 /// Meses (anio, mes) ACTIVO de una revisión tras sincronizar, con la misma condición de estado que `fetch`.
 fn meses_activos(tx: &mut Transaction<'_>, id_revision: Uuid) -> Vec<(i32, i32)> {
     tx.query(
-        "SELECT rl.anio_periodo::int, rl.mes_periodo_int::int FROM public.reportes_liquidaciones rl
-         WHERE rl.id_revision = $1 AND rl.estado::text = 'ACTIVO'
+        "SELECT rl.anio_periodo, rl.mes_periodo_int FROM reportes_liquidaciones rl
+         WHERE rl.id_revision = $1 AND rl.estado = 'ACTIVO'
          ORDER BY 1, 2",
         &[&id_revision],
     )
@@ -346,7 +346,7 @@ fn meses_activos(tx: &mut Transaction<'_>, id_revision: Uuid) -> Vec<(i32, i32)>
 #[test]
 #[ignore]
 fn universo_solo_meses_de_ro() {
-    let mut client: Client = match crate::db::client::create_client() {
+    let mut client = match crate::db::client::create_client() {
         Ok(c) => c,
         Err(e) => {
             println!("PostgreSQL no disponible (prueba omitida): {e}");

@@ -639,7 +639,7 @@ pub fn sync_and_load_nominas_data(
         }
         let tiene_obras = client
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM public.registros_obras
+                "SELECT EXISTS (SELECT 1 FROM registros_obras
                     WHERE id_revision = $1 AND COALESCE(creado_usuario, false) AND activa)",
                 &[&id_rev],
             )

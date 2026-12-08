@@ -7,20 +7,14 @@
 use std::collections::HashSet;
 
 use chrono::NaiveDate;
-use postgres::{Client, Transaction};
+use crate::db::local::Transaction;
 use uuid::Uuid;
 
-use crate::db::client::create_client;
 use crate::db::revisiones::{crear_revisiones_lote_tx, fetch_revisiones_existentes};
-use crate::db::schema::{ensure_schema, format_pg_error};
 use crate::revisiones_lote_logic::{clasificar_revisiones, generar_por_prefijo, EstadoRevisionLote};
 
-fn conectar() -> Client {
-    let mut client = create_client()
-        .unwrap_or_else(|e| panic!("No se pudo conectar a PostgreSQL para pruebas de revisiones: {e}"));
-    ensure_schema(&mut client)
-        .unwrap_or_else(|e| panic!("ensure_schema falló: {}", format_pg_error(&e)));
-    client
+fn conectar() -> crate::db::local::pruebas::ClientePrueba {
+    crate::db::local::pruebas::conectar()
 }
 
 /// Cliente y registro patronal temporales dentro de la transacción.
@@ -31,14 +25,14 @@ fn crear_registro_patronal(tx: &mut Transaction<'_>) -> Uuid {
 
     let id_cliente: Uuid = tx
         .query_one(
-            "INSERT INTO public.clientes (nombre) VALUES ($1) RETURNING id",
+            "INSERT INTO clientes (nombre) VALUES ($1) RETURNING id",
             &[&nombre_cliente],
         )
         .expect("crear cliente de prueba")
         .get(0);
 
     tx.query_one(
-        "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+        "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
         &[&id_cliente, &registro],
     )
     .expect("crear registro patronal de prueba")
@@ -54,7 +48,7 @@ fn lote_generado_omite_nombre_existente_y_crea_el_resto() {
 
     // Revisión existente REV01 con folio F01.
     tx.execute(
-        "INSERT INTO public.revisiones (id_registro_patronal, nombre, folio) VALUES ($1, 'REV01', 'F01')",
+        "INSERT INTO revisiones (id_registro_patronal, nombre, folio) VALUES ($1, 'REV01', 'F01')",
         &[&id_rp],
     )
     .expect("insertar revisión existente");
@@ -78,7 +72,7 @@ fn lote_generado_omite_nombre_existente_y_crea_el_resto() {
 
     let total: i64 = tx
         .query_one(
-            "SELECT COUNT(*) FROM public.revisiones WHERE id_registro_patronal = $1",
+            "SELECT COUNT(*) FROM revisiones WHERE id_registro_patronal = $1",
             &[&id_rp],
         )
         .expect("contar revisiones del registro patronal")
@@ -87,7 +81,7 @@ fn lote_generado_omite_nombre_existente_y_crea_el_resto() {
 
     let folio_rev02: Option<String> = tx
         .query_one(
-            "SELECT TRIM(folio) FROM public.revisiones WHERE id_registro_patronal = $1 AND nombre = 'REV02'",
+            "SELECT TRIM(folio) FROM revisiones WHERE id_registro_patronal = $1 AND nombre = 'REV02'",
             &[&id_rp],
         )
         .expect("leer folio de REV02")

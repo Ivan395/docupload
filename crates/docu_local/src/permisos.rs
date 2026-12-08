@@ -22,11 +22,10 @@ pub fn archivo_privado(p: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if p.exists() {
-            if let Err(e) = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)) {
+        if p.exists()
+            && let Err(e) = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)) {
                 log::warn!("No se pudieron restringir los permisos de '{}': {}", p.display(), e);
             }
-        }
     }
     #[cfg(not(unix))]
     let _ = p;
@@ -36,11 +35,10 @@ pub fn archivo_privado(p: &Path) {
 /// escribe `<ruta>.tmp`, sincroniza a disco y renombra.
 pub fn escribir_privado_atomico(ruta: &Path, contenido: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    if let Some(padre) = ruta.parent() {
-        if !padre.as_os_str().is_empty() {
+    if let Some(padre) = ruta.parent()
+        && !padre.as_os_str().is_empty() {
             std::fs::create_dir_all(padre)?;
         }
-    }
     let tmp = ruta.with_extension(format!(
         "{}.tmp",
         ruta.extension().and_then(|e| e.to_str()).unwrap_or("")

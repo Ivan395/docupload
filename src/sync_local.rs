@@ -39,7 +39,7 @@ fn rutas() -> RutasPerfil {
 
 /// Contraseña maestra cuando la llave no está en el llavero del sistema: la del archivo de conexión, si sigue
 /// en las carpetas habituales. Nunca se pide por pantalla desde aquí.
-fn contrasena_del_archivo(_motivo: &str) -> Option<String> {
+pub fn contrasena_del_archivo() -> Option<String> {
     let ruta = crate::conexion::buscar_archivo_conexion()?;
     let texto = std::fs::read_to_string(ruta).ok()?;
     let v: serde_json::Value = serde_json::from_str(&texto).ok()?;
@@ -63,7 +63,7 @@ pub fn configurado() -> bool {
 pub fn sincronizar_ahora() -> Result<String, String> {
     let r = rutas();
     let inicio = std::time::Instant::now();
-    match motor::ciclo(&r, &mut contrasena_del_archivo, &|_| {}) {
+    match motor::ciclo(&r, &mut |_: &str| contrasena_del_archivo(), &|_| {}) {
         Ok(res) => {
             let mut texto = String::new();
             if res.base_creada {

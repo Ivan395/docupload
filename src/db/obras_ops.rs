@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
-use postgres::{Client, GenericClient, Transaction};
+use crate::db::local::{Client, GenericClient, Transaction};
 use uuid::Uuid;
 
 use crate::db::bitacora_reportes::{cerrar_edicion, iniciar_edicion, ACCION_DESACTIVAR_OBRA};
@@ -39,46 +39,46 @@ pub struct ResultadoDesactivar {
 }
 
 const SQL_CONTAR_IMPACTO: &str = "SELECT COUNT(DISTINCT rl.id_empleado), COUNT(DISTINCT rl.id), COUNT(*) \
-    FROM public.reportes_detalles_liquidaciones d \
-    JOIN public.reportes_liquidaciones rl ON rl.id = d.id_reporte_liquidacion \
+    FROM reportes_detalles_liquidaciones d \
+    JOIN reportes_liquidaciones rl ON rl.id = d.id_reporte_liquidacion \
     WHERE d.id_registro_obra = $1";
 
 /// Tras guardar una obra editada, un UPDATE sin cambios hace que el trigger de topes reevalúe
 /// `tiene_inconsistencia` de sus tramos con las nuevas fechas.
-const SQL_REEVALUAR_TRAMOS_OBRA: &str = "UPDATE public.reportes_detalles_liquidaciones \
+const SQL_REEVALUAR_TRAMOS_OBRA: &str = "UPDATE reportes_detalles_liquidaciones \
     SET dias_registro_obra = dias_registro_obra WHERE id_registro_obra = $1";
 
 const SQL_OBRAS_DE_TRAMOS: &str = "SELECT DISTINCT id_reporte_liquidacion \
-    FROM public.reportes_detalles_liquidaciones WHERE id_registro_obra = $1";
+    FROM reportes_detalles_liquidaciones WHERE id_registro_obra = $1";
 
 /// Quitar obra (mismo criterio que `planear_quitar`): un tramo de la obra se borra si otro tramo del
 /// mismo reporte, de otra obra o sin obra, comparte clave y fecha.
-const SQL_QUITAR_BORRAR_CON_HERMANO: &str = "DELETE FROM public.reportes_detalles_liquidaciones t \
-    WHERE t.id_registro_obra = $1 AND EXISTS (SELECT 1 FROM public.reportes_detalles_liquidaciones o \
+const SQL_QUITAR_BORRAR_CON_HERMANO: &str = "DELETE FROM reportes_detalles_liquidaciones AS t \
+    WHERE t.id_registro_obra = $1 AND EXISTS (SELECT 1 FROM reportes_detalles_liquidaciones o \
     WHERE o.id_reporte_liquidacion = t.id_reporte_liquidacion AND o.id_registro_obra IS DISTINCT FROM $1 \
     AND UPPER(BTRIM(COALESCE(o.clave,''))) = UPPER(BTRIM(COALESCE(t.clave,''))) \
     AND o.fecha IS NOT DISTINCT FROM t.fecha)";
 
 /// Si la obra tiene varios tramos del mismo movimiento, conserva uno y borra los demás.
-const SQL_QUITAR_BORRAR_DUPLICADOS: &str = "DELETE FROM public.reportes_detalles_liquidaciones \
+const SQL_QUITAR_BORRAR_DUPLICADOS: &str = "DELETE FROM reportes_detalles_liquidaciones \
     WHERE id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY id_reporte_liquidacion, \
     UPPER(BTRIM(COALESCE(clave,''))), fecha ORDER BY id) AS rn \
-    FROM public.reportes_detalles_liquidaciones WHERE id_registro_obra = $1) x WHERE x.rn > 1)";
+    FROM reportes_detalles_liquidaciones WHERE id_registro_obra = $1) x WHERE x.rn > 1)";
 
 /// El tramo que se conserva pasa a "sin obra".
-const SQL_QUITAR_DEJAR_SIN_OBRA: &str = "UPDATE public.reportes_detalles_liquidaciones \
+const SQL_QUITAR_DEJAR_SIN_OBRA: &str = "UPDATE reportes_detalles_liquidaciones \
     SET id_registro_obra = NULL, dias_registro_obra = 0 WHERE id_registro_obra = $1";
 
 const SQL_QUITAR_RVOL: &str =
-    "DELETE FROM public.reportes_vinculaciones_obras_liquidaciones WHERE id_registro_obra = $1";
+    "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_registro_obra = $1";
 
 const SQL_DESACTIVAR_OBRA: &str =
-    "UPDATE public.registros_obras SET activa = false, desactivada_at = now() WHERE id = $1";
+    "UPDATE registros_obras SET activa = false, desactivada_at = now() WHERE id = $1";
 
-const SQL_ESTADO_OBRA: &str = "SELECT id_revision, activa FROM public.registros_obras WHERE id = $1 FOR UPDATE";
+const SQL_ESTADO_OBRA: &str = "SELECT id_revision, activa FROM registros_obras WHERE id = $1";
 
 const SQL_ESTADOS_UNIVERSO: &str =
-    "SELECT id, estado FROM public.reportes_liquidaciones WHERE id_revision = $1";
+    "SELECT id, estado FROM reportes_liquidaciones WHERE id_revision = $1";
 
 /// Cuenta las obras (registros de obra con tramos) y los reportes/tramos que dependen de una obra.
 pub fn contar_impacto_obra(client: &mut Client, id_obra: Uuid) -> Result<ImpactoObra, String> {
@@ -206,7 +206,7 @@ pub fn desactivar_obra_tx(tx: &mut Transaction, id_obra: Uuid) -> Result<Resulta
         let lote = iniciar_edicion(tx, ACCION_DESACTIVAR_OBRA, &ids)
             .map_err(|e| format!("desactivar_obra (bitácora): {}", e))?;
         tx.execute(
-            "UPDATE public.reportes_cambios SET id_registro_obra = $2 WHERE lote_id = $1",
+            "UPDATE reportes_cambios SET id_registro_obra = $2 WHERE lote_id = $1",
             &[&lote, &id_obra],
         )
         .map_err(|e| format!("desactivar_obra (bitácora obra): {}", format_pg_error(&e)))?;
@@ -258,10 +258,10 @@ pub fn fetch_obras_existentes_revision<C: GenericClient>(
 ) -> Result<Vec<ObraExistente>, String> {
     let rows = c
         .query(
-            "SELECT COALESCE(BTRIM(numero), '')::text AS numero,
+            "SELECT COALESCE(BTRIM(numero), '') AS numero,
                     COALESCE(creado_usuario, false) AS creado_usuario,
                     activa
-             FROM public.registros_obras
+             FROM registros_obras
              WHERE id_revision = $1",
             &[&id_revision],
         )
@@ -314,7 +314,7 @@ pub fn aplicar_lote_obras_tx(
             AccionFila::Crear => {
                 let existe = tx
                     .query_opt(
-                        "SELECT 1 FROM public.registros_obras WHERE id_revision = $1 AND UPPER(BTRIM(numero)) = $2",
+                        "SELECT 1 FROM registros_obras WHERE id_revision = $1 AND UPPER(BTRIM(numero)) = $2",
                         &[&id_revision, &clave],
                     )
                     .map_err(|e| err_fila(format!("consultando obra: {}", e)))?
@@ -347,7 +347,7 @@ pub fn aplicar_lote_obras_tx(
             AccionFila::Actualizar | AccionFila::Adoptar => {
                 let id_obra: Uuid = tx
                     .query_opt(
-                        "SELECT id FROM public.registros_obras WHERE id_revision = $1 AND UPPER(BTRIM(numero)) = $2",
+                        "SELECT id FROM registros_obras WHERE id_revision = $1 AND UPPER(BTRIM(numero)) = $2",
                         &[&id_revision, &clave],
                     )
                     .map_err(|e| err_fila(format!("consultando obra: {}", e)))?
@@ -372,7 +372,7 @@ pub fn aplicar_lote_obras_tx(
                 };
                 update_obra_tx(tx, &item).map_err(err_fila)?;
                 tx.execute(
-                    "UPDATE public.registros_obras SET activa = true, desactivada_at = NULL WHERE id = $1",
+                    "UPDATE registros_obras SET activa = true, desactivada_at = NULL WHERE id = $1",
                     &[&id_obra],
                 )
                 .map_err(|e| err_fila(format!("reactivando obra: {}", e)))?;
@@ -414,9 +414,9 @@ pub fn fetch_obras_detectadas_cedula<C: GenericClient>(
     let rows = c
         .query(
             "SELECT ro.numero, ro.fecha_inicio, ro.fecha_fin, COUNT(DISTINCT rl.id_empleado)
-             FROM public.registros_obras ro
-             LEFT JOIN public.reportes_detalles_liquidaciones d ON d.id_registro_obra = ro.id
-             LEFT JOIN public.reportes_liquidaciones rl ON rl.id = d.id_reporte_liquidacion
+             FROM registros_obras ro
+             LEFT JOIN reportes_detalles_liquidaciones d ON d.id_registro_obra = ro.id
+             LEFT JOIN reportes_liquidaciones rl ON rl.id = d.id_reporte_liquidacion
              WHERE ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) = false AND ro.activa
              GROUP BY 1, 2, 3
              ORDER BY 1",
@@ -489,7 +489,7 @@ mod tests {
             SQL_ESTADO_OBRA,
             SQL_ESTADOS_UNIVERSO,
         ] {
-            assert!(!sql.contains("DELETE FROM public.registros_obras"), "{}", sql);
+            assert!(!sql.contains("DELETE FROM registros_obras"), "{}", sql);
         }
     }
 }

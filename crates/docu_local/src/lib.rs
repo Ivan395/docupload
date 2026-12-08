@@ -8,6 +8,7 @@ pub mod boveda;
 pub mod config;
 pub mod crypto;
 pub mod esquema;
+pub mod funciones;
 pub mod hidratacion;
 pub mod inicio;
 pub mod llavero;
@@ -23,6 +24,8 @@ pub mod sync;
 pub mod valores;
 
 pub use sqlite::BaseLocal;
+/// La app usa el mismo `sqlx` (y por lo tanto el mismo SQLCipher) que esta capa.
+pub use sqlx;
 
 /// Error de la capa local.
 #[derive(Debug, thiserror::Error)]
