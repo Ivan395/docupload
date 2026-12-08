@@ -31,6 +31,25 @@ pub async fn conectar_pg(cfg: &ConfigRemota, cred: &CredencialesAnalista) -> Res
     Ok(pool)
 }
 
+/// Cambia la contraseña del usuario del analista en el servidor con `ALTER ROLE CURRENT_USER`.
+///
+/// Se conecta con la contraseña actual y manda solo el verificador SCRAM-SHA-256 de la nueva: la contraseña en
+/// claro no viaja ni queda en los registros del servidor. Cierra la conexión al terminar.
+pub async fn cambiar_contrasena_pg(cfg: &ConfigRemota, cred: &CredencialesAnalista, nueva: &str) -> Resultado<()> {
+    let verificador = crate::scram::verificador_nuevo(nueva);
+    // El verificador va interpolado: solo se admiten sus caracteres (prefijo, base64, '$', ':').
+    let seguro = verificador.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '$' | ':' | '-'));
+    if !seguro {
+        return Err(Error::otro("El verificador de la contraseña tiene caracteres no permitidos."));
+    }
+    let pg = conectar_pg(cfg, cred).await?;
+    let sql = format!("ALTER ROLE CURRENT_USER PASSWORD '{verificador}'");
+    // Protocolo simple: un comando de utilidad, sin sentencia preparada.
+    let resultado = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pg).await;
+    pg.close().await;
+    resultado.map(|_| ()).map_err(Error::from)
+}
+
 /// Candado de una herramienta de mantenimiento en el servidor (9.6): `pg_try_advisory_lock` en una conexión
 /// propia, que lo conserva mientras viva. Se libera con [`CandadoMantenimiento::soltar`] (o al cerrar la conexión).
 pub struct CandadoMantenimiento {
@@ -182,6 +201,45 @@ impl AlmacenObjetos for AlmacenMemoria {
 
 #[cfg(test)]
 mod tests {
+    /// Cambio de contraseña contra un PostgreSQL desechable (superusuario en la URL):
+    /// `DOCU_PRUEBA_PG_ADMIN_URL=postgres://postgres:prueba@127.0.0.1:55439/postgres \
+    ///  cargo test -p docu_local -- --ignored cambia_la_contrasena_con_scram`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_PG_ADMIN_URL"]
+    async fn cambia_la_contrasena_con_scram() {
+        let Ok(url) = std::env::var("DOCU_PRUEBA_PG_ADMIN_URL") else { return };
+        let admin = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+        let rol = format!("prueba_scram_{}", uuid::Uuid::now_v7().simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {rol} LOGIN PASSWORD 'vieja-contrasena-1'")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let opts: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        let cfg = crate::config::ConfigRemota {
+            pg_host: opts.get_host().to_string(),
+            pg_puerto: opts.get_port(),
+            pg_base: "postgres".into(),
+            pg_ssl_mode: "disable".into(),
+            rustfs_endpoint: String::new(),
+            rustfs_bucket: String::new(),
+            rustfs_access_key: String::new(),
+            rustfs_secret_key: String::new(),
+            intervalo_min: 60,
+            timeout_s: 5,
+        };
+        let cred = |c: &str| crate::config::CredencialesAnalista { usuario: rol.clone(), contrasena: c.into(), analista: String::new() };
+        super::cambiar_contrasena_pg(&cfg, &cred("vieja-contrasena-1"), "nueva contraseña ñ 'x' 2026").await.unwrap();
+        let guardada: String = sqlx::query_scalar("SELECT rolpassword FROM pg_authid WHERE rolname = $1")
+            .bind(&rol)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        assert!(guardada.starts_with("SCRAM-SHA-256$4096:"));
+        super::conectar_pg(&cfg, &cred("nueva contraseña ñ 'x' 2026")).await.unwrap().close().await;
+        assert!(super::conectar_pg(&cfg, &cred("vieja-contrasena-1")).await.is_err());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP ROLE {rol}"))).execute(&admin).await.unwrap();
+    }
+
     #[test]
     fn id_de_candado_estable() {
         assert_eq!(super::id_candado("x"), super::id_candado("x"));

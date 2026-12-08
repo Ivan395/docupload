@@ -1137,6 +1137,11 @@ export global AppData {
     // Analista en sesión (ADD-05)
     in-out property <string> analista_actual_nombre: "";
     in-out property <bool> show_analista_modal: false;
+    // Contraseña del analista en el servidor central (Fase 7)
+    in-out property <bool> show_contrasena_modal: false;
+    in-out property <string> contrasena_nueva: "";
+    in-out property <string> contrasena_confirmar: "";
+    in-out property <bool> contrasena_en_curso: false;
     in-out property <[string]> analistas_lista: [];
     in-out property <string> analista_nuevo_nombre: "";
 
@@ -2168,6 +2173,12 @@ callback recargar_cedulas_view();
     callback analista_abrir_selector();
     callback analista_elegir(string);
     callback analista_cerrar_selector();
+
+    // Contraseña del analista en el servidor central (Fase 7)
+    callback contrasena_abrir();
+    callback contrasena_cerrar();
+    callback contrasena_cambiar_en_servidor();
+    callback contrasena_solo_este_equipo();
 
     // Permisos y alertas (9.3 y 9.5)
     callback colaboracion_abrir();

@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::boveda::Boveda;
-use crate::config::{self, ArchivoConexion};
+use crate::config::{self, ArchivoConexion, CredencialesAnalista};
 use crate::crypto::ParamsArgon;
 use crate::hidratacion::Avance;
 use crate::inicio::{self, Candado, Preparacion};
@@ -168,6 +168,149 @@ pub fn ciclo(
     progreso: &(dyn Fn(Avance) + Send + Sync),
 ) -> Resultado<ResultadoCiclo> {
     ciclo_con(rutas, fuente, &LlaveroSistema, progreso, true)
+}
+
+/// Longitud mínima de la contraseña del servidor.
+pub const LONGITUD_MIN_CONTRASENA: usize = 12;
+
+/// Valida una contraseña nueva del servidor: al menos 12 caracteres, sin caracteres de control y no solo espacios.
+pub fn validar_contrasena_nueva(nueva: &str) -> Resultado<()> {
+    if nueva.trim().is_empty() {
+        return Err(Error::otro("La contraseña no puede estar vacía ni ser solo espacios."));
+    }
+    if nueva.chars().any(char::is_control) {
+        return Err(Error::otro("La contraseña no puede tener caracteres de control."));
+    }
+    if nueva.chars().count() < LONGITUD_MIN_CONTRASENA {
+        return Err(Error::otro(format!("La contraseña debe tener al menos {LONGITUD_MIN_CONTRASENA} caracteres.")));
+    }
+    Ok(())
+}
+
+/// Credenciales del analista con otra contraseña (mismo usuario y nombre).
+fn con_contrasena(cred: &CredencialesAnalista, nueva: &str) -> CredencialesAnalista {
+    CredencialesAnalista { usuario: cred.usuario.clone(), contrasena: nueva.to_string(), analista: cred.analista.clone() }
+}
+
+/// Cambia la contraseña del analista en el servidor y, si sale bien, la guarda en este equipo.
+pub fn cambiar_contrasena(rutas: &RutasPerfil, fuente: &mut dyn FuenteContrasena, nueva: &str) -> Resultado<()> {
+    validar_contrasena_nueva(nueva)?;
+    if !configurado(rutas) {
+        return Err(Error::otro("Este equipo aún no tiene el archivo de conexión al servidor."));
+    }
+    let _candado = Candado::tomar(rutas.candado("sync"), Duration::from_secs(3 * 3600))?;
+    let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
+    let cfg = config::leer_config_remota_perfil(rutas, &dek)?;
+    let cred = config::leer_credenciales(rutas, &dek)?;
+    crate::runtime::bloquear(remoto::cambiar_contrasena_pg(&cfg, &cred, nueva))?;
+    // Si esto falla, el servidor ya tiene la contraseña nueva: el mensaje indica cómo igualar este equipo.
+    config::guardar_credenciales(rutas, &dek, &con_contrasena(&cred, nueva)).map_err(|e| {
+        Error::otro(format!(
+            "La contraseña cambió en el servidor, pero no se pudo guardar en este equipo ({e}). \
+             Usa «Solo actualizar este equipo» con la contraseña nueva."
+        ))
+    })
+}
+
+/// Guarda una contraseña que ya se cambió en el servidor desde otro equipo, tras comprobar que el servidor la acepta.
+pub fn actualizar_contrasena_local(rutas: &RutasPerfil, fuente: &mut dyn FuenteContrasena, nueva: &str) -> Resultado<()> {
+    validar_contrasena_nueva(nueva)?;
+    if !configurado(rutas) {
+        return Err(Error::otro("Este equipo aún no tiene el archivo de conexión al servidor."));
+    }
+    let _candado = Candado::tomar(rutas.candado("sync"), Duration::from_secs(3 * 3600))?;
+    let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
+    let cfg = config::leer_config_remota_perfil(rutas, &dek)?;
+    let cred = config::leer_credenciales(rutas, &dek)?;
+    let nuevas = con_contrasena(&cred, nueva);
+    match crate::runtime::bloquear(remoto::conectar_pg(&cfg, &nuevas)) {
+        Ok(pg) => crate::runtime::bloquear(pg.close()),
+        Err(Error::SinConexion(m)) if m.contains("credenciales rechazadas") => {
+            return Err(Error::otro("El servidor no aceptó esa contraseña."));
+        }
+        Err(e) => return Err(Error::otro(format!("No se pudo comprobar la contraseña con el servidor: {e}"))),
+    }
+    config::guardar_credenciales(rutas, &dek, &nuevas)
+}
+
+/// Cambios de este equipo que todavía no llegaron al servidor: filas de la cola de salida sin enviar y archivos
+/// de la bóveda pendientes de subir, bajar o borrar. Sin base local, 0.
+pub fn pendientes_de_subir(rutas: &RutasPerfil, dek: &crate::crypto::Llave) -> Resultado<u64> {
+    let db = rutas.db();
+    if !db.exists() {
+        return Ok(0);
+    }
+    let llave = crate::sqlite::llave_de_base(dek);
+    crate::runtime::bloquear(async {
+        let base = crate::sqlite::BaseLocal::abrir(&db, &llave, false).await?;
+        let contar = async {
+            let salida: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida WHERE estado <> 'ENVIADO'")
+                .fetch_one(&base.lectura)
+                .await?;
+            let archivos: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM vault_objects WHERE sync_state IN ('PENDIENTE_SUBIDA','PENDIENTE_TRASH','PENDIENTE_BORRADO')",
+            )
+            .fetch_one(&base.lectura)
+            .await?;
+            Ok::<i64, Error>(salida + archivos)
+        }
+        .await;
+        base.cerrar().await;
+        Ok::<u64, Error>(contar?.max(0) as u64)
+    })
+}
+
+/// Rehidrata la base local desde el servidor: sube lo pendiente, aparta la base actual (sin borrarla) y crea
+/// una nueva. Sin `forzar` no se aparta si quedan cambios sin subir. Devuelve la ruta de la base apartada.
+pub fn rehidratar(
+    rutas: &RutasPerfil,
+    fuente: &mut dyn FuenteContrasena,
+    forzar: bool,
+    progreso: &(dyn Fn(Avance) + Send + Sync),
+) -> Resultado<(Option<PathBuf>, ResultadoCiclo)> {
+    if !configurado(rutas) {
+        return Err(Error::otro("Este equipo aún no tiene el archivo de conexión al servidor."));
+    }
+    let db = rutas.db();
+    if db.exists() {
+        if let Err(e) = ciclo(rutas, fuente, progreso) {
+            if !forzar {
+                return Err(Error::otro(format!(
+                    "No se pudo subir lo pendiente antes de rehidratar: {e}. Usa --forzar para apartar la base de todos modos."
+                )));
+            }
+            log::warn!("Rehidratación forzada sin poder subir lo pendiente: {e}");
+        }
+        let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
+        let pendientes = match pendientes_de_subir(rutas, &dek) {
+            Ok(n) => n,
+            Err(e) if forzar => {
+                log::warn!("No se pudo contar lo pendiente antes de rehidratar: {e}");
+                0
+            }
+            Err(e) => return Err(Error::otro(format!("No se pudo revisar lo pendiente antes de rehidratar: {e}"))),
+        };
+        if pendientes > 0 && !forzar {
+            return Err(Error::otro(format!(
+                "Quedan {pendientes} cambios sin subir al servidor. Usa --forzar para apartar la base de todos modos; \
+                 esos cambios no llegarán al servidor desde este equipo (quedan en la base apartada)."
+            )));
+        }
+    }
+
+    let apartada = {
+        let _candado = Candado::tomar(rutas.candado("sync"), Duration::from_secs(3 * 3600))?;
+        if db.exists() { Some(inicio::apartar(&db, "rehidratada")?) } else { None }
+    };
+    match ciclo(rutas, fuente, progreso) {
+        Ok(resultado) => Ok((apartada, resultado)),
+        Err(e) => {
+            if let Some(ruta) = &apartada {
+                log::warn!("Rehidratación fallida; la base anterior quedó en {}", ruta.display());
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Registra el perfil para el servicio sin sesión, si es el perfil instalado del usuario (no el portable).
@@ -451,6 +594,58 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let rutas = RutasPerfil::new(d.path());
         assert!(matches!(sincronizar_perfil_con_llave(&rutas, dek, true).unwrap(), EstadoPerfil::NoConfigurado));
+    }
+
+    #[test]
+    fn contrasena_nueva_minimo_control_y_espacios() {
+        assert!(validar_contrasena_nueva("abcdefghijkl").is_ok());
+        assert!(validar_contrasena_nueva("abcdefghijk").is_err(), "11 caracteres no bastan");
+        assert!(validar_contrasena_nueva("            ").is_err(), "solo espacios");
+        assert!(validar_contrasena_nueva("").is_err());
+        assert!(validar_contrasena_nueva("abcdefghijk\nl").is_err(), "control");
+        assert!(validar_contrasena_nueva("abcdefghijk\tl").is_err(), "tabulador");
+        assert!(validar_contrasena_nueva("ñññññññññññññ").is_ok(), "cuenta caracteres, no bytes");
+    }
+
+    #[test]
+    fn pendientes_de_subir_cuenta_cola_y_archivos() {
+        use crate::sqlite::{llave_de_base, BaseLocal};
+        let d = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(d.path());
+        let dek = crate::crypto::Llave::aleatoria();
+        assert_eq!(pendientes_de_subir(&rutas, &dek).unwrap(), 0, "sin base local no hay pendientes");
+        let llave = llave_de_base(&dek);
+        crate::runtime::bloquear(async {
+            let base = BaseLocal::abrir(&rutas.db(), &llave, true).await.unwrap();
+            {
+                let mut c = base.escritura.acquire().await.unwrap();
+                crate::esquema::aplicar_esquema(&mut c, &uuid::Uuid::now_v7()).await.unwrap();
+            }
+            let p = &base.escritura;
+            let id = "X'00000000000000000000000000000001'";
+            for estado in ["PENDIENTE", "ENVIADO", "ERROR"] {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "INSERT INTO sync_salida (tabla, id, op, campos, hlc, estado) VALUES ('clientes', {id}, 'UPDATE', NULL, 'h', '{estado}')"
+                )))
+                .execute(p)
+                .await
+                .unwrap();
+            }
+            for (clave, sync) in [("a", "PENDIENTE_SUBIDA"), ("b", "SINCRONIZADO"), ("c", "PENDIENTE_BORRADO")] {
+                sqlx::query(
+                    "INSERT INTO vault_objects (id, s3_key, categoria, sha256, size_bytes, nombre_original, estado, sync_state)
+                     VALUES (randomblob(16), ?, 'prueba', 'x', 1, 'x.pdf', 'ACTIVO', ?)",
+                )
+                .bind(clave)
+                .bind(sync)
+                .execute(p)
+                .await
+                .unwrap();
+            }
+            base.cerrar().await;
+        });
+        // 2 de la cola (PENDIENTE y ERROR) + 2 archivos (PENDIENTE_SUBIDA y PENDIENTE_BORRADO).
+        assert_eq!(pendientes_de_subir(&rutas, &dek).unwrap(), 4);
     }
 
     #[test]

@@ -9,6 +9,10 @@
 //!   perfiles registrados en la carpeta de máquina (`docu_local::maquina`). Solo sincroniza si ya pasó el
 //!   intervalo, con un margen de [`docu_local::motor::MARGEN_SERVICIO_MIN`] minutos.
 //! - Si lleva [`docu_local::motor::DIAS_AVISO`] días sin sincronizar, se avisa al abrir (D17).
+//! - `--rehidratar [--forzar]`: sube lo pendiente, aparta la base local (`docupload.db.rehidratada-<fecha>`, nunca
+//!   se borra) y crea una nueva desde el servidor. Sin `--forzar` no se aparta si quedan cambios sin subir.
+//! - Cambio de la contraseña del analista en el servidor: [`cambiar_contrasena`] (la cambia en el servidor) y
+//!   [`actualizar_contrasena_local`] (ya cambiada en otro equipo; solo guarda la nueva si el servidor la acepta).
 
 use std::path::Path;
 use std::time::Duration;
@@ -26,6 +30,8 @@ pub const ARG_TODOS: &str = "--todos-los-perfiles";
 /// que el servicio lanza como el dueño del perfil).
 pub const ARG_PERFIL: &str = "--perfil";
 pub const ARG_LLAVE_STDIN: &str = "--llave-stdin";
+/// Rehidrata la base local desde el servidor (ver [`docu_local::motor::rehidratar`]).
+pub const ARG_REHIDRATAR: &str = "--rehidratar";
 /// Crea la llave de máquina (instalador, como administrador).
 pub const ARG_PREPARAR_MAQUINA: &str = "--preparar-maquina";
 /// Fija los minutos entre sincronizaciones: `--intervalo-sync <min>`.
@@ -167,6 +173,18 @@ pub fn ejecutar_desde_argumentos(args: &[String]) -> Option<i32> {
             }
         });
     }
+    if args.iter().any(|a| a == ARG_REHIDRATAR) {
+        return Some(match rehidratar(args.iter().any(|a| a == ARG_FORZAR)) {
+            Ok(t) => {
+                println!("{t}");
+                0
+            }
+            Err(e) => {
+                eprintln!("DocUpload: no se pudo rehidratar la base local: {e}");
+                1
+            }
+        });
+    }
     if args.iter().any(|a| a == ARG_PREPARAR_MAQUINA) {
         return Some(match motor::preparar_maquina() {
             Ok(creada) => {
@@ -216,6 +234,36 @@ pub fn ejecutar_desde_argumentos(args: &[String]) -> Option<i32> {
             1
         }
     })
+}
+
+/// Rehidrata la base local: sube lo pendiente, aparta la base anterior y baja una nueva del servidor.
+pub fn rehidratar(forzar: bool) -> Result<String, String> {
+    let inicio = std::time::Instant::now();
+    let (apartada, res) = motor::rehidratar(&rutas(), &mut |_: &str| contrasena_del_archivo(), forzar, &|_| {})
+        .map_err(|e| e.to_string())?;
+    let mut texto = String::new();
+    if let Some(ruta) = apartada {
+        texto.push_str(&format!("Base anterior apartada en '{}'. ", ruta.display()));
+    }
+    texto.push_str(&format!(
+        "Base local rehidratada con {} filas del servidor. Sincronización: {} ({:.1} s).",
+        res.filas_hidratadas,
+        res.sync.texto(),
+        inicio.elapsed().as_secs_f64()
+    ));
+    log::info!("{texto}");
+    recalcular_reportes_pendientes();
+    Ok(texto)
+}
+
+/// Cambia la contraseña del analista en el servidor y la guarda en este equipo.
+pub fn cambiar_contrasena(nueva: &str) -> Result<(), String> {
+    motor::cambiar_contrasena(&rutas(), &mut |_: &str| contrasena_del_archivo(), nueva).map_err(|e| e.to_string())
+}
+
+/// Guarda la contraseña ya cambiada en el servidor desde otro equipo, si el servidor la acepta.
+pub fn actualizar_contrasena_local(nueva: &str) -> Result<(), String> {
+    motor::actualizar_contrasena_local(&rutas(), &mut |_: &str| contrasena_del_archivo(), nueva).map_err(|e| e.to_string())
 }
 
 /// `--sync-once --todos-los-perfiles`: lo ejecuta el servicio del sistema cada hora.
@@ -316,6 +364,11 @@ pub fn avisar_si_no_sincroniza() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn argumento_de_rehidratar() {
+        assert_eq!(ARG_REHIDRATAR, "--rehidratar");
+    }
 
     #[test]
     fn argumentos() {

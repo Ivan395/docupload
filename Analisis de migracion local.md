@@ -913,3 +913,19 @@ Probado el 2026-12-08 en contenedores limpios: `instalar-dependencias` instala N
   - `sync_local::con_candado_mantenimiento` exige conexión, toma `pg_try_advisory_lock` en una conexión propia, sincroniza antes, ejecuta, sincroniza después y suelta el candado siempre.
   - Lo usan la reparación de cédulas y la fusión de empleados duplicados.
   - Limitación: si otra parte del programa ya está sincronizando, la sincronización previa no espera a que termine.
+
+### 17.10 Fase 7: rehidratación y contraseña del analista (2026-12-08)
+
+- **Rehidratación** (`docu_ffacd --rehidratar [--forzar]`, `docu_local::motor::rehidratar`):
+  1. Primero sincroniza para subir lo pendiente.
+  2. Cuenta lo que sigue sin subir (`sync_salida` no enviado y archivos de la bóveda pendientes de subir, papelera o borrado). Si hay algo, o si la subida falló, se niega salvo con `--forzar`.
+  3. Con el candado de sincronización, aparta la base (`docupload.db.rehidratada-<fecha>`; nunca se borra).
+  4. La vuelve a crear e hidratar desde el servidor.
+  - Se corre con la app cerrada: la app no toma el candado de sincronización mientras tiene la base abierta.
+- **Cambio de contraseña (11.4):**
+  - En el selector de analista, botón "Contraseña del servidor" (`ui/contrasena_modal.slint`, `src/contrasena_view_logic.rs`).
+  - "Cambiar en el servidor" (`motor::cambiar_contrasena`) se conecta con la contraseña actual y ejecuta `ALTER ROLE CURRENT_USER PASSWORD '<verificador SCRAM-SHA-256>'`. El verificador se calcula en el equipo (`docu_local::scram`), así que la contraseña en claro no viaja ni queda en los registros del servidor. Después reescribe `credenciales.enc`.
+  - "Solo actualizar este equipo" (`motor::actualizar_contrasena_local`) es para cuando se cambió en otro equipo: comprueba que el servidor acepte la contraseña nueva antes de guardarla.
+  - Mínimo 12 caracteres.
+  - Probado contra PostgreSQL 19 desechable (prueba ignorada `remoto::tests::cambia_la_contrasena_con_scram`).
+- **Alta de analistas y consolidación** (11.3 y 12.1): quedan en `scripts/servidor/nuevo_analista.sh` (alta y `RESTABLECER=1`) y `scripts/servidor/migrar_local_a_servidor.sh`, que corre el administrador. La app no guarda credenciales de administrador.
