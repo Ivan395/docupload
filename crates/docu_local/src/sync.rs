@@ -704,8 +704,9 @@ mod tests {
         for k in &referidos {
             almacen.subir(k, b"contenido").unwrap();
         }
-        // Valores únicos por corrida (el servidor de prueba conserva lo de corridas anteriores).
-        let sufijo = Uuid::now_v7().simple().to_string();
+        // Valores únicos por corrida (el servidor de prueba conserva lo de corridas anteriores). En mayúsculas, como
+        // los manda la interfaz: si no, las reglas locales de 0003 encolan su corrección como cambios extra.
+        let sufijo = Uuid::now_v7().simple().to_string().to_uppercase();
         let rfc = format!("X{}", &sufijo[sufijo.len() - 12..]).to_uppercase();
         let razon = format!("CAMBIO DE A {sufijo}");
         let ruta_pdf = format!("CLIENTE/RP/REV/Cedulas_de_cuotas/nueva-{sufijo}.pdf");
@@ -737,6 +738,11 @@ mod tests {
             .await
             .unwrap();
 
+        let cola_a: Vec<(String, String, String)> = sqlx::query_as("SELECT tabla, op, campos FROM sync_salida ORDER BY seq")
+            .fetch_all(&a.lectura)
+            .await
+            .unwrap();
+        println!("cola A: {cola_a:?}");
         let ra = sincronizar(&a, &pg_a, almacen.clone(), &bov_a).await.unwrap();
         println!("A: {}", ra.texto());
         let errores: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT tabla, op, ultimo_error FROM sync_salida WHERE ultimo_error IS NOT NULL")
@@ -754,7 +760,9 @@ mod tests {
             .await
             .unwrap();
         println!("errores B: {errores:?}");
-        assert_eq!(rb.fusionados, 1, "el alta de B se fusiona con la de A");
+        // El alta de B y la corrección a mayúsculas que encola la regla local (0003) van al mismo cliente: el servidor
+        // fusiona las dos con el de A.
+        assert_eq!(rb.fusionados, 2, "el alta de B y su corrección se fusionan con la de A");
         assert!(rb.bajados >= 2);
         assert_eq!(rb.archivos_bajados as usize, referidos.len() + 2, "los del servidor, el de A y el suelto de RustFS");
         assert_eq!((rb.con_error, rb.archivos_con_error), (0, 0));
