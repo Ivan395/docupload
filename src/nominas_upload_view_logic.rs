@@ -701,12 +701,10 @@ pub fn wire_nominas_upload_callbacks(
         crate::proteccion::lanzar_hilo("nominas-vista", move || {
         let resultado = crate::proteccion::ejecutar_protegido("procesamiento de nóminas", move ||{
 
-            let temp_dir_handle = tempfile::Builder::new()
-                .prefix("docu_ffacd_nomview_")
-                .tempdir();
+            let temp_dir_handle = crate::temporales::carpeta("docu_ffacd_nomview_");
             let temp_dir = match temp_dir_handle {
                 Ok(ref d) => d.path().to_path_buf(),
-                Err(_) => std::env::temp_dir(),
+                Err(_) => crate::temporales::dir(),
             };
             let temp_excel = temp_dir.join("nominas_procesadas_tmp.xlsx");
 

@@ -264,16 +264,47 @@ pub async fn buscar_por_llave(base: &crate::BaseLocal, s3_key: &str) -> Resultad
     .await?)
 }
 
-/// Mueve a la papelera (8.4): cambia el estado sin copiar bytes; el servicio lo replica en RustFS.
+/// SQL para mandar un objeto a la papelera (8.4) sin copiar bytes: `s3_key` pasa a la ubicación en la papelera
+/// (`?1`) y `trash_s3_key` guarda la ubicación anterior, de donde la sincronización lo mueve en RustFS. Así la
+/// clave original queda libre por si se vuelve a subir un archivo con el mismo nombre. Parámetros: `?1` destino,
+/// `?2` clave actual. Lo usan esta capa y la app (`src/rustfs.rs`).
+pub const SQL_A_PAPELERA: &str = "UPDATE vault_objects SET estado = 'TRASH', trash_s3_key = s3_key, s3_key = ?1,
+     sync_state = 'PENDIENTE_TRASH',
+     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+     WHERE s3_key = ?2 AND estado = 'ACTIVO'";
+
+/// Subcarpetas de categoría dentro de una revisión (`<Cliente>/<RP>/<Revisión>/<Subcarpeta>/...`).
+const SUBCARPETAS: [&str; 3] = [CATEGORIA_CEDULAS, CATEGORIA_NOMINAS, CATEGORIA_ENTREGABLES];
+
+/// Ubicación en la papelera de un archivo suelto: `.../<Subcarpeta>/Trash/<resto>` (como la app de siempre) o, si
+/// la clave no tiene subcarpeta de categoría, `Trash/<clave>`.
+pub fn llave_papelera(s3_key: &str) -> String {
+    for sub in SUBCARPETAS {
+        let aguja = format!("/{sub}/");
+        if let Some(pos) = s3_key.find(&aguja) {
+            let (antes, despues) = s3_key.split_at(pos + aguja.len());
+            return format!("{antes}Trash/{despues}");
+        }
+    }
+    format!("Trash/{s3_key}")
+}
+
+/// Claves de RustFS que no son archivos de la app: carpetas, marcadores `.keep`, papelera y staging.
+pub fn llave_ignorada(s3_key: &str) -> bool {
+    let l = s3_key.to_lowercase();
+    l.is_empty()
+        || l.ends_with('/')
+        || l == ".keep"
+        || l.ends_with("/.keep")
+        || l.starts_with("trash/")
+        || l.contains("/trash/")
+        || l.starts_with(".staging_")
+        || l.contains("/.staging_")
+}
+
+/// Mueve a la papelera (8.4): cambia el índice sin copiar bytes; la sincronización lo replica en RustFS.
 pub async fn mover_a_papelera(base: &crate::BaseLocal, s3_key: &str, trash_s3_key: &str) -> Resultado<()> {
-    sqlx::query(
-        "UPDATE vault_objects SET estado = 'TRASH', trash_s3_key = ?, sync_state = 'PENDIENTE_TRASH',
-             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE s3_key = ?",
-    )
-    .bind(trash_s3_key)
-    .bind(s3_key)
-    .execute(&base.escritura)
-    .await?;
+    sqlx::query(SQL_A_PAPELERA).bind(trash_s3_key).bind(s3_key).execute(&base.escritura).await?;
     Ok(())
 }
 
@@ -325,9 +356,18 @@ mod tests {
         registrar_pendiente_bajada(&base.escritura, "OTRO/x.pdf", CATEGORIA_CEDULAS, Some("ff"), "x.pdf").await.unwrap();
         let o = buscar_por_llave(&base, "OTRO/x.pdf").await.unwrap().unwrap();
         assert_eq!(o.sync_state, "PENDIENTE_BAJADA");
-        mover_a_papelera(&base, "CLIENTE/RP/REV/Cedulas_de_cuotas/a.pdf", "Trash/a.pdf").await.unwrap();
-        let o = buscar_por_llave(&base, "CLIENTE/RP/REV/Cedulas_de_cuotas/a.pdf").await.unwrap().unwrap();
+        let papelera = llave_papelera("CLIENTE/RP/REV/Cedulas_de_cuotas/2025/a.pdf");
+        assert_eq!(papelera, "CLIENTE/RP/REV/Cedulas_de_cuotas/Trash/2025/a.pdf");
+        assert_eq!(llave_papelera("suelto.pdf"), "Trash/suelto.pdf");
+        mover_a_papelera(&base, "CLIENTE/RP/REV/Cedulas_de_cuotas/a.pdf", "CLIENTE/RP/REV/Cedulas_de_cuotas/Trash/a.pdf")
+            .await
+            .unwrap();
+        assert!(buscar_por_llave(&base, "CLIENTE/RP/REV/Cedulas_de_cuotas/a.pdf").await.unwrap().is_none());
+        let o = buscar_por_llave(&base, "CLIENTE/RP/REV/Cedulas_de_cuotas/Trash/a.pdf").await.unwrap().unwrap();
         assert_eq!((o.estado.as_str(), o.sync_state.as_str()), ("TRASH", "PENDIENTE_TRASH"));
+        assert!(llave_ignorada("CLIENTE/RP/REV/Cedulas_de_cuotas/Trash/a.pdf"));
+        assert!(llave_ignorada("CLIENTE/RP/REV/Nominas/.keep"));
+        assert!(!llave_ignorada("CLIENTE/RP/REV/Nominas/a.xml"));
         base.cerrar().await;
     }
 }

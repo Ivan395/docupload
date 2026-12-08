@@ -430,11 +430,11 @@ mod tests {
 
     #[test]
     fn deshacer_restaura_desde_tramos_de_la_foto() {
-        assert!(SQL_RESTAURAR_TRAMOS.contains("jsonb_array_elements($2 -> 'tramos')"));
+        assert!(SQL_RESTAURAR_TRAMOS.contains("json_each($2, '$.tramos')"));
         assert!(SQL_RESTAURAR_TRAMOS.contains("dl.subtotal"));
-        assert!(SQL_RESTAURAR_TRAMOS.contains("(t->>'id_registro_obra')"));
-        assert!(SQL_RESTAURAR_MARCAS.contains("'reporte' ->> 'editado_usuario'"));
-        assert!(SQL_RESTAURAR_MARCAS.contains("'reporte' ->> 'cedula_actualizada'"));
+        assert!(SQL_RESTAURAR_TRAMOS.contains("t.value ->> 'id_registro_obra'"));
+        assert!(SQL_RESTAURAR_MARCAS.contains("'$.reporte' ->> '$.editado_usuario'"));
+        assert!(SQL_RESTAURAR_MARCAS.contains("'$.reporte' ->> '$.cedula_actualizada'"));
     }
 
     /// Prueba de integración con BD (no se ejecuta por defecto). Usa ROLLBACK: no deja cambios.
