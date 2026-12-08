@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepara cada sentencia SQL del código contra el esquema SQLite local, sin compilar la app (Fase 4).
 
-- Esquema: crates/docu_local/migraciones/0001, 0002 y 0003 (los disparadores de captura no hacen falta).
+- Esquema: crates/docu_local/migraciones/0001 a 0004 (los disparadores de captura no hacen falta).
 - Registra las mismas funciones (nombre y número de argumentos) que `docu_local::funciones` y `REGEXP`:
   aquí solo importa que existan, no su resultado.
 - `prepare` detecta errores de sintaxis, tablas, columnas, funciones y destinos de ON CONFLICT; no detecta
@@ -42,7 +42,7 @@ def base():
             con.create_function(nombre, n, lambda *a: None)
     for nombre in AGREGADOS:
         con.create_aggregate(nombre, 1, Agregado)
-    for f in ("0001_esquema_base.sql", "0002_sync_local.sql", "0003_reglas_locales.sql"):
+    for f in ("0001_esquema_base.sql", "0002_sync_local.sql", "0003_reglas_locales.sql", "0004_permisos_locales.sql"):
         con.executescript((MIG / f).read_text(encoding="utf-8"))
     return con
 

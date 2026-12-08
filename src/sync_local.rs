@@ -71,6 +71,7 @@ pub fn sincronizar_ahora() -> Result<String, String> {
             }
             texto.push_str(&format!("Sincronización: {} ({:.1} s).", res.sync.texto(), inicio.elapsed().as_secs_f64()));
             log::info!("{texto}");
+            recalcular_reportes_pendientes();
             Ok(texto)
         }
         Err(docu_local::Error::EnCurso) => Ok("Otra parte del programa ya está sincronizando.".into()),
@@ -79,6 +80,69 @@ pub fn sincronizar_ahora() -> Result<String, String> {
             Err(e.to_string())
         }
     }
+}
+
+/// Recalcula los reportes de las revisiones editables cuyas cédulas bajó la última sincronización (9.2).
+fn recalcular_reportes_pendientes() {
+    let Some(pool) = crate::db::client::get_global_pool() else { return };
+    let mut c = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            log::warn!("Recálculo tras la sincronización: {e}");
+            return;
+        }
+    };
+    match crate::db::recalculo_sync::recalcular_rp_pendientes(&mut c) {
+        Ok(0) => {}
+        Ok(n) => log::info!("Tras la sincronización se recalcularon {n} revisiones."),
+        Err(e) => log::warn!("Recálculo tras la sincronización: {e}"),
+    }
+}
+
+/// Herramienta de reparación de cédulas (sección 9.6, candado en el servidor).
+pub const HERRAMIENTA_REPARACION: &str = "reparacion_cedulas";
+/// Herramienta de fusión de empleados duplicados (sección 9.6, candado en el servidor).
+pub const HERRAMIENTA_FUSION_DUPLICADOS: &str = "fusion_duplicados";
+
+/// Ejecuta `trabajo` con el candado de mantenimiento del servidor (9.6): exige conexión, sincroniza antes y
+/// después para que el resultado llegue a los demás equipos, y suelta el candado y la conexión siempre.
+pub fn con_candado_mantenimiento<T>(herramienta: &str, trabajo: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    const SIN_SERVIDOR: &str = "Esta herramienta requiere conexión con el servidor central";
+    let (cfg, cred) = {
+        let b = crate::db::client::boveda().map_err(|e| format!("{SIN_SERVIDOR}: {e}"))?;
+        let cfg = docu_local::config::leer_config_remota_perfil(&b.rutas, &b.dek).map_err(|e| format!("{SIN_SERVIDOR}: {e}"))?;
+        let cred = docu_local::config::leer_credenciales(&b.rutas, &b.dek).map_err(|e| format!("{SIN_SERVIDOR}: {e}"))?;
+        (cfg, cred)
+    };
+    let pg = docu_local::runtime::bloquear(docu_local::remoto::conectar_pg(&cfg, &cred))
+        .map_err(|e| format!("{SIN_SERVIDOR} (revisa NordVPN): {e}"))?;
+    let candado = match docu_local::runtime::bloquear(docu_local::remoto::CandadoMantenimiento::tomar(
+        &pg,
+        docu_local::remoto::id_candado(herramienta),
+    )) {
+        Ok(Some(candado)) => candado,
+        Ok(None) => {
+            docu_local::runtime::bloquear(pg.close());
+            return Err(format!("Otro equipo está usando la herramienta «{herramienta}». Intenta más tarde."));
+        }
+        Err(e) => {
+            docu_local::runtime::bloquear(pg.close());
+            return Err(format!("{SIN_SERVIDOR} (revisa NordVPN): {e}"));
+        }
+    };
+    let resultado = match sincronizar_ahora() {
+        Err(e) => Err(e),
+        Ok(_) => trabajo().inspect(|_| {
+            if let Err(e) = sincronizar_ahora() {
+                log::warn!("Sincronización tras la herramienta «{herramienta}»: {e}");
+            }
+        }),
+    };
+    if let Err(e) = docu_local::runtime::bloquear(candado.soltar()) {
+        log::warn!("No se pudo soltar el candado de «{herramienta}»: {e}");
+    }
+    docu_local::runtime::bloquear(pg.close());
+    resultado
 }
 
 /// Argumentos de línea de comandos de la sincronización. `Some(código)` si se atendió alguno.

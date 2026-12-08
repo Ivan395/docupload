@@ -2018,8 +2018,18 @@ pub fn guardar_cedulas_lote(
         }
 
         if let Some(rev_uuid) = resolved_rev_id {
-            crate::db::reporte_liquidaciones::sync_reportes_liquidaciones_for_revision_tx(&mut tx, rev_uuid)
-                .map_err(|e| format!("Error sincronizando reportes_liquidaciones de la revisión: {}", e))?;
+            // Las cédulas son del registro patronal y cualquiera puede cargarlas, pero una revisión ajena sin
+            // permiso no se puede escribir: se recalcula en el equipo de su analista (9.2).
+            let bloqueada = tx
+                .query_opt("SELECT 1 FROM revisiones_bloqueadas WHERE id = $1", &[&rev_uuid])
+                .map_err(|e| format!("Error consultando permisos de la revisión: {}", e))?
+                .is_some();
+            if bloqueada {
+                log::info!("La revisión {} es de otro analista: sus reportes se recalcularán en su equipo.", rev_uuid);
+            } else {
+                crate::db::reporte_liquidaciones::sync_reportes_liquidaciones_for_revision_tx(&mut tx, rev_uuid)
+                    .map_err(|e| format!("Error sincronizando reportes_liquidaciones de la revisión: {}", e))?;
+            }
         }
 
         stats.id_revision = resolved_rev_id;

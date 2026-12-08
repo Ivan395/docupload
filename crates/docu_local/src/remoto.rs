@@ -31,6 +31,38 @@ pub async fn conectar_pg(cfg: &ConfigRemota, cred: &CredencialesAnalista) -> Res
     Ok(pool)
 }
 
+/// Candado de una herramienta de mantenimiento en el servidor (9.6): `pg_try_advisory_lock` en una conexión
+/// propia, que lo conserva mientras viva. Se libera con [`CandadoMantenimiento::soltar`] (o al cerrar la conexión).
+pub struct CandadoMantenimiento {
+    con: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    id: i64,
+}
+
+impl CandadoMantenimiento {
+    /// Intenta tomar el candado `id`. `Ok(None)` si otro equipo ya lo tiene.
+    pub async fn tomar(pg: &PgPool, id: i64) -> Resultado<Option<Self>> {
+        let mut con = pg.acquire().await?;
+        let ok: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(id).fetch_one(&mut *con).await?;
+        Ok(ok.then_some(CandadoMantenimiento { con, id }))
+    }
+
+    pub async fn soltar(mut self) -> Resultado<()> {
+        sqlx::query("SELECT pg_advisory_unlock($1)").bind(self.id).execute(&mut *self.con).await?;
+        Ok(())
+    }
+}
+
+/// Identificador estable del candado de una herramienta (los dos equipos deben calcular el mismo número).
+pub fn id_candado(herramienta: &str) -> i64 {
+    // FNV-1a de 64 bits: estable entre versiones y plataformas (a diferencia de `DefaultHasher`).
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("docupload:{herramienta}").bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h as i64
+}
+
 fn describir_error_conexion(e: &sqlx::Error) -> String {
     let t = e.to_string();
     if t.contains("password authentication failed") || t.contains("autentificación") {
@@ -145,5 +177,14 @@ impl AlmacenObjetos for AlmacenMemoria {
     }
     fn listar(&self) -> Resultado<Vec<String>> {
         Ok(self.0.lock().unwrap().keys().cloned().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn id_de_candado_estable() {
+        assert_eq!(super::id_candado("x"), super::id_candado("x"));
+        assert_ne!(super::id_candado("fusion_duplicados"), super::id_candado("reconciliar_cedulas"));
     }
 }

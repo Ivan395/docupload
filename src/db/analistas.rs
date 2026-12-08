@@ -39,8 +39,20 @@ pub fn analista_actual() -> Option<Analista> {
 
 /// Fija (o limpia con `None`) el analista de la sesión.
 pub fn fijar_analista_actual(a: Option<Analista>) {
+    let a_id = a.as_ref().map(|x| x.id);
     if let Ok(mut g) = ACTUAL.write() {
         *g = a;
+    }
+    // La base local necesita saber quién está en sesión para aplicar los permisos de edición.
+    if let Some(pool) = crate::db::client::get_global_pool() {
+        match pool.get() {
+            Ok(mut client) => {
+                if let Err(e) = crate::db::permisos::registrar_analista_en_base(&mut *client, a_id) {
+                    log::warn!("No se pudo registrar el analista en la base local: {e}");
+                }
+            }
+            Err(e) => log::warn!("No se pudo registrar el analista en la base local: {e}"),
+        }
     }
 }
 

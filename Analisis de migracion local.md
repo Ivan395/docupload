@@ -889,3 +889,27 @@ Probado el 2026-12-08 en contenedores limpios: `instalar-dependencias` instala N
 - Pruebas nuevas:
   - Bóveda de la app: guardar/listar/leer/reemplazar, staging, papelera, descartar y bajada en el momento.
   - `docu_local`: sincronización de archivos entre dos equipos con RustFS en memoria.
+
+### 17.9 Fase 6: permisos, alertas, recálculo y candado de mantenimiento (2026-12-08)
+
+- **Solo lectura en la propia base** (`crates/docu_local/migraciones/0004_permisos_locales.sql`, esquema local 2).
+  - La vista `revisiones_bloqueadas` aplica la misma regla que `sync_puede_editar` del servidor: una revisión está bloqueada si tiene dueño, el dueño es otro y no hay permiso `APROBADO` vigente (temporal no vencido o transferencia).
+  - Disparadores BEFORE en `revisiones` y en sus tablas de revisión (las de `sync_tablas_revision`) abortan con `SOLO_LECTURA: ...`. Así ningún camino de la app escribe en una revisión ajena por descuido.
+  - Los de UPDATE listan las columnas (sin `updated_at`/`inserted_at`), para que el `UPDATE ... SET updated_at` anidado de la captura no vuelva a evaluar el permiso.
+  - No actúan durante una bajada del servidor ni sin analista en sesión. El analista en sesión se guarda en `sync_estado.analista_actual` al elegirlo.
+  - `DbPool::abrir` aplica el esquema nuevo a las bases ya creadas.
+- **Permisos** (`src/db/permisos.rs`): estado de edición, solicitar (temporal o transferencia), aprobar con vigencia en horas (la transferencia cambia `id_analista_responsable`), rechazar, revocar, cancelar y listar (el estado `EXPIRADO` se calcula). Cada acción sincroniza de inmediato en segundo plano.
+- **Alertas** (`src/db/alertas.rs`): listado (todas o no leídas, por revisión), conteo y marcar como leídas. El detalle JSON se muestra como texto legible.
+- **Interfaz** (`ui/colaboracion_modal.slint`, `src/colaboracion_view_logic.rs`):
+  - Botón con insignia en la barra superior que abre "Permisos y alertas" (alertas no leídas y solicitudes por responder).
+  - Franja de solo lectura con "Solicitar permiso", o de "editando con permiso hasta ...".
+  - Al abrir una revisión con alertas no leídas, se muestran filtradas a esa revisión.
+  - Los contadores se refrescan cada minuto.
+- **Recálculo (9.2):**
+  - Al bajar cambios de cédulas, `docu_local` anota los RP afectados en `sync_estado.rp_por_recalcular`. Tras cada sincronización, la app recalcula solo las revisiones editables de esos RP (`src/db/recalculo_sync.rs`).
+  - Cargar cédulas en una revisión ajena guarda las cédulas (son del RP) pero no recalcula sus reportes.
+  - La reparación de cédulas solo recalcula las revisiones editables.
+- **Candado de mantenimiento (9.6):**
+  - `sync_local::con_candado_mantenimiento` exige conexión, toma `pg_try_advisory_lock` en una conexión propia, sincroniza antes, ejecuta, sincroniza después y suelta el candado siempre.
+  - Lo usan la reparación de cédulas y la fusión de empleados duplicados.
+  - Limitación: si otra parte del programa ya está sincronizando, la sincronización previa no espera a que termine.

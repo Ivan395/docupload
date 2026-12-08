@@ -269,6 +269,7 @@ async fn bajar(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
         let mut tx = con.begin().await?;
         sqlx::query("PRAGMA defer_foreign_keys = ON").execute(&mut *tx).await?;
         marcar_bajada(&mut tx, true).await?;
+        let mut rps: BTreeSet<Uuid> = BTreeSet::new();
         for c in &cambios {
             let nombre = c["tabla"].as_str().unwrap_or("");
             let Some(t) = catalogo().tabla(nombre) else {
@@ -281,12 +282,28 @@ async fn bajar(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
             let campos: Option<&Map<String, Value>> = c["campos"].as_object();
             // Cambios hechos directo en el servidor (administración) no traen HLC: cuentan como de este momento.
             let hlc = if hlc.is_empty() { hlc_ahora_servidor() } else { hlc.to_string() };
+            if TABLAS_CEDULAS.contains(&nombre) {
+                // Antes (la fila aún existe si es un cambio o un borrado) y después (si es nueva).
+                rps.extend(rp_de_cambio(&mut tx, nombre, &id, campos).await?);
+            }
             aplicar_cambio(&mut tx, t, &id, op, campos, &hlc).await?;
+            if TABLAS_CEDULAS.contains(&nombre) {
+                rps.extend(rp_de_cambio(&mut tx, nombre, &id, campos).await?);
+            }
             registrar_archivo_referido(&mut tx, nombre, op, campos).await?;
             r.bajados += 1;
         }
         cursor_xid = pagina["cursor_xid"].as_str().unwrap_or(&cursor_xid).to_string();
         cursor_seq = pagina["cursor_seq"].as_i64().unwrap_or(cursor_seq);
+        if !rps.is_empty() {
+            let mut todos: BTreeSet<String> = esquema::estado(&mut *tx, CLAVE_RP_POR_RECALCULAR)
+                .await?
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default();
+            todos.extend(rps.iter().map(|u| u.to_string()));
+            let j = serde_json::to_string(&todos).map_err(|e| Error::otro(e.to_string()))?;
+            esquema::fijar_estado(&mut *tx, CLAVE_RP_POR_RECALCULAR, Some(&j)).await?;
+        }
         esquema::fijar_estado(&mut *tx, "cursor_xid", Some(&cursor_xid)).await?;
         esquema::fijar_estado(&mut *tx, "cursor_seq", Some(&cursor_seq.to_string())).await?;
         marcar_bajada(&mut tx, false).await?;
@@ -295,6 +312,51 @@ async fn bajar(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
             return Ok(());
         }
     }
+}
+
+/// `sync_estado`: registros patronales (JSON, arreglo de UUID) cuyas cédulas cambiaron en una bajada. La app
+/// recalcula después las revisiones propias o con permiso de esos RP y vacía la lista (9.2).
+pub const CLAVE_RP_POR_RECALCULAR: &str = "rp_por_recalcular";
+
+/// Tablas de cédulas cuyo cambio obliga a recalcular los reportes de las revisiones del RP.
+const TABLAS_CEDULAS: [&str; 4] = ["liquidaciones", "detalles_liquidaciones", "vinculaciones_obras_liquidaciones", "archivos_cedulas"];
+
+/// Registro patronal de una fila de cédulas (por la fila local o por sus campos), si se puede saber.
+async fn rp_de_cambio(
+    con: &mut SqliteConnection,
+    tabla: &str,
+    id: &Uuid,
+    campos: Option<&Map<String, Value>>,
+) -> Resultado<Option<Uuid>> {
+    let uuid_campo = |c: &str| campos.and_then(|m| m.get(c)).and_then(|v| v.as_str()).and_then(|t| Uuid::parse_str(t).ok());
+    let (por_fila, liquidacion) = match tabla {
+        "liquidaciones" | "archivos_cedulas" => {
+            let r: Option<Option<Uuid>> =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT id_registro_patronal FROM {tabla} WHERE id = ?")))
+                    .bind(id)
+                    .fetch_optional(&mut *con)
+                    .await?;
+            (r.flatten().or_else(|| uuid_campo("id_registro_patronal")), None)
+        }
+        _ => {
+            let r: Option<Option<Uuid>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT l.id_registro_patronal FROM {tabla} x JOIN liquidaciones l ON l.id = x.id_liquidacion WHERE x.id = ?"
+            )))
+            .bind(id)
+            .fetch_optional(&mut *con)
+            .await?;
+            (r.flatten(), uuid_campo("id_liquidacion"))
+        }
+    };
+    if por_fila.is_some() {
+        return Ok(por_fila);
+    }
+    let Some(l) = liquidacion else { return Ok(None) };
+    let r: Option<Option<Uuid>> = sqlx::query_scalar("SELECT id_registro_patronal FROM liquidaciones WHERE id = ?")
+        .bind(l)
+        .fetch_optional(&mut *con)
+        .await?;
+    Ok(r.flatten())
 }
 
 /// HLC para un cambio sin HLC: la hora actual con el dispositivo "todo ceros" (el servidor).
@@ -725,5 +787,44 @@ mod tests {
         for base in [a, b] {
             base.cerrar().await;
         }
+    }
+
+    /// `rp_de_cambio`: el RP de una liquidación y de su detalle por la fila, y de un detalle ya borrado por sus campos.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rp_de_cambio_por_fila_y_por_campos() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _boveda) = base_con_esquema(dir.path()).await;
+        let mut con = base.escritura.acquire().await.unwrap();
+        let (cliente, rp, emp, liq, det) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        sqlx::query("INSERT INTO clientes (id, nombre) VALUES (?, 'C')").bind(cliente).execute(&mut *con).await.unwrap();
+        sqlx::query("INSERT INTO registros_patronales (id, id_cliente, registro) VALUES (?, ?, 'R1')")
+            .bind(rp)
+            .bind(cliente)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO empleados (id, id_cliente, nombre) VALUES (?, ?, 'E')").bind(emp).bind(cliente).execute(&mut *con).await.unwrap();
+        sqlx::query("INSERT INTO liquidaciones (id, id_empleado, id_registro_patronal) VALUES (?, ?, ?)")
+            .bind(liq)
+            .bind(emp)
+            .bind(rp)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO detalles_liquidaciones (id, id_liquidacion, clave) VALUES (?, ?, 'ALTA')")
+            .bind(det)
+            .bind(liq)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+
+        assert_eq!(rp_de_cambio(&mut con, "liquidaciones", &liq, None).await.unwrap(), Some(rp));
+        assert_eq!(rp_de_cambio(&mut con, "detalles_liquidaciones", &det, None).await.unwrap(), Some(rp));
+        let borrado = Uuid::now_v7();
+        let campos = json!({ "id_liquidacion": liq.to_string() });
+        assert_eq!(rp_de_cambio(&mut con, "detalles_liquidaciones", &borrado, campos.as_object()).await.unwrap(), Some(rp));
+        assert_eq!(rp_de_cambio(&mut con, "liquidaciones", &Uuid::now_v7(), None).await.unwrap(), None);
+        drop(con);
+        base.cerrar().await;
     }
 }
