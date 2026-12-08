@@ -845,3 +845,23 @@ Probado el 2026-12-08 en contenedores limpios: `instalar-dependencias` instala N
 - La app todavía lee y escribe en PostgreSQL (Fase 4). La base local se crea y sincroniza, pero la interfaz aún no la usa.
 - Faltan las alertas en la interfaz y las solicitudes de permiso (Fase 6, parte visible).
 - Sin probar en equipos reales: Windows (DPAPI y tarea de SYSTEM) y macOS (LaunchDaemon y TCC).
+
+### 17.7 Fase 4: la app usa la base local (2026-12-08)
+
+- `src/db/local.rs` es una fachada síncrona con la interfaz que usaba la app del crate `postgres` (`Client`, `Transaction` con `BEGIN IMMEDIATE`/`SAVEPOINT`, `GenericClient`, `ToSql`/`FromSql`, `SqlState`) sobre el pool `sqlx` de la base cifrada. Los arreglos viajan como JSON (`json_each`), los UUID como BLOB(16), las fechas como texto ISO y los booleanos como enteros.
+- `src/db/client.rs` abre la base del perfil con la llave del llavero (o la contraseña del archivo de conexión). Si la base no existe, la crea con una sincronización. Si otra parte ya la está creando, espera a que aparezca: la base se hidrata en un archivo aparte y luego se renombra. La app cierra el pool antes de salir.
+- Funciones SQL propias en `crates/docu_local/src/funciones.rs`, registradas en cada conexión:
+  - Las que imitan la semántica de PG: `upper`/`lower` Unicode, `like` sin mayúsculas, `round` decimal, `regexp_replace`, `btrim`, `greatest`/`least`, `now`, `uuidv7`, `to_char`, `make_date`, `array_agg`, `bool_or`/`bool_and`.
+  - `validar_tope_obra`, con la regla de `check_reportes_detalles_liquidaciones_tope_dias`.
+- `0003_reglas_locales.sql` sustituye los disparadores BEFORE de PG con disparadores AFTER (mayúsculas, RP de la obra, tope de días de obra). Ninguno actúa mientras se aplica una bajada del servidor.
+- El SQL de la app se tradujo con `scripts/desarrollo/traducir_sql_pg_a_sqlite.py` y se revisa con `scripts/desarrollo/lint_sql.py`, que hace `EXPLAIN` contra el esquema local sin compilar. Lo que el lint sigue marcando son etiquetas de log y plantillas que se arman en tiempo de ejecución.
+- Reescritos a mano:
+  - `DISTINCT ON` → `ROW_NUMBER()`.
+  - `LATERAL` → subconsulta correlacionada.
+  - `DELETE … USING` → `EXISTS`.
+  - `EXCEPT ALL` → suma por renglón JSON.
+  - `xmax = 0` → comparar el id devuelto con el enviado.
+  - `ON CONFLICT ON CONSTRAINT` → las expresiones del índice único.
+  - El prorrateo en BD ahora se calcula en Rust (`recalcular_prorrateo_tx`), porque en SQLite los importes son REAL.
+- Se quitaron `depuracion_fase1.rs` y las dependencias `postgres`, `r2d2`, `r2d2_postgres`, `tokio-postgres-rustls`, `rustls` y `webpki-roots`.
+- Verificado solo con `cargo check`/`cargo clippy` y el lint SQL; las pruebas (`cargo test`) no se corrieron en esta fase.

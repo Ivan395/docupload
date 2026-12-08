@@ -1104,11 +1104,11 @@ fn update_global_stats(ui: &MainWindow, pool: &DbPool) {
         if let Ok(r) = client.query_one(
             r#"
             SELECT 
-                (SELECT COUNT(*) FROM public.clientes)::int,
-                (SELECT COUNT(*) FROM public.registros_patronales)::int,
-                (SELECT COUNT(*) FROM public.empleados WHERE COALESCE(esta_activo, true) = true)::int,
-                (SELECT COUNT(*) FROM public.revisiones)::int,
-                (SELECT COUNT(*) FROM public.registros_obras WHERE COALESCE(creado_usuario, false) = true AND activa = true)::int
+                (SELECT COUNT(*) FROM clientes),
+                (SELECT COUNT(*) FROM registros_patronales),
+                (SELECT COUNT(*) FROM empleados WHERE COALESCE(esta_activo, true) = true),
+                (SELECT COUNT(*) FROM revisiones),
+                (SELECT COUNT(*) FROM registros_obras WHERE COALESCE(creado_usuario, false) = true AND activa = true)
             "#,
             &[],
         ) {
@@ -2333,10 +2333,10 @@ fn handle_cedulas_upload_and_inspect(
                     (Some(client), Some(rev_uuid), Ok(anio_num)) => {
                         let mes_num = crate::cedulas::business::month_to_num(&mes_up) as i16;
                         match client.query_one(
-                            "SELECT COUNT(DISTINCT rl.id)::bigint,
-                                    COUNT(rdl.id) FILTER (WHERE rdl.id_registro_obra IS NOT NULL)::bigint
-                             FROM public.reportes_liquidaciones rl
-                             LEFT JOIN public.reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
+                            "SELECT COUNT(DISTINCT rl.id),
+                                    COUNT(rdl.id) FILTER (WHERE rdl.id_registro_obra IS NOT NULL)
+                             FROM reportes_liquidaciones rl
+                             LEFT JOIN reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
                              WHERE rl.id_revision = $1 AND rl.anio_periodo = $2
                                AND (UPPER(TRIM(rl.mes_periodo)) = $3 OR rl.mes_periodo_int = $4)",
                             &[&rev_uuid, &anio_num, &mes_up, &mes_num],
@@ -3233,7 +3233,7 @@ fn spawn_cedulas_view_worker(
                                 if let Ok(mut client) = pool.get() {
                                     if let Ok(uuid_val) = Uuid::parse_str(&selected_cid) {
                                         if let Ok(Some(row)) = client.query_opt(
-                                            "SELECT nombre, rfc FROM public.clientes WHERE id = $1",
+                                            "SELECT nombre, rfc FROM clientes WHERE id = $1",
                                             &[&uuid_val],
                                         ) {
                                             let c_nom: String = row.get(0);
@@ -3446,9 +3446,9 @@ fn sync_and_load_cedulas_view_data(
                 c.nombre AS cliente_nombre,
                 rp.registro AS rp_registro,
                 c.rfc AS cliente_rfc,
-                rp.id::text AS rp_id
-            FROM public.registros_patronales rp
-            JOIN public.clientes c ON rp.id_cliente = c.id
+                rp.id AS rp_id
+            FROM registros_patronales rp
+            JOIN clientes c ON rp.id_cliente = c.id
             WHERE rp.id = $1
             "#,
             &[&target_uuid],
@@ -3474,10 +3474,10 @@ fn sync_and_load_cedulas_view_data(
                     rp.registro AS rp_registro,
                     r.nombre AS revision_nombre,
                     c.rfc AS cliente_rfc,
-                    rp.id::text AS rp_id
-                FROM public.revisiones r
-                JOIN public.registros_patronales rp ON r.id_registro_patronal = rp.id
-                JOIN public.clientes c ON rp.id_cliente = c.id
+                    rp.id AS rp_id
+                FROM revisiones r
+                JOIN registros_patronales rp ON r.id_registro_patronal = rp.id
+                JOIN clientes c ON rp.id_cliente = c.id
                 WHERE r.id = $1
                 "#,
                 &[&target_uuid],
@@ -3950,7 +3950,7 @@ fn main() -> Result<(), slint::PlatformError> {
             (Some(arc_pool), Arc::new(RwLock::new(inhabiles_set)))
         }
         Err(e) => {
-            eprintln!("Advertencia: No se pudo conectar a PostgreSQL: {}", e);
+            eprintln!("Advertencia: No se pudo abrir la base local: {}", e);
             crate::app_logger::log_db_simple_error(
                 "sistema",
                 "create_pool",
@@ -5418,7 +5418,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         && !concepto_val.starts_with("--")
                         && concepto_val != "Sin Concepto Asignado"
                     {
-                        client.query_one("SELECT id FROM public.conceptos WHERE nombre = $1 LIMIT 1", &[&concepto_val.trim()])
+                        client.query_one("SELECT id FROM conceptos WHERE nombre = $1 LIMIT 1", &[&concepto_val.trim()])
                             .map(|r| { let u: uuid::Uuid = r.get(0); u.to_string() }).ok()
                     } else {
                         None
@@ -5432,15 +5432,15 @@ fn main() -> Result<(), slint::PlatformError> {
 
                     let est_id = if !estatus_val.trim().is_empty() && !estatus_val.starts_with("--") {
                         let clean_est = estatus_val.trim();
-                        client.query_one("SELECT id FROM public.estatus WHERE UPPER(TRIM(nombre)) = UPPER(TRIM($1)) OR UPPER(TRIM(REPLACE(nombre, 'Ó', 'O'))) = UPPER(TRIM(REPLACE($1, 'Ó', 'O'))) LIMIT 1", &[&clean_est])
-                            .or_else(|_| client.query_one("SELECT id FROM public.estatus WHERE UPPER(nombre) LIKE '%' || UPPER($1) || '%' LIMIT 1", &[&clean_est]))
+                        client.query_one("SELECT id FROM estatus WHERE UPPER(TRIM(nombre)) = UPPER(TRIM($1)) OR UPPER(TRIM(REPLACE(nombre, 'Ó', 'O'))) = UPPER(TRIM(REPLACE($1, 'Ó', 'O'))) LIMIT 1", &[&clean_est])
+                            .or_else(|_| client.query_one("SELECT id FROM estatus WHERE UPPER(nombre) LIKE '%' || UPPER($1) || '%' LIMIT 1", &[&clean_est]))
                             .map(|r| { let u: uuid::Uuid = r.get(0); u.to_string() }).ok()
                     } else {
                         None
                     };
 
                     let est_imss_id = if !estatus_imss_val.trim().is_empty() && !estatus_imss_val.starts_with("--") {
-                        client.query_one("SELECT id FROM public.estatus WHERE nombre = $1 LIMIT 1", &[&estatus_imss_val.trim()])
+                        client.query_one("SELECT id FROM estatus WHERE nombre = $1 LIMIT 1", &[&estatus_imss_val.trim()])
                             .map(|r| { let u: uuid::Uuid = r.get(0); u.to_string() }).ok()
                     } else {
                         None
@@ -5591,9 +5591,9 @@ fn main() -> Result<(), slint::PlatformError> {
                                 if let Ok(rev_uuid) = Uuid::parse_str(&rev_id_str) {
                                     if let Ok(Some(row)) = client.query_opt(
                                         "SELECT c.nombre, rp.registro, r.nombre
-                                         FROM public.revisiones r
-                                         JOIN public.registros_patronales rp ON r.id_registro_patronal = rp.id
-                                         JOIN public.clientes c ON rp.id_cliente = c.id
+                                         FROM revisiones r
+                                         JOIN registros_patronales rp ON r.id_registro_patronal = rp.id
+                                         JOIN clientes c ON rp.id_cliente = c.id
                                          WHERE r.id = $1",
                                         &[&rev_uuid],
                                     ) {
@@ -5761,7 +5761,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 let mut cliente_nom = String::new();
                                 if let Ok(c_uuid) = Uuid::parse_str(&cliente_id_str) {
                                     if let Ok(Some(row)) = client.query_opt(
-                                        "SELECT nombre FROM public.clientes WHERE id = $1",
+                                        "SELECT nombre FROM clientes WHERE id = $1",
                                         &[&c_uuid],
                                     ) {
                                         cliente_nom = row.get(0);
@@ -5869,8 +5869,8 @@ fn main() -> Result<(), slint::PlatformError> {
                                 if let Ok(rp_uuid) = Uuid::parse_str(&rp_id_str) {
                                     if let Ok(Some(row)) = client.query_opt(
                                         "SELECT c.nombre, rp.registro
-                                         FROM public.registros_patronales rp
-                                         JOIN public.clientes c ON rp.id_cliente = c.id
+                                         FROM registros_patronales rp
+                                         JOIN clientes c ON rp.id_cliente = c.id
                                          WHERE rp.id = $1",
                                         &[&rp_uuid],
                                     ) {
@@ -6500,7 +6500,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let mut id_tp = String::new();
                             let tp_trim = tp_val.trim();
                             if !tp_trim.is_empty() && !tp_trim.starts_with("--") {
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.tipos_personas WHERE TRIM(tipo) ILIKE $1", &[&format!("%{}%", tp_trim)]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM tipos_personas WHERE TRIM(tipo) LIKE $1", &[&format!("%{}%", tp_trim)]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_tp = u.to_string();
@@ -6512,7 +6512,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let reg_trim = reg_val.trim();
                             if !reg_trim.is_empty() && !reg_trim.starts_with("--") {
                                 let clave = reg_trim.split('-').next().unwrap_or("").trim();
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.regimenes_fiscales WHERE TRIM(clave) = $1", &[&clave]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM regimenes_fiscales WHERE TRIM(clave) = $1", &[&clave]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_rf = u.to_string();
@@ -6712,7 +6712,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let mut id_tp = String::new();
                             let tp_trim = tp_val.trim();
                             if !tp_trim.is_empty() && !tp_trim.starts_with("--") {
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.tipos_personas WHERE TRIM(tipo) ILIKE $1", &[&format!("%{}%", tp_trim)]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM tipos_personas WHERE TRIM(tipo) LIKE $1", &[&format!("%{}%", tp_trim)]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_tp = u.to_string();
@@ -6724,7 +6724,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let reg_trim = reg_val.trim();
                             if !reg_trim.is_empty() && !reg_trim.starts_with("--") {
                                 let clave = reg_trim.split('-').next().unwrap_or("").trim();
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.regimenes_fiscales WHERE TRIM(clave) = $1", &[&clave]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM regimenes_fiscales WHERE TRIM(clave) = $1", &[&clave]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_rf = u.to_string();
@@ -6822,7 +6822,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if !roman.is_empty() {
                     if let Some(ref pool) = pool_clone {
                         if let Ok(mut client) = pool.get() {
-                            if let Ok(row) = client.query_opt("SELECT id FROM public.clases WHERE TRIM(nombre) = $1", &[&roman]) {
+                            if let Ok(row) = client.query_opt("SELECT id FROM clases WHERE TRIM(nombre) = $1", &[&roman]) {
                                 if let Some(r) = row {
                                     let clase_uuid: uuid::Uuid = r.get(0);
                                     if let Ok(fracciones) = fetch_fracciones_by_clase(&mut client, &clase_uuid.to_string()) {
@@ -6940,7 +6940,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let mut id_clase_opt: Option<String> = None;
                             let roman = extract_clase_roman(clase_str.as_str());
                             if !roman.is_empty() {
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.clases WHERE TRIM(nombre) = $1", &[&roman]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM clases WHERE TRIM(nombre) = $1", &[&roman]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_clase_opt = Some(u.to_string());
@@ -6952,7 +6952,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let f_trim = fracc_str.trim();
                             if !f_trim.is_empty() && !f_trim.starts_with("--") {
                                 let cod = f_trim.split('-').next().unwrap_or("").trim();
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.fracciones WHERE TRIM(codigo) = $1", &[&cod]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM fracciones WHERE TRIM(codigo) = $1", &[&cod]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_fracc_opt = Some(u.to_string());
@@ -8325,7 +8325,10 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    main_window.run()
+    let resultado = main_window.run();
+    // Cerrar la base antes de salir: un hilo de sqlx que la libera durante la salida del proceso puede fallar.
+    crate::db::cerrar_global_pool();
+    resultado
 }
 
 #[cfg(test)]

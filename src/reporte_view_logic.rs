@@ -5871,8 +5871,8 @@ pub fn wire_reporte_liquidaciones_callbacks(
                     match (Uuid::parse_str(&rev_id), pool_sua.as_ref().and_then(|p| p.get().ok())) {
                         (Ok(rev_uuid), Some(mut client)) => client
                             .query_opt(
-                                "SELECT COALESCE(BTRIM(rp.codigo_postal), '') FROM public.revisiones r \
-                                 JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
+                                "SELECT COALESCE(BTRIM(rp.codigo_postal), '') FROM revisiones r \
+                                 JOIN registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
                                 &[&rev_uuid],
                             )
                             .ok()

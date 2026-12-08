@@ -967,7 +967,7 @@ pub struct ReconcileStats {
 /// Reconcilia y repara todas las vinculaciones de liquidaciones (tablas maestras y tablas de reportes)
 /// basándose 100% en los archivos originales de cédulas almacenados en RustFS (S3).
 pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
-    client: &mut postgres::Client,
+    client: &mut crate::db::local::Client,
 ) -> Result<ReconcileStats, String> {
     let mut stats = ReconcileStats::default();
     let bucket = get_rustfs_bucket(BUCKET_NAME)?;
@@ -1000,7 +1000,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
 
     let rp_rows = client
         .query(
-            "SELECT id, id_cliente, UPPER(TRIM(registro)) FROM public.registros_patronales",
+            "SELECT id, id_cliente, UPPER(TRIM(registro)) FROM registros_patronales",
             &[],
         )
         .map_err(|e| format!("Error consultando registros patronales: {}", e))?;
@@ -1014,7 +1014,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
     }
 
     let rev_rows = client
-        .query("SELECT id FROM public.revisiones", &[])
+        .query("SELECT id FROM revisiones", &[])
         .map_err(|e| format!("Error consultando revisiones: {}", e))?;
     let all_revisions: Vec<Uuid> = rev_rows.iter().map(|r| r.get(0)).collect();
 
@@ -1129,7 +1129,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
 
         let rev_row = tx
             .query_opt(
-                "SELECT id FROM public.revisiones WHERE id_registro_patronal = $1 AND UPPER(TRIM(nombre)) = UPPER(TRIM($2)) LIMIT 1",
+                "SELECT id FROM revisiones WHERE id_registro_patronal = $1 AND UPPER(TRIM(nombre)) = UPPER(TRIM($2)) LIMIT 1",
                 &[&id_rp, &rev_name_from_key],
             )
             .ok()
@@ -1140,7 +1140,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             None => {
                 let fallback_rev = tx
                     .query_opt(
-                        "SELECT id FROM public.revisiones WHERE id_registro_patronal = $1 ORDER BY created_at DESC LIMIT 1",
+                        "SELECT id FROM revisiones WHERE id_registro_patronal = $1 ORDER BY created_at DESC LIMIT 1",
                         &[&id_rp],
                     )
                     .ok()
@@ -1170,13 +1170,13 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             let emp_row = tx
                 .query_opt(
                     r#"
-                    SELECT id FROM public.empleados
+                    SELECT id FROM empleados
                     WHERE id_cliente = $1
                       AND (
-                          ($2::varchar IS NOT NULL AND nss = $2)
-                          OR ($3::varchar IS NOT NULL AND rfc = $3)
-                          OR ($4::varchar IS NOT NULL AND curp = $4)
-                          OR ($5::varchar != '' AND TRIM(UPPER(nombre)) = $5)
+                          ($2 IS NOT NULL AND nss = $2)
+                          OR ($3 IS NOT NULL AND rfc = $3)
+                          OR ($4 IS NOT NULL AND curp = $4)
+                          OR ($5 != '' AND TRIM(UPPER(nombre)) = $5)
                       )
                     ORDER BY (nss = $2) DESC, (rfc = $3) DESC, (curp = $4) DESC
                     LIMIT 1
@@ -1196,7 +1196,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             let liq_row = tx
                 .query_opt(
                     r#"
-                    SELECT id FROM public.liquidaciones
+                    SELECT id FROM liquidaciones
                     WHERE id_registro_patronal = $1
                       AND id_empleado = $2
                       AND anio_periodo = $3
@@ -1242,7 +1242,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             // Limpiamos vinculaciones previas de esta liquidación para garantizar coincidencia exacta con el PDF
             let del_cnt = tx
                 .execute(
-                    "DELETE FROM public.vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1",
+                    "DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1",
                     &[&id_liquidacion],
                 )
                 .unwrap_or(0);
@@ -1276,19 +1276,18 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
                 let obra_row = tx
                     .query_one(
                         r#"
-                        INSERT INTO public.registros_obras (
+                        INSERT INTO registros_obras (
                             id, id_revision, id_registro_patronal, numero, tipo_obra, fecha_inicio, fecha_fin, creado_usuario
                         ) VALUES (
                             uuidv7(), $1, $2, $3, 'REGISTRO DE OBRA CÉDULA', $4, $5, false
                         )
-                        ON CONFLICT (id_revision, numero) DO UPDATE SET
-                            fecha_inicio = CASE
-                                WHEN COALESCE(public.registros_obras.creado_usuario, false) THEN public.registros_obras.fecha_inicio
-                                ELSE LEAST(public.registros_obras.fecha_inicio, EXCLUDED.fecha_inicio)
+                        ON CONFLICT (id_revision, numero) DO UPDATE SET fecha_inicio = CASE
+                                WHEN COALESCE(registros_obras.creado_usuario, false) THEN registros_obras.fecha_inicio
+                                ELSE LEAST(registros_obras.fecha_inicio, EXCLUDED.fecha_inicio)
                             END,
                             fecha_fin = CASE
-                                WHEN COALESCE(public.registros_obras.creado_usuario, false) THEN public.registros_obras.fecha_fin
-                                ELSE GREATEST(public.registros_obras.fecha_fin, EXCLUDED.fecha_fin)
+                                WHEN COALESCE(registros_obras.creado_usuario, false) THEN registros_obras.fecha_fin
+                                ELSE GREATEST(registros_obras.fecha_fin, EXCLUDED.fecha_fin)
                             END
                         RETURNING id
                         "#,
@@ -1300,7 +1299,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
                 let id_v = Uuid::now_v7();
                 tx.execute(
                     r#"
-                    INSERT INTO public.vinculaciones_obras_liquidaciones (
+                    INSERT INTO vinculaciones_obras_liquidaciones (
                         id, id_registro_obra, id_liquidacion, dias_registro_obra
                     ) VALUES ($1, $2, $3, $4)
                     "#,
@@ -1316,17 +1315,19 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
     let cleanup_ghosts = tx
         .execute(
             r#"
-            DELETE FROM public.vinculaciones_obras_liquidaciones vol
-            USING public.liquidaciones l, public.empleados e, public.registros_obras ro
-            WHERE vol.id_liquidacion = l.id
-              AND l.id_empleado = e.id
-              AND vol.id_registro_obra = ro.id
-              AND vol.dias_registro_obra = 30
-              AND TRIM(UPPER(ro.numero)) = LEFT(TRIM(UPPER(e.clave_ubicacion)), 15)
-              AND COALESCE(ro.creado_usuario, false) = false
-              AND NOT EXISTS (
-                  SELECT 1 FROM public.detalles_liquidaciones dl
-                  WHERE dl.id_liquidacion = l.id AND dl.dias = 30
+            DELETE FROM vinculaciones_obras_liquidaciones AS vol
+            WHERE vol.dias_registro_obra = 30
+              AND EXISTS (
+                  SELECT 1 FROM liquidaciones l
+                  JOIN empleados e ON e.id = l.id_empleado
+                  JOIN registros_obras ro ON ro.id = vol.id_registro_obra
+                  WHERE l.id = vol.id_liquidacion
+                    AND TRIM(UPPER(ro.numero)) = LEFT(TRIM(UPPER(e.clave_ubicacion)), 15)
+                    AND COALESCE(ro.creado_usuario, false) = false
+                    AND NOT EXISTS (
+                        SELECT 1 FROM detalles_liquidaciones dl
+                        WHERE dl.id_liquidacion = l.id AND dl.dias = 30
+                    )
               )
             "#,
             &[],
@@ -1367,7 +1368,7 @@ pub struct ClaveCleaningStats {
 }
 
 pub fn clean_and_repair_detalles_liquidaciones_database(
-    client: &mut postgres::Client,
+    client: &mut crate::db::local::Client,
 ) -> Result<ClaveCleaningStats, String> {
     let mut stats = ClaveCleaningStats::default();
 
@@ -1399,9 +1400,9 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
     let bimestral_rows = tx.query(
         r#"
         SELECT DISTINCT l.id
-        FROM public.liquidaciones l
-        LEFT JOIN public.detalles_liquidaciones dl ON dl.id_liquidacion = l.id
-        WHERE l.nombre_archivo = ANY($1)
+        FROM liquidaciones l
+        LEFT JOIN detalles_liquidaciones dl ON dl.id_liquidacion = l.id
+        WHERE l.nombre_archivo IN (SELECT value FROM json_each($1))
            OR dl.dias > 31
         "#,
         &[&bimestral_fnames],
@@ -1411,9 +1412,9 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
     if !bimestral_ids.is_empty() {
         let r_del = tx.execute(
             r#"
-            DELETE FROM public.reportes_detalles_liquidaciones
+            DELETE FROM reportes_detalles_liquidaciones
             WHERE id_reporte_liquidacion IN (
-                SELECT id FROM public.reportes_liquidaciones WHERE id_liquidacion = ANY($1)
+                SELECT id FROM reportes_liquidaciones WHERE id_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
             )
             "#,
             &[&bimestral_ids],
@@ -1421,54 +1422,54 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
         stats.bimestral_reportes_detalles_removed = r_del as usize;
 
         tx.execute(
-            "DELETE FROM public.reportes_liquidaciones WHERE id_liquidacion = ANY($1)",
+            "DELETE FROM reportes_liquidaciones WHERE id_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&bimestral_ids],
         ).map_err(|e| format!("Error eliminando reportes_liquidaciones bimestrales: {}", e))?;
 
         tx.execute(
-            "DELETE FROM public.vinculaciones_obras_liquidaciones WHERE id_liquidacion = ANY($1)",
+            "DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&bimestral_ids],
         ).map_err(|e| format!("Error eliminando vinculaciones bimestrales: {}", e))?;
 
         let d_del = tx.execute(
-            "DELETE FROM public.detalles_liquidaciones WHERE id_liquidacion = ANY($1)",
+            "DELETE FROM detalles_liquidaciones WHERE id_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&bimestral_ids],
         ).unwrap_or(0);
         stats.bimestral_detalles_removed = d_del as usize;
 
         let l_del = tx.execute(
-            "DELETE FROM public.liquidaciones WHERE id = ANY($1)",
+            "DELETE FROM liquidaciones WHERE id IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&bimestral_ids],
         ).unwrap_or(0);
         stats.bimestral_liquidaciones_removed = l_del as usize;
     }
 
     // 3. Normalizar claves aceptadas
-    let n_baja = tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'baja' WHERE TRIM(UPPER(clave)) IN ('B', 'BAJA')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'baja' WHERE TRIM(UPPER(clave)) IN ('B', 'BAJA')", &[]).unwrap_or(0);
+    let n_baja = tx.execute("UPDATE detalles_liquidaciones SET clave = 'baja' WHERE TRIM(UPPER(clave)) IN ('B', 'BAJA')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'baja' WHERE TRIM(UPPER(clave)) IN ('B', 'BAJA')", &[]).unwrap_or(0);
     stats.detalles_normalized_baja = n_baja as usize;
 
-    let n_reing = tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'reing' WHERE TRIM(UPPER(clave)) IN ('R', 'REIN', 'REING', 'REINGRESO')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'reing' WHERE TRIM(UPPER(clave)) IN ('R', 'REIN', 'REING', 'REINGRESO')", &[]).unwrap_or(0);
+    let n_reing = tx.execute("UPDATE detalles_liquidaciones SET clave = 'reing' WHERE TRIM(UPPER(clave)) IN ('R', 'REIN', 'REING', 'REINGRESO')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'reing' WHERE TRIM(UPPER(clave)) IN ('R', 'REIN', 'REING', 'REINGRESO')", &[]).unwrap_or(0);
     stats.detalles_normalized_reing = n_reing as usize;
 
-    let n_alta = tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'alta' WHERE TRIM(UPPER(clave)) IN ('A', 'ALTA')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'alta' WHERE TRIM(UPPER(clave)) IN ('A', 'ALTA')", &[]).unwrap_or(0);
+    let n_alta = tx.execute("UPDATE detalles_liquidaciones SET clave = 'alta' WHERE TRIM(UPPER(clave)) IN ('A', 'ALTA')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'alta' WHERE TRIM(UPPER(clave)) IN ('A', 'ALTA')", &[]).unwrap_or(0);
     stats.detalles_normalized_alta = n_alta as usize;
 
-    let n_ms = tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'm/s' WHERE LOWER(TRIM(clave)) IN ('ms', 'm/s', 'm.s', 'ism', 'mod', 'mod.sal')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'm/s' WHERE LOWER(TRIM(clave)) IN ('ms', 'm/s', 'm.s', 'ism', 'mod', 'mod.sal')", &[]).unwrap_or(0);
+    let n_ms = tx.execute("UPDATE detalles_liquidaciones SET clave = 'm/s' WHERE LOWER(TRIM(clave)) IN ('ms', 'm/s', 'm.s', 'ism', 'mod', 'mod.sal')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'm/s' WHERE LOWER(TRIM(clave)) IN ('ms', 'm/s', 'm.s', 'ism', 'mod', 'mod.sal')", &[]).unwrap_or(0);
     stats.detalles_normalized_ms = n_ms as usize;
 
-    tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'inc' WHERE LOWER(TRIM(clave)) IN ('inc', 'incap', 'incapacidad')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'inc' WHERE LOWER(TRIM(clave)) IN ('inc', 'incap', 'incapacidad')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'aus' WHERE LOWER(TRIM(clave)) IN ('aus', 'ausentismo')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'aus' WHERE LOWER(TRIM(clave)) IN ('aus', 'ausentismo')", &[]).unwrap_or(0);
+    tx.execute("UPDATE detalles_liquidaciones SET clave = 'inc' WHERE LOWER(TRIM(clave)) IN ('inc', 'incap', 'incapacidad')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'inc' WHERE LOWER(TRIM(clave)) IN ('inc', 'incap', 'incapacidad')", &[]).unwrap_or(0);
+    tx.execute("UPDATE detalles_liquidaciones SET clave = 'aus' WHERE LOWER(TRIM(clave)) IN ('aus', 'ausentismo')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'aus' WHERE LOWER(TRIM(clave)) IN ('aus', 'ausentismo')", &[]).unwrap_or(0);
 
     // 4. Limpiar claves corruptas (fechas, salarios, enteros, o cualquier valor fuera de catálogo) poniéndolos en NULL
     let c_dl = tx.execute(
         r#"
-        UPDATE public.detalles_liquidaciones
+        UPDATE detalles_liquidaciones
         SET clave = NULL,
             fecha = CASE WHEN LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus') THEN NULL ELSE fecha END
         WHERE clave IS NOT NULL AND LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus')
@@ -1479,7 +1480,7 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
 
     let c_rdl = tx.execute(
         r#"
-        UPDATE public.reportes_detalles_liquidaciones
+        UPDATE reportes_detalles_liquidaciones
         SET clave = NULL,
             fecha = CASE WHEN LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus') THEN NULL ELSE fecha END
         WHERE clave IS NOT NULL AND LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus')
@@ -1489,7 +1490,7 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
     stats.reportes_cleaned_null = c_rdl as usize;
 
     // 5. Consultar todas las revisiones existentes antes del commit
-    let all_rev_rows = tx.query("SELECT id FROM public.revisiones", &[])
+    let all_rev_rows = tx.query("SELECT id FROM revisiones", &[])
         .map_err(|e| format!("Error consultando revisiones: {}", e))?;
     let all_rev_ids: Vec<Uuid> = all_rev_rows.into_iter().map(|r| r.get(0)).collect();
 
@@ -1803,7 +1804,7 @@ mod tests {
         // Verificar que reportes_vinculaciones_obras_liquidaciones ahora tiene registros
         let rep_vinc_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.reportes_vinculaciones_obras_liquidaciones",
+                "SELECT COUNT(*) FROM reportes_vinculaciones_obras_liquidaciones",
                 &[],
             )
             .unwrap()
@@ -1817,10 +1818,10 @@ mod tests {
         println!("\n=== INSPECTING ALMANZA MARTINEZ LIQUIDACIONES ===");
         for r in client.query(
             "SELECT l.id, l.nombre_archivo, l.mes_periodo, l.anio_periodo,
-                    (SELECT COUNT(*) FROM public.vinculaciones_obras_liquidaciones vol WHERE vol.id_liquidacion = l.id) as vinc_cnt
-             FROM public.liquidaciones l
-             JOIN public.empleados e ON e.id = l.id_empleado
-             WHERE e.nombre ILIKE '%ALMANZA MARTINEZ%'
+                    (SELECT COUNT(*) FROM vinculaciones_obras_liquidaciones vol WHERE vol.id_liquidacion = l.id) as vinc_cnt
+             FROM liquidaciones l
+             JOIN empleados e ON e.id = l.id_empleado
+             WHERE e.nombre LIKE '%ALMANZA MARTINEZ%'
              ORDER BY l.anio_periodo, l.mes_periodo_int",
             &[],
         ).unwrap() {
@@ -1836,13 +1837,13 @@ mod tests {
         let almanza_vincs: Vec<(String, i16)> = client
             .query(
                 "SELECT DISTINCT TRIM(UPPER(ro.numero)), vol.dias_registro_obra
-                 FROM public.empleados e
-                 JOIN public.liquidaciones l ON l.id_empleado = e.id
-                 JOIN public.vinculaciones_obras_liquidaciones vol ON vol.id_liquidacion = l.id
-                 JOIN public.registros_obras ro ON ro.id = vol.id_registro_obra
-                 WHERE e.nombre ILIKE '%ALMANZA MARTINEZ%' AND (
-                     (l.mes_periodo ILIKE '%MARZO%' AND l.anio_periodo = 2024)
-                     OR (l.mes_periodo ILIKE '%ABRIL%' AND l.anio_periodo = 2025)
+                 FROM empleados e
+                 JOIN liquidaciones l ON l.id_empleado = e.id
+                 JOIN vinculaciones_obras_liquidaciones vol ON vol.id_liquidacion = l.id
+                 JOIN registros_obras ro ON ro.id = vol.id_registro_obra
+                 WHERE e.nombre LIKE '%ALMANZA MARTINEZ%' AND (
+                     (l.mes_periodo LIKE '%MARZO%' AND l.anio_periodo = 2024)
+                     OR (l.mes_periodo LIKE '%ABRIL%' AND l.anio_periodo = 2025)
                  )
                  ORDER BY TRIM(UPPER(ro.numero))",
                 &[],
@@ -1865,10 +1866,10 @@ mod tests {
         let mismatches: Vec<(String, Option<String>, Option<chrono::NaiveDate>, Option<f64>, Option<f64>)> = client
             .query(
                 "SELECT e.nombre, rdl.clave, rdl.fecha, rdl.subtotal, dl.subtotal
-                 FROM public.reportes_detalles_liquidaciones rdl
-                 JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
-                 JOIN public.empleados e ON e.id = rl.id_empleado
-                 JOIN public.detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
+                 FROM reportes_detalles_liquidaciones rdl
+                 JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+                 JOIN empleados e ON e.id = rl.id_empleado
+                 JOIN detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
                       AND (dl.clave = rdl.clave OR (dl.clave IS NULL AND rdl.clave IS NULL))
                       AND (dl.fecha = rdl.fecha OR (dl.fecha IS NULL AND rdl.fecha IS NULL))
                  WHERE rdl.id_registro_obra IS NOT NULL
@@ -1921,7 +1922,7 @@ mod tests {
         let rows = client
             .query(
                 "SELECT clave, COUNT(*) as cnt
-                 FROM public.detalles_liquidaciones
+                 FROM detalles_liquidaciones
                  GROUP BY clave
                  ORDER BY cnt DESC",
                 &[],
@@ -1937,7 +1938,7 @@ mod tests {
         let r_rows = client
             .query(
                 "SELECT clave, COUNT(*) as cnt
-                 FROM public.reportes_detalles_liquidaciones
+                 FROM reportes_detalles_liquidaciones
                  GROUP BY clave
                  ORDER BY cnt DESC",
                 &[],
@@ -1952,7 +1953,7 @@ mod tests {
         // Verificaciones formales
         let bad_dl_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.detalles_liquidaciones
+                "SELECT COUNT(*) FROM detalles_liquidaciones
                  WHERE clave IS NOT NULL
                    AND LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus')",
                 &[],
@@ -1961,12 +1962,12 @@ mod tests {
             .get(0);
         assert_eq!(
             bad_dl_count, 0,
-            "No deben existir claves inválidas en public.detalles_liquidaciones"
+            "No deben existir claves inválidas en detalles_liquidaciones"
         );
 
         let bad_rdl_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.reportes_detalles_liquidaciones
+                "SELECT COUNT(*) FROM reportes_detalles_liquidaciones
                  WHERE clave IS NOT NULL
                    AND LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus')",
                 &[],
@@ -1975,12 +1976,12 @@ mod tests {
             .get(0);
         assert_eq!(
             bad_rdl_count, 0,
-            "No deben existir claves inválidas en public.reportes_detalles_liquidaciones"
+            "No deben existir claves inválidas en reportes_detalles_liquidaciones"
         );
 
         let b_dl_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.detalles_liquidaciones WHERE TRIM(UPPER(clave)) = 'B'",
+                "SELECT COUNT(*) FROM detalles_liquidaciones WHERE TRIM(UPPER(clave)) = 'B'",
                 &[],
             )
             .unwrap()
@@ -1989,7 +1990,7 @@ mod tests {
 
         let b_rdl_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.reportes_detalles_liquidaciones WHERE TRIM(UPPER(clave)) = 'B'",
+                "SELECT COUNT(*) FROM reportes_detalles_liquidaciones WHERE TRIM(UPPER(clave)) = 'B'",
                 &[],
             )
             .unwrap()
@@ -1998,7 +1999,7 @@ mod tests {
 
         let specific_bad_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.detalles_liquidaciones
+                "SELECT COUNT(*) FROM detalles_liquidaciones
                  WHERE TRIM(clave) IN ('218.00', '217.67', '220.00', '09/08/2023', '31/07/2023', '24/07/2023', '61', '62')",
                 &[],
             )
@@ -2008,7 +2009,7 @@ mod tests {
 
         let bimestral_gt31: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.detalles_liquidaciones WHERE dias > 31",
+                "SELECT COUNT(*) FROM detalles_liquidaciones WHERE dias > 31",
                 &[],
             )
             .unwrap()
@@ -2058,7 +2059,7 @@ mod tests {
 
         let rp_rows = client
             .query(
-                "SELECT id, id_cliente, UPPER(TRIM(registro)) FROM public.registros_patronales",
+                "SELECT id, id_cliente, UPPER(TRIM(registro)) FROM registros_patronales",
                 &[],
             )
             .unwrap();
@@ -2184,13 +2185,13 @@ mod tests {
                 let emp_row = client
                     .query_opt(
                         r#"
-                        SELECT id FROM public.empleados
+                        SELECT id FROM empleados
                         WHERE id_cliente = $1
                           AND (
-                              ($2::varchar IS NOT NULL AND nss = $2)
-                              OR ($3::varchar IS NOT NULL AND rfc = $3)
-                              OR ($4::varchar IS NOT NULL AND curp = $4)
-                              OR ($5::varchar != '' AND TRIM(UPPER(nombre)) = $5)
+                              ($2 IS NOT NULL AND nss = $2)
+                              OR ($3 IS NOT NULL AND rfc = $3)
+                              OR ($4 IS NOT NULL AND curp = $4)
+                              OR ($5 != '' AND TRIM(UPPER(nombre)) = $5)
                           )
                         ORDER BY (nss = $2) DESC, (rfc = $3) DESC, (curp = $4) DESC
                         LIMIT 1
@@ -2210,7 +2211,7 @@ mod tests {
                 let liq_row = client
                     .query_opt(
                         r#"
-                        SELECT id FROM public.liquidaciones
+                        SELECT id FROM liquidaciones
                         WHERE id_registro_patronal = $1
                           AND id_empleado = $2
                           AND anio_periodo = $3
@@ -2261,8 +2262,8 @@ mod tests {
                     .query(
                         r#"
                         SELECT TRIM(UPPER(ro.numero)), vol.dias_registro_obra
-                        FROM public.vinculaciones_obras_liquidaciones vol
-                        JOIN public.registros_obras ro ON ro.id = vol.id_registro_obra
+                        FROM vinculaciones_obras_liquidaciones vol
+                        JOIN registros_obras ro ON ro.id = vol.id_registro_obra
                         WHERE vol.id_liquidacion = $1
                         "#,
                         &[&id_liquidacion],

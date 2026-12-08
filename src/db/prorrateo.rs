@@ -1,7 +1,7 @@
 //! Regla canónica de prorrateo de cuotas IMSS por obra ("regla de tres").
 //!
-//! Existe una versión en memoria (Rust, `rust_decimal`) y una versión en BD (SQL).
-//! Ambas aplican el mismo redondeo "mitad lejos de cero" sobre importes de 2 decimales.
+//! La regla se aplica en Rust (`rust_decimal`), también al recalcular los tramos guardados
+//! ([`recalcular_prorrateo_tx`]): redondeo "mitad lejos de cero" sobre importes de 2 decimales.
 //! La conversión f64 -> Decimal replica `float8::numeric` de PostgreSQL (15 dígitos significativos).
 
 use rust_decimal::prelude::ToPrimitive;
@@ -126,79 +126,80 @@ pub fn prorratear(originales: &ImportesTramo, factor: Decimal) -> ImportesTramo 
     }
 }
 
-/// $1: uuid[] con ids de public.reportes_liquidaciones a recalcular.
-/// Replica exactamente la regla de `factor_prorrateo` y `prorratear`:
-/// factor = 1 sin obra; 0 si dias_cedula<=0 o dias_obra<=0; en otro caso
-/// min(dias_obra, ROUND(dias - (lic+inc+aus)) limitado a >=0) / dias.
-/// Cada rama y el subtotal se redondean con ROUND(numeric, 2) (mitad lejos de cero).
-/// Los tramos sin renglón de cédula correspondiente no se modifican (JOIN interno).
-pub const SQL_RECALCULAR_PRORRATEO: &str = r#"
-UPDATE public.reportes_detalles_liquidaciones r
-SET cf = p.cf::float8,
-    exc_pat = p.exc_pat::float8,
-    exc_obr = p.exc_obr::float8,
-    pd_pat = p.pd_pat::float8,
-    pd_obr = p.pd_obr::float8,
-    gmp_pat = p.gmp_pat::float8,
-    gmp_obr = p.gmp_obr::float8,
-    rt = p.rt::float8,
-    iv_pat = p.iv_pat::float8,
-    iv_obr = p.iv_obr::float8,
-    gps = p.gps::float8,
-    patronal = (p.cf + p.exc_pat + p.pd_pat + p.gmp_pat + p.rt + p.iv_pat + p.gps)::float8,
-    obrera = (p.exc_obr + p.pd_obr + p.gmp_obr + p.iv_obr)::float8,
-    subtotal = p.subtotal::float8
-FROM (
-    SELECT r2.id,
-        ROUND(COALESCE(d.cf, 0)::numeric * f.factor, 2) AS cf,
-        ROUND(COALESCE(d.exc_pat, 0)::numeric * f.factor, 2) AS exc_pat,
-        ROUND(COALESCE(d.exc_obr, 0)::numeric * f.factor, 2) AS exc_obr,
-        ROUND(COALESCE(d.pd_pat, 0)::numeric * f.factor, 2) AS pd_pat,
-        ROUND(COALESCE(d.pd_obr, 0)::numeric * f.factor, 2) AS pd_obr,
-        ROUND(COALESCE(d.gmp_pat, 0)::numeric * f.factor, 2) AS gmp_pat,
-        ROUND(COALESCE(d.gmp_obr, 0)::numeric * f.factor, 2) AS gmp_obr,
-        ROUND(COALESCE(d.rt, 0)::numeric * f.factor, 2) AS rt,
-        ROUND(COALESCE(d.iv_pat, 0)::numeric * f.factor, 2) AS iv_pat,
-        ROUND(COALESCE(d.iv_obr, 0)::numeric * f.factor, 2) AS iv_obr,
-        ROUND(COALESCE(d.gps, 0)::numeric * f.factor, 2) AS gps,
-        ROUND(COALESCE(d.subtotal, 0)::numeric * f.factor, 2) AS subtotal
-    FROM public.reportes_detalles_liquidaciones r2
-    JOIN public.reportes_liquidaciones rl ON rl.id = r2.id_reporte_liquidacion
-    JOIN LATERAL (
-        SELECT d.*
-        FROM public.detalles_liquidaciones d
-        WHERE d.id_liquidacion = rl.id_liquidacion
-          AND COALESCE(BTRIM(LOWER(d.clave)), '') = COALESCE(BTRIM(LOWER(r2.clave)), '')
-          AND d.fecha IS NOT DISTINCT FROM r2.fecha
-        ORDER BY d.id
-        LIMIT 1
-    ) d ON true
-    CROSS JOIN LATERAL (
-        SELECT CASE
-            WHEN r2.id_registro_obra IS NULL THEN 1::numeric
-            WHEN COALESCE(r2.dias, 0) <= 0 OR COALESCE(r2.dias_registro_obra, 0) <= 0 THEN 0::numeric
-            ELSE LEAST(
-                    r2.dias_registro_obra::numeric,
-                    GREATEST(ROUND(r2.dias::numeric - (COALESCE(r2.lic, 0) + COALESCE(r2.inc, 0) + COALESCE(r2.aus, 0))::numeric), 0)
-                 ) / r2.dias::numeric
-        END AS factor
-    ) f
-    WHERE r2.id_reporte_liquidacion = ANY($1)
-) p
-WHERE r.id = p.id
+/// Tramos a recalcular de los reportes `$1` (arreglo de ids) con los importes de su renglón de cédula: el
+/// primero (por id) con la misma clave y fecha. Los tramos sin renglón de cédula no se modifican.
+pub const SQL_TRAMOS_A_PRORRATEAR: &str = r#"
+SELECT r2.id,
+       r2.id_registro_obra IS NOT NULL,
+       COALESCE(r2.dias, 0), COALESCE(r2.dias_registro_obra, 0),
+       COALESCE(r2.lic, 0), COALESCE(r2.inc, 0), COALESCE(r2.aus, 0),
+       COALESCE(d.cf, 0), COALESCE(d.exc_pat, 0), COALESCE(d.exc_obr, 0), COALESCE(d.pd_pat, 0), COALESCE(d.pd_obr, 0),
+       COALESCE(d.gmp_pat, 0), COALESCE(d.gmp_obr, 0), COALESCE(d.rt, 0), COALESCE(d.iv_pat, 0), COALESCE(d.iv_obr, 0),
+       COALESCE(d.gps, 0), COALESCE(d.subtotal, 0)
+FROM reportes_detalles_liquidaciones r2
+JOIN reportes_liquidaciones rl ON rl.id = r2.id_reporte_liquidacion
+JOIN detalles_liquidaciones d ON d.id = (
+    SELECT x.id
+    FROM detalles_liquidaciones x
+    WHERE x.id_liquidacion = rl.id_liquidacion
+      AND COALESCE(BTRIM(LOWER(x.clave)), '') = COALESCE(BTRIM(LOWER(r2.clave)), '')
+      AND x.fecha IS NOT DISTINCT FROM r2.fecha
+    ORDER BY x.id
+    LIMIT 1)
+WHERE r2.id_reporte_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
 "#;
 
-/// Recalcula en la transacción/cliente dado los importes prorrateados de los reportes indicados.
+const SQL_GUARDAR_PRORRATEO: &str = "UPDATE reportes_detalles_liquidaciones SET \
+    cf = $2, exc_pat = $3, exc_obr = $4, pd_pat = $5, pd_obr = $6, gmp_pat = $7, gmp_obr = $8, rt = $9, \
+    iv_pat = $10, iv_obr = $11, gps = $12, patronal = $13, obrera = $14, subtotal = $15 \
+    WHERE id = $1";
+
+/// Recalcula en la transacción/cliente dado los importes prorrateados de los reportes indicados, con la regla
+/// en Rust ([`factor_prorrateo`] y [`prorratear`], redondeo decimal exacto: en SQLite los importes son `REAL`).
 /// Devuelve el número de renglones actualizados.
-pub fn recalcular_prorrateo_tx<C: postgres::GenericClient>(
+pub fn recalcular_prorrateo_tx<C: crate::db::local::GenericClient>(
     c: &mut C,
     ids_reportes: &[uuid::Uuid],
 ) -> Result<u64, String> {
     if ids_reportes.is_empty() {
         return Ok(0);
     }
-    c.execute(SQL_RECALCULAR_PRORRATEO, &[&ids_reportes])
-        .map_err(|e| crate::db::schema::format_pg_error(&e))
+    let filas = c
+        .query(SQL_TRAMOS_A_PRORRATEAR, &[&ids_reportes])
+        .map_err(|e| crate::db::schema::format_pg_error(&e))?;
+    let guardar = c.prepare(SQL_GUARDAR_PRORRATEO).map_err(|e| crate::db::schema::format_pg_error(&e))?;
+    let mut n = 0;
+    for f in filas {
+        let id: uuid::Uuid = f.get(0);
+        let factor = factor_prorrateo(f.get(1), f.get(2), f.get(3), f.get(4), f.get(5), f.get(6));
+        let original = ImportesTramo {
+            cf: f.get(7),
+            exc_pat: f.get(8),
+            exc_obr: f.get(9),
+            pd_pat: f.get(10),
+            pd_obr: f.get(11),
+            gmp_pat: f.get(12),
+            gmp_obr: f.get(13),
+            rt: f.get(14),
+            iv_pat: f.get(15),
+            iv_obr: f.get(16),
+            gps: f.get(17),
+            patronal: 0.0,
+            obrera: 0.0,
+            subtotal: f.get(18),
+        };
+        let p = prorratear(&original, factor);
+        n += c
+            .execute(
+                &guardar,
+                &[
+                    &id, &p.cf, &p.exc_pat, &p.exc_obr, &p.pd_pat, &p.pd_obr, &p.gmp_pat, &p.gmp_obr, &p.rt, &p.iv_pat,
+                    &p.iv_obr, &p.gps, &p.patronal, &p.obrera, &p.subtotal,
+                ],
+            )
+            .map_err(|e| crate::db::schema::format_pg_error(&e))?;
+    }
+    Ok(n)
 }
 
 #[cfg(test)]
@@ -331,10 +332,62 @@ mod tests {
     }
 
     #[test]
-    fn sql_contiene_regla_esperada() {
-        assert!(SQL_RECALCULAR_PRORRATEO.contains("ROUND("));
-        assert!(SQL_RECALCULAR_PRORRATEO.contains("IS NOT DISTINCT FROM"));
-        assert!(SQL_RECALCULAR_PRORRATEO.contains("ANY($1)"));
-        assert!(!SQL_RECALCULAR_PRORRATEO.contains("MidpointAwayFromZero"));
+    fn recalcula_tramos_guardados_con_la_regla_en_rust() {
+        let mut c = crate::db::local::pruebas::conectar();
+        let mut tx = c.transaction().unwrap();
+        let cliente: uuid::Uuid = tx.query_one("INSERT INTO clientes (nombre) VALUES ('C') RETURNING id", &[]).unwrap().get(0);
+        let rp: uuid::Uuid = tx
+            .query_one("INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, 'R1') RETURNING id", &[&cliente])
+            .unwrap()
+            .get(0);
+        let rev: uuid::Uuid = tx
+            .query_one("INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, 'REV') RETURNING id", &[&rp])
+            .unwrap()
+            .get(0);
+        let emp: uuid::Uuid = tx
+            .query_one("INSERT INTO empleados (id_cliente, nombre, nss) VALUES ($1, 'E', '1') RETURNING id", &[&cliente])
+            .unwrap()
+            .get(0);
+        let obra: uuid::Uuid = tx
+            .query_one(
+                "INSERT INTO registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin) \
+                 VALUES ($1, $2, 'O1', '2025-01-01', '2025-12-31') RETURNING id",
+                &[&rev, &rp],
+            )
+            .unwrap()
+            .get(0);
+        let liq: uuid::Uuid = tx
+            .query_one(
+                "INSERT INTO liquidaciones (id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo) \
+                 VALUES ($1, $2, 'ENERO', 1, 2025) RETURNING id",
+                &[&rp, &emp],
+            )
+            .unwrap()
+            .get(0);
+        tx.execute(
+            "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias, cf, subtotal) VALUES ($1, 'ALTA', '2025-01-01', 31, 100.0, 1000.0)",
+            &[&liq],
+        )
+        .unwrap();
+        let rl: uuid::Uuid = tx
+            .query_one(
+                "INSERT INTO reportes_liquidaciones (id_liquidacion, id_registro_patronal, id_revision, id_empleado, mes_periodo, mes_periodo_int, anio_periodo) \
+                 VALUES ($1, $2, $3, $4, 'ENERO', 1, 2025) RETURNING id",
+                &[&liq, &rp, &rev, &emp],
+            )
+            .unwrap()
+            .get(0);
+        tx.execute(
+            "INSERT INTO reportes_detalles_liquidaciones (id_reporte_liquidacion, clave, fecha, dias, id_registro_obra, dias_registro_obra, cf, subtotal) \
+             VALUES ($1, 'alta ', '2025-01-01', 31, $2, 10, 0, 0)",
+            &[&rl, &obra],
+        )
+        .unwrap();
+        assert_eq!(recalcular_prorrateo_tx(&mut tx, &[rl]).unwrap(), 1);
+        let f = tx.query_one("SELECT cf, subtotal, patronal FROM reportes_detalles_liquidaciones WHERE id_reporte_liquidacion = $1", &[&rl]).unwrap();
+        // 10/31: 32.258… → 32.26 y 322.580… → 322.58 (la división entera daría 0).
+        assert_eq!(f.get::<_, f64>(0), 32.26);
+        assert_eq!(f.get::<_, f64>(1), 322.58);
+        assert_eq!(f.get::<_, f64>(2), 32.26);
     }
 }

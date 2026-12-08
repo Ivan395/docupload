@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::NaiveDate;
-use postgres::Client;
+use crate::db::local::Client;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use uuid::Uuid;
 

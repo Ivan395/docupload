@@ -57,6 +57,14 @@ AFINIDAD = {
 
 AHORA = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
 
+# UUIDv7 en SQL puro (48 bits de milisegundos, versión 7, variante 10 y 74 bits aleatorios): la app inserta sin
+# `id` y lee `RETURNING id`, como con `DEFAULT uuidv7()` en PostgreSQL. La capa de datos puede seguir dándolo.
+UUID7 = (
+    "(unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || "
+    "substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || "
+    "substr(hex(randomblob(2)), 2) || hex(randomblob(6))))"
+)
+
 
 def defecto_sqlite(d, logico):
     if d is None:
@@ -175,6 +183,8 @@ def main(entrada, salida):
             d = f"    {ident(c['nombre'])} {AFINIDAD[c['tipo']]}"
             if c["nombre"] == "id":
                 d += " PRIMARY KEY NOT NULL"
+                if c["tipo"] == "uuid":
+                    d += f" DEFAULT {UUID7}"
             elif not c["nulo"]:
                 d += " NOT NULL"
             if c["defecto"] is not None:

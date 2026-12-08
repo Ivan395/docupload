@@ -7,25 +7,12 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use postgres::{Client, GenericClient};
+use crate::db::local::{Client, GenericClient};
 use uuid::Uuid;
 
 use crate::advertencias_carga::{clave_nombre, EmpleadoCatalogo};
 use crate::db::schema::format_pg_error;
 use crate::validation::is_generic_sat_identifier;
-
-/// Pares descartados por el usuario ("no son la misma persona"). Solo aditivo.
-pub(crate) const SQL_DUPLICADOS_DESCARTADOS: &str = r#"
-CREATE TABLE IF NOT EXISTS public.empleados_duplicados_descartados (
-    id uuid PRIMARY KEY DEFAULT uuidv7(),
-    id_cliente uuid NOT NULL REFERENCES public.clientes(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    id_empleado_a uuid NOT NULL REFERENCES public.empleados(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    id_empleado_b uuid NOT NULL REFERENCES public.empleados(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    created_at timestamptz DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_empleados_duplicados_descartados UNIQUE (id_empleado_a, id_empleado_b)
-);
-CREATE INDEX IF NOT EXISTS idx_empleados_duplicados_descartados_cliente ON public.empleados_duplicados_descartados(id_cliente);
-"#;
 
 /// Columnas comparadas para decidir si dos liquidaciones del mismo periodo son la misma.
 const DET_COLS: &str = "clave, fecha, dias, sdi, lic, inc, aus, cf, exc_pat, exc_obr, pd_pat, pd_obr, \
@@ -133,9 +120,9 @@ pub fn listar_posibles_duplicados<C: GenericClient>(client: &mut C, id_cliente: 
     let filas = client
         .query(
             "SELECT e.id, COALESCE(e.nombre, ''), COALESCE(BTRIM(e.nss), ''), COALESCE(BTRIM(e.rfc), ''), COALESCE(BTRIM(e.curp), ''),
-                    (SELECT COUNT(*) FROM public.liquidaciones l WHERE l.id_empleado = e.id),
-                    (SELECT COUNT(*) FROM public.nominas n WHERE n.id_empleado = e.id)
-             FROM public.empleados e WHERE e.id_cliente = $1",
+                    (SELECT COUNT(*) FROM liquidaciones l WHERE l.id_empleado = e.id),
+                    (SELECT COUNT(*) FROM nominas n WHERE n.id_empleado = e.id)
+             FROM empleados e WHERE e.id_cliente = $1",
             &[&id_cliente],
         )
         .map_err(|e| format!("Error consultando empleados: {}", format_pg_error(&e)))?;
@@ -162,7 +149,7 @@ pub fn listar_posibles_duplicados<C: GenericClient>(client: &mut C, id_cliente: 
     }
     let descartados: HashSet<(Uuid, Uuid)> = client
         .query(
-            "SELECT id_empleado_a, id_empleado_b FROM public.empleados_duplicados_descartados WHERE id_cliente = $1",
+            "SELECT id_empleado_a, id_empleado_b FROM empleados_duplicados_descartados WHERE id_cliente = $1",
             &[&id_cliente],
         )
         .map(|rows| rows.iter().map(|r| par_ordenado(r.get(0), r.get(1))).collect())
@@ -177,7 +164,7 @@ pub fn listar_posibles_duplicados<C: GenericClient>(client: &mut C, id_cliente: 
 pub fn cliente_de_revision<C: GenericClient>(client: &mut C, id_revision: Uuid) -> Result<Option<Uuid>, String> {
     client
         .query_opt(
-            "SELECT rp.id_cliente FROM public.revisiones r JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
+            "SELECT rp.id_cliente FROM revisiones r JOIN registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
             &[&id_revision],
         )
         .map(|r| r.map(|r| r.get(0)))
@@ -189,7 +176,7 @@ pub fn descartar_par<C: GenericClient>(client: &mut C, id_cliente: Uuid, a: Uuid
     let (x, y) = par_ordenado(a, b);
     client
         .execute(
-            "INSERT INTO public.empleados_duplicados_descartados (id_cliente, id_empleado_a, id_empleado_b)
+            "INSERT INTO empleados_duplicados_descartados (id_cliente, id_empleado_a, id_empleado_b)
              VALUES ($1, $2, $3) ON CONFLICT (id_empleado_a, id_empleado_b) DO NOTHING",
             &[&id_cliente, &x, &y],
         )
@@ -219,13 +206,13 @@ pub fn fusionar_empleados(client: &mut Client, origen: Uuid, destino: Uuid, moti
     if origen == destino {
         return Err("Elige dos empleados distintos.".to_string());
     }
-    let pg = |e: postgres::Error| format_pg_error(&e);
+    let pg = |e: crate::db::local::Error| format_pg_error(&e);
     let mut tx = client.transaction().map_err(pg)?;
     let mut resumen = ResumenFusion::default();
 
-    let leer = |tx: &mut postgres::Transaction, id: Uuid| -> Result<(String, Uuid, String), String> {
+    let leer = |tx: &mut crate::db::local::Transaction, id: Uuid| -> Result<(String, Uuid, String), String> {
         tx.query_opt(
-            "SELECT COALESCE(BTRIM(nss), ''), id_cliente, COALESCE(nombre, '') FROM public.empleados WHERE id = $1 FOR UPDATE",
+            "SELECT COALESCE(BTRIM(nss), ''), id_cliente, COALESCE(nombre, '') FROM empleados WHERE id = $1",
             &[&id],
         )
         .map_err(|e| format_pg_error(&e))?
@@ -241,7 +228,7 @@ pub fn fusionar_empleados(client: &mut Client, origen: Uuid, destino: Uuid, moti
     let liqs = tx
         .query(
             "SELECT id, id_registro_patronal, anio_periodo, mes_periodo_int, nombre_archivo, id_archivo, origen
-             FROM public.liquidaciones WHERE id_empleado = $1 ORDER BY anio_periodo, mes_periodo_int",
+             FROM liquidaciones WHERE id_empleado = $1 ORDER BY anio_periodo, mes_periodo_int",
             &[&origen],
         )
         .map_err(pg)?;
@@ -253,28 +240,31 @@ pub fn fusionar_empleados(client: &mut Client, origen: Uuid, destino: Uuid, moti
         let etiqueta = format!("{}-{:02}", anio.unwrap_or(0), mes.unwrap_or(0));
         let ld: Option<Uuid> = tx
             .query_opt(
-                "SELECT id FROM public.liquidaciones WHERE id_empleado = $1 AND id_registro_patronal = $2
+                "SELECT id FROM liquidaciones WHERE id_empleado = $1 AND id_registro_patronal = $2
                  AND anio_periodo IS NOT DISTINCT FROM $3 AND mes_periodo_int IS NOT DISTINCT FROM $4",
                 &[&destino, &rp, &anio, &mes],
             )
             .map_err(pg)?
             .map(|r| r.get(0));
         let Some(ld) = ld else {
-            tx.execute("UPDATE public.reportes_liquidaciones SET id_empleado = $1 WHERE id_liquidacion = $2", &[&destino, &lo])
+            tx.execute("UPDATE reportes_liquidaciones SET id_empleado = $1 WHERE id_liquidacion = $2", &[&destino, &lo])
                 .map_err(pg)?;
-            tx.execute("UPDATE public.liquidaciones SET id_empleado = $1 WHERE id = $2", &[&destino, &lo]).map_err(pg)?;
+            tx.execute("UPDATE liquidaciones SET id_empleado = $1 WHERE id = $2", &[&destino, &lo]).map_err(pg)?;
             resumen.liquidaciones_reasignadas += 1;
             continue;
         };
 
-        // Las obras se comparan por folio y días (el id del registro de obra cambia por revisión)
-        let vin = "(SELECT BTRIM(ro.numero), v.dias_registro_obra FROM public.vinculaciones_obras_liquidaciones v \
-                   JOIN public.registros_obras ro ON ro.id = v.id_registro_obra WHERE v.id_liquidacion = $X)";
-        let det = format!("(SELECT {} FROM public.detalles_liquidaciones WHERE id_liquidacion = $X)", DET_COLS);
+        // Las obras se comparan por folio y días (el id del registro de obra cambia por revisión).
+        // Diferencia de multiconjuntos (SQLite no tiene EXCEPT ALL): cada renglón como arreglo JSON, +1 de un
+        // lado y -1 del otro; un renglón con suma distinta de cero sobra en alguno de los dos.
+        let vin = "SELECT json_array(BTRIM(ro.numero), v.dias_registro_obra) AS r, $S AS s \
+                   FROM vinculaciones_obras_liquidaciones v \
+                   JOIN registros_obras ro ON ro.id = v.id_registro_obra WHERE v.id_liquidacion = $X";
+        let det = format!("SELECT json_array({}) AS r, $S AS s FROM detalles_liquidaciones WHERE id_liquidacion = $X", DET_COLS);
         for (nombre, sub) in [("los importes (detalles)", det.as_str()), ("las obras vinculadas", vin)] {
-            let a = sub.replace("$X", "$1");
-            let b = sub.replace("$X", "$2");
-            let sql = format!("SELECT COUNT(*) FROM (({a} EXCEPT ALL {b}) UNION ALL ({b} EXCEPT ALL {a})) d");
+            let a = sub.replace("$X", "$1").replace("$S", "1");
+            let b = sub.replace("$X", "$2").replace("$S", "-1");
+            let sql = format!("SELECT COUNT(*) FROM (SELECT r FROM ({a} UNION ALL {b}) GROUP BY r HAVING SUM(s) <> 0) d");
             let dif: i64 = tx.query_one(sql.as_str(), &[&lo, &ld]).map_err(pg)?.get(0);
             if dif > 0 {
                 return Err(format!(
@@ -288,56 +278,56 @@ pub fn fusionar_empleados(client: &mut Client, origen: Uuid, destino: Uuid, moti
         let id_arch: Option<Uuid> = l.get(5);
         let orig: Option<String> = l.get(6);
         tx.execute(
-            "UPDATE public.liquidaciones SET nombre_archivo = $1, id_archivo = $2, origen = $3 WHERE id = $4",
+            "UPDATE liquidaciones SET nombre_archivo = $1, id_archivo = $2, origen = $3 WHERE id = $4",
             &[&arch, &id_arch, &orig, &ld],
         )
         .map_err(pg)?;
-        tx.execute("DELETE FROM public.vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1", &[&ld]).map_err(pg)?;
-        tx.execute("UPDATE public.vinculaciones_obras_liquidaciones SET id_liquidacion = $1 WHERE id_liquidacion = $2", &[&ld, &lo])
+        tx.execute("DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1", &[&ld]).map_err(pg)?;
+        tx.execute("UPDATE vinculaciones_obras_liquidaciones SET id_liquidacion = $1 WHERE id_liquidacion = $2", &[&ld, &lo])
             .map_err(pg)?;
         let filas = tx
-            .query("SELECT id, id_revision FROM public.reportes_liquidaciones WHERE id_liquidacion = $1", &[&lo])
+            .query("SELECT id, id_revision FROM reportes_liquidaciones WHERE id_liquidacion = $1", &[&lo])
             .map_err(pg)?;
         for f in filas {
             let rl: Uuid = f.get(0);
             let rev: Option<Uuid> = f.get(1);
             let existe = tx
                 .query_opt(
-                    "SELECT 1 FROM public.reportes_liquidaciones WHERE id_liquidacion = $1 AND id_revision IS NOT DISTINCT FROM $2",
+                    "SELECT 1 FROM reportes_liquidaciones WHERE id_liquidacion = $1 AND id_revision IS NOT DISTINCT FROM $2",
                     &[&ld, &rev],
                 )
                 .map_err(pg)?
                 .is_some();
             if existe {
-                tx.execute("DELETE FROM public.reportes_liquidaciones WHERE id = $1", &[&rl]).map_err(pg)?;
+                tx.execute("DELETE FROM reportes_liquidaciones WHERE id = $1", &[&rl]).map_err(pg)?;
             } else {
                 tx.execute(
-                    "UPDATE public.reportes_liquidaciones SET id_liquidacion = $1, id_empleado = $2 WHERE id = $3",
+                    "UPDATE reportes_liquidaciones SET id_liquidacion = $1, id_empleado = $2 WHERE id = $3",
                     &[&ld, &destino, &rl],
                 )
                 .map_err(pg)?;
             }
         }
-        tx.execute("DELETE FROM public.liquidaciones WHERE id = $1", &[&lo]).map_err(pg)?;
+        tx.execute("DELETE FROM liquidaciones WHERE id = $1", &[&lo]).map_err(pg)?;
         resumen.liquidaciones_unificadas += 1;
     }
 
     // Nóminas y su papel de trabajo
     resumen.nominas_reasignadas = tx
-        .execute("UPDATE public.nominas SET id_empleado = $1 WHERE id_empleado = $2", &[&destino, &origen])
+        .execute("UPDATE nominas SET id_empleado = $1 WHERE id_empleado = $2", &[&destino, &origen])
         .map_err(pg)?;
-    tx.execute("UPDATE public.reportes_nominas SET id_empleado = $1 WHERE id_empleado = $2", &[&destino, &origen])
+    tx.execute("UPDATE reportes_nominas SET id_empleado = $1 WHERE id_empleado = $2", &[&destino, &origen])
         .map_err(pg)?;
     // Filas de reporte que aún apunten al origen (sin liquidación)
-    tx.execute("UPDATE public.reportes_liquidaciones SET id_empleado = $1 WHERE id_empleado = $2", &[&destino, &origen])
+    tx.execute("UPDATE reportes_liquidaciones SET id_empleado = $1 WHERE id_empleado = $2", &[&destino, &origen])
         .map_err(pg)?;
     // NSS alternos del origen y el propio NSS del origen
-    tx.execute("UPDATE public.empleados_nss_equivalencias SET id_empleado = $1 WHERE id_empleado = $2", &[&destino, &origen])
+    tx.execute("UPDATE empleados_nss_equivalencias SET id_empleado = $1 WHERE id_empleado = $2", &[&destino, &origen])
         .map_err(pg)?;
     if nss_o.len() == 11 && nss_o.chars().all(|c| c.is_ascii_digit()) {
         let n = tx
             .execute(
-                "INSERT INTO public.empleados_nss_equivalencias (id_cliente, nss_alterno, id_empleado, motivo)
+                "INSERT INTO empleados_nss_equivalencias (id_cliente, nss_alterno, id_empleado, motivo)
                  VALUES ($1, $2, $3, $4) ON CONFLICT (id_cliente, nss_alterno) DO UPDATE SET id_empleado = EXCLUDED.id_empleado",
                 &[&cli_d, &nss_o, &destino, &motivo],
             )
@@ -347,19 +337,19 @@ pub fn fusionar_empleados(client: &mut Client, origen: Uuid, destino: Uuid, moti
 
     // Completar datos vacíos del destino con los del origen, y borrar el origen
     tx.execute(
-        r#"UPDATE public.empleados d SET
+        r#"UPDATE empleados AS d SET
               rfc = CASE WHEN (d.rfc IS NULL OR BTRIM(d.rfc) = '' OR BTRIM(d.rfc) IN ('XAXX010101000', 'XEXX010101000'))
                          AND LENGTH(BTRIM(o.rfc)) = 13 AND BTRIM(o.rfc) NOT IN ('XAXX010101000', 'XEXX010101000')
                          THEN o.rfc ELSE d.rfc END,
               curp = CASE WHEN (d.curp IS NULL OR BTRIM(d.curp) = '') AND LENGTH(BTRIM(o.curp)) = 18 THEN o.curp ELSE d.curp END
-           FROM public.empleados o
+           FROM empleados o
            WHERE d.id = $1 AND o.id = $2"#,
         &[&destino, &origen],
     )
     .map_err(pg)?;
-    tx.execute("DELETE FROM public.empleados_duplicados_descartados WHERE id_empleado_a = $1 OR id_empleado_b = $1", &[&origen])
+    tx.execute("DELETE FROM empleados_duplicados_descartados WHERE id_empleado_a = $1 OR id_empleado_b = $1", &[&origen])
         .map_err(pg)?;
-    tx.execute("DELETE FROM public.empleados WHERE id = $1", &[&origen]).map_err(pg)?;
+    tx.execute("DELETE FROM empleados WHERE id = $1", &[&origen]).map_err(pg)?;
 
     tx.commit().map_err(pg)?;
     Ok(resumen)

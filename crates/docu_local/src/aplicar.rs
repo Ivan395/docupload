@@ -174,6 +174,7 @@ pub async fn aplicar_cambio(
 /// - Si `servidor` no existe en local: se cambia el id (ON UPDATE CASCADE mueve a los hijos).
 /// - Si ya existe: se mueven los hijos (los que chocarían por un índice único se quedan con la versión del
 ///   servidor) y se borra la fila local.
+///
 /// También se reescriben las entradas pendientes de la cola de salida.
 pub async fn fusionar_local(con: &mut SqliteConnection, t: &Tabla, local: &Uuid, servidor: &Uuid) -> Resultado<()> {
     if local == servidor {

@@ -34,13 +34,11 @@ impl RutasPerfil {
 
     /// Raíz predeterminada del usuario actual (o la portable si existe la marca junto al ejecutable).
     pub fn predeterminada() -> Self {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if dir.join(MARCA_PORTABLE).exists() {
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+                && dir.join(MARCA_PORTABLE).exists() {
                     return RutasPerfil::new(dir.join("data"));
                 }
-            }
-        }
         RutasPerfil::new(data_dir())
     }
 

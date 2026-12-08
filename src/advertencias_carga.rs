@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use postgres::GenericClient;
+use crate::db::local::GenericClient;
 use uuid::Uuid;
 
 use crate::validation::{clean_alphanumeric_input, cross_validate_rfc_curp, is_generic_sat_identifier, validate_curp, validate_rfc};
@@ -218,10 +218,10 @@ pub fn cargar_catalogo<C: GenericClient>(client: &mut C, id_revision: Uuid) -> R
     let filas = client
         .query(
             "SELECT e.id, COALESCE(e.nombre, ''), COALESCE(BTRIM(e.nss), ''), COALESCE(BTRIM(e.rfc), ''), COALESCE(BTRIM(e.curp), '')
-             FROM public.empleados e
+             FROM empleados e
              WHERE e.id_cliente = (
-                SELECT rp.id_cliente FROM public.revisiones r
-                JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal
+                SELECT rp.id_cliente FROM revisiones r
+                JOIN registros_patronales rp ON rp.id = r.id_registro_patronal
                 WHERE r.id = $1)",
             &[&id_revision],
         )
@@ -239,10 +239,10 @@ pub fn cargar_catalogo<C: GenericClient>(client: &mut C, id_revision: Uuid) -> R
     // La tabla de equivalencias puede no existir en bases antiguas: si falla, se ignora.
     let alternos = client
         .query(
-            "SELECT eq.nss_alterno, eq.id_empleado FROM public.empleados_nss_equivalencias eq
+            "SELECT eq.nss_alterno, eq.id_empleado FROM empleados_nss_equivalencias eq
              WHERE eq.id_cliente = (
-                SELECT rp.id_cliente FROM public.revisiones r
-                JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal
+                SELECT rp.id_cliente FROM revisiones r
+                JOIN registros_patronales rp ON rp.id = r.id_registro_patronal
                 WHERE r.id = $1)",
             &[&id_revision],
         )

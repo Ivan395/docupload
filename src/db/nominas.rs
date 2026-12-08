@@ -1,5 +1,5 @@
 use chrono::Utc;
-use postgres::{Client, Transaction};
+use crate::db::local::{Client, Transaction};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -47,7 +47,7 @@ fn resolve_company_context(
     // Destino explícito de la UI: el registro patronal manda (cliente derivado de él).
     if let Some(rp) = destino.id_registro_patronal {
         let row_opt = tx.query_opt(
-            "SELECT id_cliente FROM public.registros_patronales WHERE id = $1",
+            "SELECT id_cliente FROM registros_patronales WHERE id = $1",
             &[&rp],
         )?;
         return match row_opt {
@@ -62,7 +62,7 @@ fn resolve_company_context(
     // Solo revisión: cliente y registro patronal se leen de la propia revisión.
     if let Some(rev) = destino.id_revision {
         let row_opt = tx.query_opt(
-            "SELECT rp.id_cliente, r.id_registro_patronal FROM public.revisiones r JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
+            "SELECT rp.id_cliente, r.id_registro_patronal FROM revisiones r JOIN registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
             &[&rev],
         )?;
         return match row_opt {
@@ -81,7 +81,7 @@ fn resolve_company_context(
     let mut cliente_id: Option<Uuid> = None;
     if let Some(ref rfc) = rfc_patron {
         let row_opt = tx.query_opt(
-            "SELECT id FROM public.clientes WHERE rfc = $1 LIMIT 1",
+            "SELECT id FROM clientes WHERE rfc = $1 LIMIT 1",
             &[rfc],
         )?;
         if let Some(row) = row_opt {
@@ -91,7 +91,7 @@ fn resolve_company_context(
 
     if cliente_id.is_none() {
         let row_opt = tx.query_opt(
-            "SELECT id FROM public.clientes WHERE nombre = $1 LIMIT 1",
+            "SELECT id FROM clientes WHERE nombre = $1 LIMIT 1",
             &[&nombre_emisor_upper],
         )?;
         if let Some(row) = row_opt {
@@ -106,7 +106,7 @@ fn resolve_company_context(
             let rfc_val = truncate_str(rfc_patron.as_deref(), 13);
             let row = tx.query_one(
                 r#"
-                INSERT INTO public.clientes (id, nombre, razon_social, rfc)
+                INSERT INTO clientes (id, nombre, razon_social, rfc)
                 VALUES ($1, $2, $3, $4)
                 ON CONFLICT (nombre) DO UPDATE SET razon_social = EXCLUDED.razon_social
                 RETURNING id
@@ -121,7 +121,7 @@ fn resolve_company_context(
     let raw_reg = key.registro_patronal.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase();
     let reg_11: String = raw_reg.chars().take(11).collect();
     let reg_id_opt = tx.query_opt(
-        "SELECT id FROM public.registros_patronales WHERE id_cliente = $1 AND registro = $2 LIMIT 1",
+        "SELECT id FROM registros_patronales WHERE id_cliente = $1 AND registro = $2 LIMIT 1",
         &[&id_cliente, &reg_11],
     )?;
 
@@ -131,7 +131,7 @@ fn resolve_company_context(
             let new_id = Uuid::now_v7();
             let row = tx.query_one(
                 r#"
-                INSERT INTO public.registros_patronales (id, id_cliente, registro)
+                INSERT INTO registros_patronales (id, id_cliente, registro)
                 VALUES ($1, $2, $3)
                 ON CONFLICT (id_cliente, registro) DO UPDATE SET registro = EXCLUDED.registro
                 RETURNING id
@@ -173,7 +173,7 @@ fn save_single_nomina_tx(
     if let Some(uuid_timbre) = timbre_uuid_parsed {
         let ya_existe: bool = tx
             .query_opt(
-                "SELECT 1 FROM public.nominas WHERE timbre_uuid = $1 LIMIT 1",
+                "SELECT 1 FROM nominas WHERE timbre_uuid = $1 LIMIT 1",
                 &[&uuid_timbre],
             )?
             .is_some();
@@ -246,10 +246,10 @@ fn save_single_nomina_tx(
             // Un NSS alterno registrado en empleados_nss_equivalencias gana sobre el NSS propio
             let row = tx.query_opt(
                 "SELECT id FROM ( \
-                     SELECT eq.id_empleado AS id, 0 AS prioridad FROM public.empleados_nss_equivalencias eq \
+                     SELECT eq.id_empleado AS id, 0 AS prioridad FROM empleados_nss_equivalencias eq \
                      WHERE eq.id_cliente = $1 AND eq.nss_alterno = $2 \
                      UNION ALL \
-                     SELECT id, 1 FROM public.empleados WHERE id_cliente = $1 AND nss = $2 \
+                     SELECT id, 1 FROM empleados WHERE id_cliente = $1 AND nss = $2 \
                  ) t ORDER BY prioridad LIMIT 1",
                 &[&id_cliente, &truncate_str(Some(nss), 11)],
             )?;
@@ -262,7 +262,7 @@ fn save_single_nomina_tx(
         if let Some(ref curp) = emp_curp {
             if !curp.is_empty() && !crate::validation::is_generic_sat_identifier(curp) {
                 let row = tx.query_opt(
-                    "SELECT id FROM public.empleados WHERE id_cliente = $1 AND curp = $2 LIMIT 1",
+                    "SELECT id FROM empleados WHERE id_cliente = $1 AND curp = $2 LIMIT 1",
                     &[&id_cliente, &truncate_str(Some(curp), 18)],
                 )?;
                 if let Some(r) = row {
@@ -275,7 +275,7 @@ fn save_single_nomina_tx(
         if let Some(ref rfc) = emp_rfc {
             if !rfc.is_empty() && !crate::validation::is_generic_sat_identifier(rfc) {
                 let row = tx.query_opt(
-                    "SELECT id FROM public.empleados WHERE id_cliente = $1 AND rfc = $2 LIMIT 1",
+                    "SELECT id FROM empleados WHERE id_cliente = $1 AND rfc = $2 LIMIT 1",
                     &[&id_cliente, &truncate_str(Some(rfc), 13)],
                 )?;
                 if let Some(r) = row {
@@ -287,7 +287,7 @@ fn save_single_nomina_tx(
     if empleado_id.is_none() {
         if let Some(ref nom) = emp_nombre {
             let row = tx.query_opt(
-                "SELECT id FROM public.empleados WHERE id_cliente = $1 AND nombre = $2 LIMIT 1",
+                "SELECT id FROM empleados WHERE id_cliente = $1 AND nombre = $2 LIMIT 1",
                 &[&id_cliente, &truncate_str(Some(nom), 100)],
             )?;
             if let Some(r) = row {
@@ -300,25 +300,25 @@ fn save_single_nomina_tx(
         Some(id) => {
             tx.execute(
                 r#"
-                UPDATE public.empleados
-                SET nombre = COALESCE(NULLIF(TRIM(public.empleados.nombre), ''), $2),
+                UPDATE empleados
+                SET nombre = COALESCE(NULLIF(TRIM(empleados.nombre), ''), $2),
                     rfc = CASE
-                        WHEN public.empleados.rfc IS NOT NULL
-                             AND TRIM(public.empleados.rfc) <> ''
-                             AND TRIM(public.empleados.rfc) <> 'XAXX010101000'
-                             AND LENGTH(TRIM(public.empleados.rfc)) = 13
-                        THEN public.empleados.rfc
+                        WHEN empleados.rfc IS NOT NULL
+                             AND TRIM(empleados.rfc) <> ''
+                             AND TRIM(empleados.rfc) <> 'XAXX010101000'
+                             AND LENGTH(TRIM(empleados.rfc)) = 13
+                        THEN empleados.rfc
                         ELSE $3
                     END,
                     curp = CASE
-                        WHEN public.empleados.curp IS NOT NULL
-                             AND TRIM(public.empleados.curp) <> ''
-                             AND TRIM(public.empleados.curp) <> 'XAXX010101000'
-                             AND LENGTH(TRIM(public.empleados.curp)) = 18
-                        THEN public.empleados.curp
+                        WHEN empleados.curp IS NOT NULL
+                             AND TRIM(empleados.curp) <> ''
+                             AND TRIM(empleados.curp) <> 'XAXX010101000'
+                             AND LENGTH(TRIM(empleados.curp)) = 18
+                        THEN empleados.curp
                         ELSE $4
                     END,
-                    nss = COALESCE(NULLIF(TRIM(public.empleados.nss), ''), $5)
+                    nss = COALESCE(NULLIF(TRIM(empleados.nss), ''), $5)
                 WHERE id = $1
                 "#,
                 &[
@@ -335,7 +335,7 @@ fn save_single_nomina_tx(
             let new_id = Uuid::now_v7();
             let row = tx.query_one(
                 r#"
-                INSERT INTO public.empleados (id, id_cliente, nombre, rfc, curp, nss)
+                INSERT INTO empleados (id, id_cliente, nombre, rfc, curp, nss)
                 VALUES ($1, $2, $3, $4, $5, $6)
                 RETURNING id
                 "#,
@@ -358,7 +358,7 @@ fn save_single_nomina_tx(
     let fecha_emision = emp.cfdi.fecha_emision.unwrap_or_else(Utc::now);
     tx.execute(
         r#"
-        INSERT INTO public.cfdis (
+        INSERT INTO cfdis (
             id, version_cfdi, fecha_emision, numero_certificado, moneda, tipo_comprobante,
             exportacion, metodo_pago, serie, folio, lugar_expedicion, subtotal, descuento, total
         ) VALUES (
@@ -401,7 +401,7 @@ fn save_single_nomina_tx(
                 Some(cid) => cid,
                 None => {
                     let opt = tx.query_opt(
-                        "SELECT id FROM public.conceptos_cfdis WHERE clave_prod_serv = $1 AND descripcion = $2 LIMIT 1",
+                        "SELECT id FROM conceptos_cfdis WHERE clave_prod_serv = $1 AND descripcion = $2 LIMIT 1",
                         &[cps, ds],
                     )?;
                     let final_id = match opt {
@@ -410,7 +410,7 @@ fn save_single_nomina_tx(
                             let cid = Uuid::now_v7();
                             let r = tx.query_one(
                                 r#"
-                                INSERT INTO public.conceptos_cfdis (id, clave_prod_serv, clave_unidad, descripcion)
+                                INSERT INTO conceptos_cfdis (id, clave_prod_serv, clave_unidad, descripcion)
                                 VALUES ($1, $2, $3, $4)
                                 RETURNING id
                                 "#,
@@ -427,7 +427,7 @@ fn save_single_nomina_tx(
             let cid = Uuid::now_v7();
             let r = tx.query_one(
                 r#"
-                INSERT INTO public.conceptos_cfdis (id, clave_prod_serv, clave_unidad, descripcion)
+                INSERT INTO conceptos_cfdis (id, clave_prod_serv, clave_unidad, descripcion)
                 VALUES ($1, $2, $3, $4)
                 RETURNING id
                 "#,
@@ -439,7 +439,7 @@ fn save_single_nomina_tx(
         let id_lista = Uuid::now_v7();
         tx.execute(
             r#"
-            INSERT INTO public.lista_conceptos_cfdis (
+            INSERT INTO lista_conceptos_cfdis (
                 id, id_cfdi, id_concepto_cfdi, cantidad, valor_unitario, importe, descuento, objeto_imp
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8
@@ -462,7 +462,7 @@ fn save_single_nomina_tx(
     let id_contrato = Uuid::now_v7();
     tx.execute(
         r#"
-        INSERT INTO public.contratos (
+        INSERT INTO contratos (
             id, id_cfdi, domicilio_fiscal, regimen_fiscal, uso_cfdi, fecha_inicio_relacion_laboral,
             antiguedad, cod_antiguedad, tipo_contrato, es_sindicalizado, tipo_jornada, tipo_regimen,
             num_empleado, departamento, puesto, riesgo_puesto, periodicidad_pago, clave_entidad_federativa
@@ -508,7 +508,7 @@ fn save_single_nomina_tx(
 
     tx.execute(
         r#"
-        INSERT INTO public.nominas (
+        INSERT INTO nominas (
             id, id_cfdi, id_registro_patronal, id_revision, id_empleado, version_nomina, tipo_nomina, fecha_pago,
             fecha_inicial_pago, fecha_final_pago, num_dias_pagados, total_sueldos, total_gravado,
             total_exento, total_otras_deducciones, total_impuestos_retenidos,
@@ -558,7 +558,7 @@ fn save_single_nomina_tx(
     if id_revision.is_some() {
         tx.execute(
             r#"
-            INSERT INTO public.reportes_nominas (
+            INSERT INTO reportes_nominas (
                 id, id_nomina, id_registro_patronal, id_revision, id_empleado, version_nomina, tipo_nomina, fecha_pago,
                 fecha_inicial_pago, fecha_final_pago, num_dias_pagados, total_sueldos, total_gravado,
                 total_exento, total_otras_deducciones, total_impuestos_retenidos,
@@ -607,7 +607,7 @@ fn save_single_nomina_tx(
     let stmt_det = if !emp.detalles_nomina.is_empty() {
         Some(tx.prepare(
             r#"
-            INSERT INTO public.detalles_nominas (
+            INSERT INTO detalles_nominas (
                 id, id_nomina, id_concepto, clave, concepto, importe_gravado, importe_exento, importe
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8
@@ -622,7 +622,7 @@ fn save_single_nomina_tx(
     let stmt_rep_det = if id_revision.is_some() && !emp.detalles_nomina.is_empty() {
         Some(tx.prepare(
             r#"
-            INSERT INTO public.reportes_detalles_nominas (
+            INSERT INTO reportes_detalles_nominas (
                 id, id_reporte_nomina, id_concepto, clave, concepto, importe_gravado, importe_exento, importe
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8
@@ -640,7 +640,7 @@ fn save_single_nomina_tx(
             None => {
                 let cid = Uuid::now_v7();
                 let r = tx.query_one(
-                    "INSERT INTO public.tipos_conceptos (id, nombre) VALUES ($1, $2) ON CONFLICT (nombre) DO UPDATE SET nombre = EXCLUDED.nombre RETURNING id",
+                    "INSERT INTO tipos_conceptos (id, nombre) VALUES ($1, $2) ON CONFLICT (nombre) DO UPDATE SET nombre = EXCLUDED.nombre RETURNING id",
                     &[&cid, &truncate_str(Some(&cat_upper), 12)],
                 )?;
                 r.get(0)
@@ -665,7 +665,7 @@ fn save_single_nomina_tx(
             Some(id) => id,
             None => {
                 let opt_concepto = tx.query_opt(
-                    "SELECT id FROM public.conceptos WHERE id_tipo_concepto = $1 AND tipo = $2 LIMIT 1",
+                    "SELECT id FROM conceptos WHERE id_tipo_concepto = $1 AND tipo = $2 LIMIT 1",
                     &[&id_tipo_concepto, &tipo_sat_3],
                 )?;
                 let final_id = match opt_concepto {
@@ -674,7 +674,7 @@ fn save_single_nomina_tx(
                         let cid = Uuid::now_v7();
                         let r = tx.query_one(
                             r#"
-                            INSERT INTO public.conceptos (id, id_tipo_concepto, tipo, nombre)
+                            INSERT INTO conceptos (id, id_tipo_concepto, tipo, nombre)
                             VALUES ($1, $2, $3, $4)
                             ON CONFLICT (id_tipo_concepto, tipo) DO UPDATE SET nombre = EXCLUDED.nombre
                             RETURNING id
@@ -748,7 +748,7 @@ pub fn save_nominas_concurrent(
     // Pre-cache tipos_conceptos
     let mut tipo_concepto_cache: HashMap<String, Uuid> = HashMap::new();
     let rows = init_client
-        .query("SELECT id, TRIM(nombre) FROM public.tipos_conceptos", &[])
+        .query("SELECT id, TRIM(nombre) FROM tipos_conceptos", &[])
         .map_err(|e| format!("Error consultando tipos_conceptos: {}", e))?;
     for row in rows {
         let id: Uuid = row.get(0);
@@ -758,7 +758,7 @@ pub fn save_nominas_concurrent(
 
     // Pre-cache conceptos
     let conceptos_cache = Mutex::new(HashMap::new());
-    if let Ok(c_rows) = init_client.query("SELECT id, id_tipo_concepto, TRIM(tipo) FROM public.conceptos", &[]) {
+    if let Ok(c_rows) = init_client.query("SELECT id, id_tipo_concepto, TRIM(tipo) FROM conceptos", &[]) {
         let mut cache = conceptos_cache.lock().unwrap_or_else(|e| e.into_inner());
         for r in c_rows {
             let id: Uuid = r.get(0);
@@ -770,7 +770,7 @@ pub fn save_nominas_concurrent(
 
     // Pre-cache conceptos_cfdis
     let conceptos_cfdi_cache = Mutex::new(HashMap::new());
-    if let Ok(cc_rows) = init_client.query("SELECT id, TRIM(clave_prod_serv), TRIM(descripcion) FROM public.conceptos_cfdis", &[]) {
+    if let Ok(cc_rows) = init_client.query("SELECT id, TRIM(clave_prod_serv), TRIM(descripcion) FROM conceptos_cfdis", &[]) {
         let mut cache = conceptos_cfdi_cache.lock().unwrap_or_else(|e| e.into_inner());
         for r in cc_rows {
             let id: Uuid = r.get(0);
@@ -957,7 +957,7 @@ pub fn save_nominas_to_db(
 
     let mut tipo_concepto_cache: HashMap<String, Uuid> = HashMap::new();
     let rows = client
-        .query("SELECT id, TRIM(nombre) FROM public.tipos_conceptos", &[])
+        .query("SELECT id, TRIM(nombre) FROM tipos_conceptos", &[])
         .map_err(|e| format!("Error consultando tipos_conceptos: {}", e))?;
     for row in rows {
         let id: Uuid = row.get(0);
@@ -966,7 +966,7 @@ pub fn save_nominas_to_db(
     }
 
     let conceptos_cache = Mutex::new(HashMap::new());
-    if let Ok(c_rows) = client.query("SELECT id, id_tipo_concepto, TRIM(tipo) FROM public.conceptos", &[]) {
+    if let Ok(c_rows) = client.query("SELECT id, id_tipo_concepto, TRIM(tipo) FROM conceptos", &[]) {
         let mut cache = conceptos_cache.lock().unwrap_or_else(|e| e.into_inner());
         for r in c_rows {
             let id: Uuid = r.get(0);
@@ -977,7 +977,7 @@ pub fn save_nominas_to_db(
     }
 
     let conceptos_cfdi_cache = Mutex::new(HashMap::new());
-    if let Ok(cc_rows) = client.query("SELECT id, TRIM(clave_prod_serv), TRIM(descripcion) FROM public.conceptos_cfdis", &[]) {
+    if let Ok(cc_rows) = client.query("SELECT id, TRIM(clave_prod_serv), TRIM(descripcion) FROM conceptos_cfdis", &[]) {
         let mut cache = conceptos_cfdi_cache.lock().unwrap_or_else(|e| e.into_inner());
         for r in cc_rows {
             let id: Uuid = r.get(0);
@@ -1077,7 +1077,7 @@ pub struct ConteoNominasRevision {
 pub fn contar_nominas_de_revision(client: &mut Client, id_revision: Uuid) -> Result<ConteoNominasRevision, String> {
     let nominas: i64 = client
         .query_one(
-            "SELECT COUNT(*) FROM public.nominas WHERE id_revision = $1",
+            "SELECT COUNT(*) FROM nominas WHERE id_revision = $1",
             &[&id_revision],
         )
         .map_err(|e| format!("Error contando nóminas de la revisión: {}", e))?
@@ -1085,9 +1085,9 @@ pub fn contar_nominas_de_revision(client: &mut Client, id_revision: Uuid) -> Res
     let reportes: i64 = client
         .query_one(
             r#"
-            SELECT COUNT(*) FROM public.reportes_nominas
+            SELECT COUNT(*) FROM reportes_nominas
             WHERE id_revision = $1
-               OR id_nomina IN (SELECT id FROM public.nominas WHERE id_revision = $1)
+               OR id_nomina IN (SELECT id FROM nominas WHERE id_revision = $1)
             "#,
             &[&id_revision],
         )
@@ -1111,12 +1111,12 @@ pub fn delete_nominas_de_revision(client: &mut Client, id_revision: Uuid) -> Res
 
 /// Versión transaccional: ejecuta el borrado dentro de una transacción ya abierta (sin begin/commit).
 pub fn delete_nominas_de_revision_tx(
-    tx: &mut postgres::Transaction<'_>,
+    tx: &mut crate::db::local::Transaction<'_>,
     id_revision: Uuid,
 ) -> Result<u64, String> {
     let cfdis: Vec<Uuid> = tx
         .query(
-            "SELECT DISTINCT id_cfdi FROM public.nominas WHERE id_revision = $1 AND id_cfdi IS NOT NULL",
+            "SELECT DISTINCT id_cfdi FROM nominas WHERE id_revision = $1 AND id_cfdi IS NOT NULL",
             &[&id_revision],
         )
         .map_err(|e| format!("Error consultando CFDI de la revisión: {}", e))?
@@ -1128,7 +1128,7 @@ pub fn delete_nominas_de_revision_tx(
         Vec::new()
     } else {
         tx.query(
-            "SELECT DISTINCT id_concepto_cfdi FROM public.lista_conceptos_cfdis WHERE id_cfdi = ANY($1)",
+            "SELECT DISTINCT id_concepto_cfdi FROM lista_conceptos_cfdis WHERE id_cfdi IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&cfdis],
         )
         .map_err(|e| format!("Error consultando conceptos de CFDI: {}", e))?
@@ -1140,11 +1140,11 @@ pub fn delete_nominas_de_revision_tx(
     let rd = tx
         .execute(
             r#"
-            DELETE FROM public.reportes_detalles_nominas
+            DELETE FROM reportes_detalles_nominas
             WHERE id_reporte_nomina IN (
-                SELECT id FROM public.reportes_nominas
+                SELECT id FROM reportes_nominas
                 WHERE id_revision = $1
-                   OR id_nomina IN (SELECT id FROM public.nominas WHERE id_revision = $1)
+                   OR id_nomina IN (SELECT id FROM nominas WHERE id_revision = $1)
             )
             "#,
             &[&id_revision],
@@ -1153,21 +1153,21 @@ pub fn delete_nominas_de_revision_tx(
     let rn = tx
         .execute(
             r#"
-            DELETE FROM public.reportes_nominas
+            DELETE FROM reportes_nominas
             WHERE id_revision = $1
-               OR id_nomina IN (SELECT id FROM public.nominas WHERE id_revision = $1)
+               OR id_nomina IN (SELECT id FROM nominas WHERE id_revision = $1)
             "#,
             &[&id_revision],
         )
         .map_err(|e| format!("Error eliminando reportes_nominas: {}", e))?;
     let dn = tx
         .execute(
-            "DELETE FROM public.detalles_nominas WHERE id_nomina IN (SELECT id FROM public.nominas WHERE id_revision = $1)",
+            "DELETE FROM detalles_nominas WHERE id_nomina IN (SELECT id FROM nominas WHERE id_revision = $1)",
             &[&id_revision],
         )
         .map_err(|e| format!("Error eliminando detalles de nóminas: {}", e))?;
     let n = tx
-        .execute("DELETE FROM public.nominas WHERE id_revision = $1", &[&id_revision])
+        .execute("DELETE FROM nominas WHERE id_revision = $1", &[&id_revision])
         .map_err(|e| format!("Error eliminando nóminas: {}", e))?;
 
     // Purga de CFDI, contratos y conceptos de CFDI que quedaron sin referencias
@@ -1178,9 +1178,9 @@ pub fn delete_nominas_de_revision_tx(
         let lc = tx
             .execute(
                 r#"
-                DELETE FROM public.lista_conceptos_cfdis lc
-                WHERE lc.id_cfdi = ANY($1)
-                  AND NOT EXISTS (SELECT 1 FROM public.nominas n2 WHERE n2.id_cfdi = lc.id_cfdi)
+                DELETE FROM lista_conceptos_cfdis AS lc
+                WHERE lc.id_cfdi IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                  AND NOT EXISTS (SELECT 1 FROM nominas n2 WHERE n2.id_cfdi = lc.id_cfdi)
                 "#,
                 &[&cfdis],
             )
@@ -1188,9 +1188,9 @@ pub fn delete_nominas_de_revision_tx(
         let cc = tx
             .execute(
                 r#"
-                DELETE FROM public.conceptos_cfdis cc
-                WHERE cc.id = ANY($1)
-                  AND NOT EXISTS (SELECT 1 FROM public.lista_conceptos_cfdis lc WHERE lc.id_concepto_cfdi = cc.id)
+                DELETE FROM conceptos_cfdis AS cc
+                WHERE cc.id IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                  AND NOT EXISTS (SELECT 1 FROM lista_conceptos_cfdis lc WHERE lc.id_concepto_cfdi = cc.id)
                 "#,
                 &[&conceptos],
             )
@@ -1198,9 +1198,9 @@ pub fn delete_nominas_de_revision_tx(
         let ct = tx
             .execute(
                 r#"
-                DELETE FROM public.contratos ct
-                WHERE ct.id_cfdi = ANY($1)
-                  AND NOT EXISTS (SELECT 1 FROM public.nominas n WHERE n.id_cfdi = ct.id_cfdi)
+                DELETE FROM contratos AS ct
+                WHERE ct.id_cfdi IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                  AND NOT EXISTS (SELECT 1 FROM nominas n WHERE n.id_cfdi = ct.id_cfdi)
                 "#,
                 &[&cfdis],
             )
@@ -1208,9 +1208,9 @@ pub fn delete_nominas_de_revision_tx(
         let cf = tx
             .execute(
                 r#"
-                DELETE FROM public.cfdis cf
-                WHERE cf.id = ANY($1)
-                  AND NOT EXISTS (SELECT 1 FROM public.nominas n3 WHERE n3.id_cfdi = cf.id)
+                DELETE FROM cfdis AS cf
+                WHERE cf.id IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                  AND NOT EXISTS (SELECT 1 FROM nominas n3 WHERE n3.id_cfdi = cf.id)
                 "#,
                 &[&cfdis],
             )

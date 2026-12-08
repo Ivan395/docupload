@@ -478,11 +478,9 @@ pub fn registrar_perfil(dir: &DirMaquina, rutas: &RutasPerfil, dek: &Llave) -> R
     let archivo = dir.perfiles().join(nombre_registro(rutas));
     let (hm, hd) = (huella(&publica), huella_dek(dek));
     if let Some(r) = std::fs::read_to_string(&archivo).ok().and_then(|t| serde_json::from_str::<RegistroPerfil>(&t).ok())
-    {
-        if r.ruta == ruta && r.huella_maquina == hm && r.huella_dek == hd && r.uid == uid_actual() {
+        && r.ruta == ruta && r.huella_maquina == hm && r.huella_dek == hd && r.uid == uid_actual() {
             return Ok(false);
         }
-    }
     let registro = RegistroPerfil {
         version: VERSION_REGISTRO,
         ruta,

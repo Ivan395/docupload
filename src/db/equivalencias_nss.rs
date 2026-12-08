@@ -1,10 +1,10 @@
 //! Equivalencias de NSS: NSS alternos que la carga de cédulas y nóminas resuelve a un empleado
-//! existente (tabla `public.empleados_nss_equivalencias`, ver `schema::SQL_EQUIVALENCIAS_NSS`).
+//! existente (tabla `empleados_nss_equivalencias`).
 //!
 //! Caso típico: el IMSS reporta a un trabajador con un NSS distinto al del catálogo y el analista
 //! confirma que es la misma persona. Sin la equivalencia, cada carga crearía un empleado duplicado.
 
-use postgres::GenericClient;
+use crate::db::local::GenericClient;
 use uuid::Uuid;
 
 /// Fila de equivalencia lista para mostrarse.
@@ -46,7 +46,7 @@ pub fn listar_equivalencias<C: GenericClient>(
     let rows = client
         .query(
             "SELECT id, nss_alterno, COALESCE(motivo, ''), COALESCE(to_char(created_at, 'DD/MM/YYYY'), '') \
-             FROM public.empleados_nss_equivalencias WHERE id_empleado = $1 \
+             FROM empleados_nss_equivalencias WHERE id_empleado = $1 \
              ORDER BY created_at DESC, nss_alterno",
             &[&id_empleado],
         )
@@ -74,11 +74,11 @@ pub fn agregar_equivalencia<C: GenericClient>(
     motivo: &str,
 ) -> Result<String, String> {
     let nss = normalizar_nss_alterno(nss)?;
-    let pg = |e: postgres::Error| format!("Error registrando equivalencia de NSS: {}", crate::db::format_pg_error(&e));
+    let pg = |e: crate::db::local::Error| format!("Error registrando equivalencia de NSS: {}", crate::db::format_pg_error(&e));
 
     let emp = client
         .query_opt(
-            "SELECT id_cliente, COALESCE(BTRIM(nss), '') FROM public.empleados WHERE id = $1",
+            "SELECT id_cliente, COALESCE(BTRIM(nss), '') FROM empleados WHERE id = $1",
             &[&id_empleado],
         )
         .map_err(pg)?
@@ -91,8 +91,8 @@ pub fn agregar_equivalencia<C: GenericClient>(
 
     if let Some(otro) = client
         .query_opt(
-            "SELECT e.nombre, (SELECT COUNT(*) FROM public.liquidaciones l WHERE l.id_empleado = e.id) \
-             FROM public.empleados e WHERE e.id_cliente = $1 AND BTRIM(e.nss) = $2 AND e.id <> $3 LIMIT 1",
+            "SELECT e.nombre, (SELECT COUNT(*) FROM liquidaciones l WHERE l.id_empleado = e.id) \
+             FROM empleados e WHERE e.id_cliente = $1 AND BTRIM(e.nss) = $2 AND e.id <> $3 LIMIT 1",
             &[&id_cliente, &nss, &id_empleado],
         )
         .map_err(pg)?
@@ -108,8 +108,8 @@ pub fn agregar_equivalencia<C: GenericClient>(
 
     if let Some(dup) = client
         .query_opt(
-            "SELECT e.nombre, eq.id_empleado = $3 FROM public.empleados_nss_equivalencias eq \
-             JOIN public.empleados e ON e.id = eq.id_empleado \
+            "SELECT e.nombre, eq.id_empleado = $3 FROM empleados_nss_equivalencias eq \
+             JOIN empleados e ON e.id = eq.id_empleado \
              WHERE eq.id_cliente = $1 AND eq.nss_alterno = $2",
             &[&id_cliente, &nss, &id_empleado],
         )
@@ -128,7 +128,7 @@ pub fn agregar_equivalencia<C: GenericClient>(
     let motivo: Option<&str> = if motivo.is_empty() { None } else { Some(motivo) };
     client
         .execute(
-            "INSERT INTO public.empleados_nss_equivalencias (id_cliente, nss_alterno, id_empleado, motivo) \
+            "INSERT INTO empleados_nss_equivalencias (id_cliente, nss_alterno, id_empleado, motivo) \
              VALUES ($1, $2, $3, $4)",
             &[&id_cliente, &nss, &id_empleado, &motivo],
         )
@@ -139,7 +139,7 @@ pub fn agregar_equivalencia<C: GenericClient>(
 /// Quita una equivalencia. Devuelve false si ya no existía.
 pub fn eliminar_equivalencia<C: GenericClient>(client: &mut C, id: Uuid) -> Result<bool, String> {
     client
-        .execute("DELETE FROM public.empleados_nss_equivalencias WHERE id = $1", &[&id])
+        .execute("DELETE FROM empleados_nss_equivalencias WHERE id = $1", &[&id])
         .map(|n| n > 0)
         .map_err(|e| format!("Error quitando equivalencia de NSS: {}", crate::db::format_pg_error(&e)))
 }
@@ -168,12 +168,6 @@ mod tests {
                 return;
             }
         };
-        // DDL fuera de la transacción: CREATE INDEX IF NOT EXISTS toma un bloqueo compartido de la
-        // tabla aunque el índice exista y, dentro de transacciones concurrentes, provoca interbloqueos.
-        if let Err(e) = client.batch_execute(crate::db::schema::SQL_EQUIVALENCIAS_NSS) {
-            eprintln!("No se pudo asegurar la tabla de equivalencias (skipping): {}", e);
-            return;
-        }
         let mut tx = match client.transaction() {
             Ok(t) => t,
             Err(e) => {
@@ -184,14 +178,14 @@ mod tests {
 
         let id_cliente = Uuid::now_v7();
         tx.execute(
-            "INSERT INTO public.clientes (id, nombre) VALUES ($1, $2)",
+            "INSERT INTO clientes (id, nombre) VALUES ($1, $2)",
             &[&id_cliente, &format!("CLIENTE PRUEBA EQUIV {}", Uuid::now_v7())],
         )
         .expect("cliente de prueba");
         let (sergio, otro) = (Uuid::now_v7(), Uuid::now_v7());
         for (id, nombre, nss) in [(sergio, "PRUEBA SERGIO", "43816538771"), (otro, "PRUEBA OTRO", "43947909248")] {
             tx.execute(
-                "INSERT INTO public.empleados (id, id_cliente, nombre, nss) VALUES ($1, $2, $3, $4)",
+                "INSERT INTO empleados (id, id_cliente, nombre, nss) VALUES ($1, $2, $3, $4)",
                 &[&id, &id_cliente, &nombre, &nss],
             )
             .expect("empleado de prueba");

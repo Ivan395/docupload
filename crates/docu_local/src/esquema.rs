@@ -3,6 +3,7 @@
 //! - `migraciones/0001_esquema_base.sql` y `migraciones/tablas.json` se **generan** desde el esquema del
 //!   servidor (`scripts/servidor/generar_esquema_sqlite.py`): mismas tablas, columnas y UUID.
 //! - `migraciones/0002_sync_local.sql`: cola de salida, versiones por campo, reloj y `vault_objects`.
+//! - `migraciones/0003_reglas_locales.sql`: lo que hacían los disparadores BEFORE de PostgreSQL (7.4).
 //! - Los disparadores de captura se generan aquí desde el catálogo: `AFTER INSERT` (fila completa),
 //!   `AFTER UPDATE` (solo campos que cambiaron) y `AFTER DELETE`. Capturan también los cambios masivos y
 //!   las cascadas. Mientras se aplica una bajada (`sync_estado.aplicando_bajada = '1'`) no encolan nada.
@@ -20,6 +21,8 @@ pub const VERSION_ESQUEMA: i64 = 1;
 
 pub const SQL_BASE: &str = include_str!("../migraciones/0001_esquema_base.sql");
 pub const SQL_SYNC: &str = include_str!("../migraciones/0002_sync_local.sql");
+/// Reglas de los disparadores BEFORE de PostgreSQL (mayúsculas, RP de la obra). Van antes que los de captura.
+pub const SQL_REGLAS: &str = include_str!("../migraciones/0003_reglas_locales.sql");
 const CATALOGO_JSON: &str = include_str!("../migraciones/tablas.json");
 
 /// Columnas que no viajan en los `UPDATE` capturados (las mantiene cada lado).
@@ -209,6 +212,7 @@ pub async fn aplicar_esquema(con: &mut SqliteConnection, dispositivo: &uuid::Uui
     let mut tx = sqlx::Connection::begin(&mut *con).await?;
     sqlx::raw_sql(SQL_BASE).execute(&mut *tx).await?;
     sqlx::raw_sql(SQL_SYNC).execute(&mut *tx).await?;
+    sqlx::raw_sql(SQL_REGLAS).execute(&mut *tx).await?;
     sqlx::query("INSERT OR IGNORE INTO sync_reloj (id, ms, dispositivo) VALUES (1, 0, ?)")
         .bind(dispositivo.simple().to_string())
         .execute(&mut *tx)
@@ -321,6 +325,98 @@ mod tests {
         observar_hlc(p, "999999999999999-x").await.unwrap();
         let ms: i64 = sqlx::query_scalar("SELECT ms FROM sync_reloj").fetch_one(p).await.unwrap();
         assert_eq!(ms, 999_999_999_999_999);
+        base.cerrar().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reglas_locales_normalizan_y_la_cola_queda_en_orden() {
+        let (_d, base) = base_temporal().await;
+        let p = &base.escritura;
+        // `id` por defecto: UUIDv7 de 16 bytes.
+        let id_cliente: uuid::Uuid =
+            sqlx::query_scalar("INSERT INTO clientes (nombre, rfc, representante_legal) VALUES ('peña s.a.', 'peñ-850101 ab1', '  josé  ') RETURNING id")
+                .fetch_one(p)
+                .await
+                .unwrap();
+        assert_eq!(id_cliente.get_version_num(), 7);
+        let (nombre, rfc, rep): (String, String, String) =
+            sqlx::query_as("SELECT nombre, rfc, representante_legal FROM clientes WHERE id = ?").bind(id_cliente).fetch_one(p).await.unwrap();
+        assert_eq!((nombre.as_str(), rfc.as_str(), rep.as_str()), ("PEÑA S.A.", "PEÑ850101AB1", "JOSÉ"));
+        // La cola tiene primero el INSERT y después la corrección.
+        let ops: Vec<String> = sqlx::query_scalar("SELECT op FROM sync_salida WHERE tabla = 'clientes' ORDER BY seq").fetch_all(p).await.unwrap();
+        assert_eq!(ops, ["INSERT", "UPDATE"]);
+
+        // La obra toma el RP de su revisión.
+        let rp_a: uuid::Uuid = sqlx::query_scalar("INSERT INTO registros_patronales (id_cliente, registro) VALUES (?, 'a1-23') RETURNING id")
+            .bind(id_cliente).fetch_one(p).await.unwrap();
+        let rp_b: uuid::Uuid = sqlx::query_scalar("INSERT INTO registros_patronales (id_cliente, registro) VALUES (?, 'B999') RETURNING id")
+            .bind(id_cliente).fetch_one(p).await.unwrap();
+        let reg: String = sqlx::query_scalar("SELECT registro FROM registros_patronales WHERE id = ?").bind(rp_a).fetch_one(p).await.unwrap();
+        assert_eq!(reg, "A123");
+        let rev: uuid::Uuid = sqlx::query_scalar("INSERT INTO revisiones (id_registro_patronal, nombre) VALUES (?, 'rev ñ') RETURNING id")
+            .bind(rp_a).fetch_one(p).await.unwrap();
+        let obra: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin) VALUES (?, ?, 'ob-1', '2026-01-01', '2026-12-31') RETURNING id",
+        )
+        .bind(rev).bind(rp_b).fetch_one(p).await.unwrap();
+        let (rp, numero): (uuid::Uuid, String) =
+            sqlx::query_as("SELECT id_registro_patronal, numero FROM registros_obras WHERE id = ?").bind(obra).fetch_one(p).await.unwrap();
+        assert_eq!((rp, numero.as_str()), (rp_a, "OB-1"));
+        sqlx::query("UPDATE registros_obras SET id_registro_patronal = ? WHERE id = ?").bind(rp_b).bind(obra).execute(p).await.unwrap();
+        let rp: uuid::Uuid = sqlx::query_scalar("SELECT id_registro_patronal FROM registros_obras WHERE id = ?").bind(obra).fetch_one(p).await.unwrap();
+        assert_eq!(rp, rp_a);
+
+        // Al aplicar una bajada no se toca lo que llega.
+        fijar_estado(p, "aplicando_bajada", Some("1")).await.unwrap();
+        sqlx::query("UPDATE clientes SET nombre = 'remoto' WHERE id = ?").bind(id_cliente).execute(p).await.unwrap();
+        fijar_estado(p, "aplicando_bajada", None).await.unwrap();
+        let nombre: String = sqlx::query_scalar("SELECT nombre FROM clientes WHERE id = ?").bind(id_cliente).fetch_one(p).await.unwrap();
+        assert_eq!(nombre, "remoto");
+        base.cerrar().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn regla_tope_obra_marca_inconsistencias() {
+        let (_d, base) = base_temporal().await;
+        let p = &base.escritura;
+        let uno = |sql: &'static str| sqlx::query_scalar::<_, uuid::Uuid>(sql);
+        let cliente = uno("INSERT INTO clientes (nombre) VALUES ('C') RETURNING id").fetch_one(p).await.unwrap();
+        let rp = uno("INSERT INTO registros_patronales (id_cliente, registro) VALUES (?, 'R1') RETURNING id")
+            .bind(cliente).fetch_one(p).await.unwrap();
+        let rev = uno("INSERT INTO revisiones (id_registro_patronal, nombre) VALUES (?, 'REV') RETURNING id")
+            .bind(rp).fetch_one(p).await.unwrap();
+        let emp = uno("INSERT INTO empleados (id_cliente, nombre) VALUES (?, 'E') RETURNING id")
+            .bind(cliente).fetch_one(p).await.unwrap();
+        let obra = uno(
+            "INSERT INTO registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin) \
+             VALUES (?, ?, 'O1', '2025-01-10', '2025-12-31') RETURNING id",
+        )
+        .bind(rev).bind(rp).fetch_one(p).await.unwrap();
+        let rl = uno(
+            "INSERT INTO reportes_liquidaciones (id_revision, id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo) \
+             VALUES (?, ?, ?, 'ENERO', 1, 2025) RETURNING id",
+        )
+        .bind(rev).bind(rp).bind(emp).fetch_one(p).await.unwrap();
+        let tramo = uno(
+            "INSERT INTO reportes_detalles_liquidaciones (id_reporte_liquidacion, clave, fecha, dias, id_registro_obra, dias_registro_obra) \
+             VALUES (?, 'ALTA', '2025-01-01', 31, ?, 25) RETURNING id",
+        )
+        .bind(rl).bind(obra).fetch_one(p).await.unwrap();
+        let leer = || {
+            sqlx::query_as::<_, (bool, Option<String>)>(
+                "SELECT tiene_inconsistencia, observacion_validacion FROM reportes_detalles_liquidaciones WHERE id = ?",
+            )
+            .bind(tramo)
+            .fetch_one(p)
+        };
+        // La obra empieza el 10: 22 días de vigencia en enero.
+        assert_eq!(
+            leer().await.unwrap(),
+            (true, Some("Días de obra (25) exceden los días de vigencia de obra (22).".to_string()))
+        );
+        sqlx::query("UPDATE reportes_detalles_liquidaciones SET dias_registro_obra = 20 WHERE id = ?")
+            .bind(tramo).execute(p).await.unwrap();
+        assert_eq!(leer().await.unwrap(), (false, None));
         base.cerrar().await;
     }
 

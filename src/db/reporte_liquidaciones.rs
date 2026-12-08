@@ -1,5 +1,5 @@
 use chrono::{Datelike, NaiveDate};
-use postgres::{Client, Transaction};
+use crate::db::local::{Client, Transaction};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use uuid::Uuid;
@@ -183,7 +183,7 @@ pub struct ReporteLiquidacionSummaryDb {
     pub subtitle: String,
 }
 
-fn row_get_i16(r: &postgres::Row, idx: usize, default: i16) -> i16 {
+fn row_get_i16(r: &crate::db::local::Row, idx: usize, default: i16) -> i16 {
     if let Ok(v) = r.try_get::<_, i16>(idx) {
         return v;
     }
@@ -202,7 +202,7 @@ fn row_get_i16(r: &postgres::Row, idx: usize, default: i16) -> i16 {
     default
 }
 
-fn row_get_f64(r: &postgres::Row, idx: usize, default: f64) -> f64 {
+fn row_get_f64(r: &crate::db::local::Row, idx: usize, default: f64) -> f64 {
     if let Ok(v) = r.try_get::<_, f64>(idx) {
         return v;
     }
@@ -228,8 +228,8 @@ pub fn resolve_rp_context(
     let rev_row = client.query_opt(
         r#"
         SELECT r.id, r.id_registro_patronal, COALESCE(rp.registro, '')
-        FROM public.revisiones r
-        JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal
+        FROM revisiones r
+        JOIN registros_patronales rp ON rp.id = r.id_registro_patronal
         WHERE r.id = $1
         "#,
         &[&id_target],
@@ -243,7 +243,7 @@ pub fn resolve_rp_context(
     } else {
         // 2. Intentar como ID de registro patronal directo
         let rp_row = client.query_opt(
-            "SELECT id, COALESCE(registro, '') FROM public.registros_patronales WHERE id = $1",
+            "SELECT id, COALESCE(registro, '') FROM registros_patronales WHERE id = $1",
             &[&id_target],
         ).map_err(|e| format!("Error consultando registro patronal {}: {}", id_target, e))?;
 
@@ -260,7 +260,7 @@ pub fn resolve_rp_context(
     let mut all_rp_uuids = vec![id_rp];
     if !clean_reg.is_empty() {
         for r in client.query(
-            "SELECT id FROM public.registros_patronales WHERE UPPER(TRIM(registro)) = UPPER(TRIM($1)) OR id = $2",
+            "SELECT id FROM registros_patronales WHERE UPPER(TRIM(registro)) = UPPER(TRIM($1)) OR id = $2",
             &[&clean_reg, &id_rp],
         ).unwrap_or_default() {
             let u: Uuid = r.get(0);
@@ -280,8 +280,8 @@ pub fn resolve_rp_context_tx(
     let rev_row = tx.query_opt(
         r#"
         SELECT r.id, r.id_registro_patronal, COALESCE(rp.registro, '')
-        FROM public.revisiones r
-        JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal
+        FROM revisiones r
+        JOIN registros_patronales rp ON rp.id = r.id_registro_patronal
         WHERE r.id = $1
         "#,
         &[&id_target],
@@ -294,7 +294,7 @@ pub fn resolve_rp_context_tx(
         (Some(rev_id), rp_id, reg)
     } else {
         let rp_row = tx.query_opt(
-            "SELECT id, COALESCE(registro, '') FROM public.registros_patronales WHERE id = $1",
+            "SELECT id, COALESCE(registro, '') FROM registros_patronales WHERE id = $1",
             &[&id_target],
         ).map_err(|e| format!("Error consultando registro patronal {}: {}", id_target, e))?;
 
@@ -311,7 +311,7 @@ pub fn resolve_rp_context_tx(
     let mut all_rp_uuids = vec![id_rp];
     if !clean_reg.is_empty() {
         for r in tx.query(
-            "SELECT id FROM public.registros_patronales WHERE UPPER(TRIM(registro)) = UPPER(TRIM($1)) OR id = $2",
+            "SELECT id FROM registros_patronales WHERE UPPER(TRIM(registro)) = UPPER(TRIM($1)) OR id = $2",
             &[&clean_reg, &id_rp],
         ).unwrap_or_default() {
             let u: Uuid = r.get(0);
@@ -333,37 +333,37 @@ pub fn fetch_obras_for_revision(client: &mut Client, id_revision: Uuid) -> Resul
         SELECT ro.id, ro.numero, ro.tipo_obra, ro.fecha_inicio, ro.fecha_fin,
                COALESCE(ro.creado_usuario, false) AS creado_usuario,
                COALESCE(ro.monto, 0.0) AS monto
-        FROM public.registros_obras ro
+        FROM registros_obras ro
         WHERE ro.activa AND (
-            ($1::uuid IS NOT NULL AND (
+            ($1 IS NOT NULL AND (
                 ro.id_revision = $1
                 OR ro.id IN (
                     SELECT rdl.id_registro_obra
-                    FROM public.reportes_detalles_liquidaciones rdl
-                    JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+                    FROM reportes_detalles_liquidaciones rdl
+                    JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
                     WHERE rl.id_revision = $1 AND rdl.id_registro_obra IS NOT NULL
                 )
                 OR ro.id IN (
                     SELECT rvol.id_registro_obra
-                    FROM public.reportes_vinculaciones_obras_liquidaciones rvol
-                    JOIN public.reportes_liquidaciones rl ON rl.id = rvol.id_reporte_liquidacion
+                    FROM reportes_vinculaciones_obras_liquidaciones rvol
+                    JOIN reportes_liquidaciones rl ON rl.id = rvol.id_reporte_liquidacion
                     WHERE rl.id_revision = $1 AND rvol.id_registro_obra IS NOT NULL
                 )
             ))
             OR (
-                $1::uuid IS NULL AND (
-                    ro.id_registro_patronal = ANY($2)
+                $1 IS NULL AND (
+                    ro.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
                     OR ro.id IN (
                         SELECT rdl.id_registro_obra
-                        FROM public.reportes_detalles_liquidaciones rdl
-                        JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
-                        WHERE rl.id_registro_patronal = ANY($2) AND rdl.id_registro_obra IS NOT NULL
+                        FROM reportes_detalles_liquidaciones rdl
+                        JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+                        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2)) AND rdl.id_registro_obra IS NOT NULL
                     )
                     OR ro.id IN (
                         SELECT rvol.id_registro_obra
-                        FROM public.reportes_vinculaciones_obras_liquidaciones rvol
-                        JOIN public.reportes_liquidaciones rl ON rl.id = rvol.id_reporte_liquidacion
-                        WHERE rl.id_registro_patronal = ANY($2) AND rvol.id_registro_obra IS NOT NULL
+                        FROM reportes_vinculaciones_obras_liquidaciones rvol
+                        JOIN reportes_liquidaciones rl ON rl.id = rvol.id_reporte_liquidacion
+                        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2)) AND rvol.id_registro_obra IS NOT NULL
                     )
                 )
             )
@@ -412,37 +412,37 @@ pub fn fetch_all_obras_for_revision(client: &mut Client, id_revision: Uuid) -> R
         SELECT ro.id, ro.numero, ro.tipo_obra, ro.fecha_inicio, ro.fecha_fin,
                COALESCE(ro.creado_usuario, false) AS creado_usuario,
                COALESCE(ro.monto, 0.0) AS monto
-        FROM public.registros_obras ro
+        FROM registros_obras ro
         WHERE ro.activa AND (
-            ($1::uuid IS NOT NULL AND (
+            ($1 IS NOT NULL AND (
                 ro.id_revision = $1
                 OR ro.id IN (
                     SELECT rdl.id_registro_obra
-                    FROM public.reportes_detalles_liquidaciones rdl
-                    JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+                    FROM reportes_detalles_liquidaciones rdl
+                    JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
                     WHERE rl.id_revision = $1 AND rdl.id_registro_obra IS NOT NULL
                 )
                 OR ro.id IN (
                     SELECT rvol.id_registro_obra
-                    FROM public.reportes_vinculaciones_obras_liquidaciones rvol
-                    JOIN public.reportes_liquidaciones rl ON rl.id = rvol.id_reporte_liquidacion
+                    FROM reportes_vinculaciones_obras_liquidaciones rvol
+                    JOIN reportes_liquidaciones rl ON rl.id = rvol.id_reporte_liquidacion
                     WHERE rl.id_revision = $1 AND rvol.id_registro_obra IS NOT NULL
                 )
             ))
             OR (
-                $1::uuid IS NULL AND (
-                    ro.id_registro_patronal = ANY($2)
+                $1 IS NULL AND (
+                    ro.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
                     OR ro.id IN (
                         SELECT rdl.id_registro_obra
-                        FROM public.reportes_detalles_liquidaciones rdl
-                        JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
-                        WHERE rl.id_registro_patronal = ANY($2) AND rdl.id_registro_obra IS NOT NULL
+                        FROM reportes_detalles_liquidaciones rdl
+                        JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+                        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2)) AND rdl.id_registro_obra IS NOT NULL
                     )
                     OR ro.id IN (
                         SELECT rvol.id_registro_obra
-                        FROM public.reportes_vinculaciones_obras_liquidaciones rvol
-                        JOIN public.reportes_liquidaciones rl ON rl.id = rvol.id_reporte_liquidacion
-                        WHERE rl.id_registro_patronal = ANY($2) AND rvol.id_registro_obra IS NOT NULL
+                        FROM reportes_vinculaciones_obras_liquidaciones rvol
+                        JOIN reportes_liquidaciones rl ON rl.id = rvol.id_reporte_liquidacion
+                        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2)) AND rvol.id_registro_obra IS NOT NULL
                     )
                 )
             )
@@ -548,10 +548,10 @@ pub fn check_missing_cedulas_for_revision(
             COALESCE(ro.tipo_obra, '') AS tipo_obra,
             ro.fecha_inicio,
             ro.fecha_fin
-        FROM public.registros_obras ro
+        FROM registros_obras ro
         WHERE (
-            ($1::uuid IS NOT NULL AND ro.id_revision = $1)
-            OR ($1::uuid IS NULL AND ro.id_registro_patronal = ANY($2))
+            ($1 IS NOT NULL AND ro.id_revision = $1)
+            OR ($1 IS NULL AND ro.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2)))
         )
         AND COALESCE(ro.creado_usuario, false) = true
         AND ro.activa
@@ -601,7 +601,7 @@ pub fn check_missing_cedulas_for_revision(
     // 2. Consultar periodos disponibles en liquidaciones (usando mes_periodo_int numérico con fallback a mes_periodo)
     let avail_rows = client
         .query(
-            "SELECT DISTINCT mes_periodo_int, mes_periodo, anio_periodo FROM public.liquidaciones WHERE id_registro_patronal = ANY($1)",
+            "SELECT DISTINCT mes_periodo_int, mes_periodo, anio_periodo FROM liquidaciones WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&all_rp_uuids],
         )
         .map_err(|e| {
@@ -689,7 +689,7 @@ pub fn check_missing_cedulas_for_revision(
 
 
 /// Expresión SQL del mes normalizado (1..12) de `public.reportes_liquidaciones` (alias `rl`).
-const SQL_MES_RL: &str = "LEAST(GREATEST(COALESCE(NULLIF(rl.mes_periodo_int, 0), CASE UPPER(TRIM(rl.mes_periodo)) WHEN 'ENERO' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN 'MARZO' THEN 3 WHEN 'ABRIL' THEN 4 WHEN 'MAYO' THEN 5 WHEN 'JUNIO' THEN 6 WHEN 'JULIO' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN 'SEPTIEMBRE' THEN 9 WHEN 'OCTUBRE' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN 'DICIEMBRE' THEN 12 ELSE 1 END)::int, 1), 12)";
+const SQL_MES_RL: &str = "LEAST(GREATEST(COALESCE(NULLIF(rl.mes_periodo_int, 0), CASE UPPER(TRIM(rl.mes_periodo)) WHEN 'ENERO' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN 'MARZO' THEN 3 WHEN 'ABRIL' THEN 4 WHEN 'MAYO' THEN 5 WHEN 'JUNIO' THEN 6 WHEN 'JULIO' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN 'SEPTIEMBRE' THEN 9 WHEN 'OCTUBRE' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN 'DICIEMBRE' THEN 12 ELSE 1 END), 1), 12)";
 
 /// Condición SQL booleana: el mes (`anio`, `mes`, expresiones enteras) pertenece al universo de la
 /// revisión indicada por `rev`, que es una expresión SQL del id de revisión (p. ej. `"$3"` o
@@ -708,21 +708,21 @@ const SQL_MES_RL: &str = "LEAST(GREATEST(COALESCE(NULLIF(rl.mes_periodo_int, 0),
 /// Los marcadores son comentarios de bloque (`/* ... */`) y no de línea, para no depender de los saltos
 /// de línea del SQL que se envía.
 fn sql_en_universo(rev: &str, anio: &str, mes: &str) -> String {
-    let md = format!("MAKE_DATE(({anio})::int, ({mes})::int, 1)");
-    let fin_mes = format!("({md} + INTERVAL '1 month' - INTERVAL '1 day')::date");
+    let md = format!("MAKE_DATE(({anio}), ({mes}), 1)");
+    let fin_mes = format!("date({md}, '+1 month', '-1 day')");
     format!(
         r#"(
             /* en_periodo */
             CASE
-                WHEN (SELECT rv.periodo_inicio IS NOT NULL AND rv.periodo_fin IS NOT NULL FROM public.revisiones rv WHERE rv.id = {rev}) THEN
-                    {md} <= (SELECT rv.periodo_fin FROM public.revisiones rv WHERE rv.id = {rev})
-                    AND {fin_mes} >= (SELECT rv.periodo_inicio FROM public.revisiones rv WHERE rv.id = {rev})
+                WHEN (SELECT rv.periodo_inicio IS NOT NULL AND rv.periodo_fin IS NOT NULL FROM revisiones rv WHERE rv.id = {rev}) THEN
+                    {md} <= (SELECT rv.periodo_fin FROM revisiones rv WHERE rv.id = {rev})
+                    AND {fin_mes} >= (SELECT rv.periodo_inicio FROM revisiones rv WHERE rv.id = {rev})
                 ELSE true
             END
             AND
             /* en_obras */
             EXISTS (
-                SELECT 1 FROM public.registros_obras ro
+                SELECT 1 FROM registros_obras ro
                 WHERE ro.id_revision = {rev}
                   AND COALESCE(ro.creado_usuario, false) = true
                   AND ro.activa
@@ -745,10 +745,10 @@ pub fn reevaluar_universo_tx(
 
     let sql_marcar_fuera = format!(
         r#"
-        UPDATE public.reportes_liquidaciones rl
+        UPDATE reportes_liquidaciones AS rl
         SET estado = 'FUERA_PERIODO'
-        WHERE rl.id_registro_patronal = ANY($2)
-          AND ($1::uuid IS NULL OR rl.id_revision = $1)
+        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
+          AND ($1 IS NULL OR rl.id_revision = $1)
           AND rl.estado = 'ACTIVO'
           AND NOT {en_universo_rl}
         "#
@@ -760,8 +760,8 @@ pub fn reevaluar_universo_tx(
         let err_str = crate::db::schema::format_pg_error(&e);
         crate::app_logger::log_db_error(
             "UPDATE reportes_liquidaciones estado FUERA_PERIODO",
-            &["public.reportes_liquidaciones"],
-            "UPDATE public.reportes_liquidaciones SET estado = 'FUERA_PERIODO' WHERE ...",
+            &["reportes_liquidaciones"],
+            "UPDATE reportes_liquidaciones SET estado = 'FUERA_PERIODO' WHERE ...",
             &err_str,
         );
         format!(
@@ -772,10 +772,10 @@ pub fn reevaluar_universo_tx(
 
     let sql_reactivar = format!(
         r#"
-        UPDATE public.reportes_liquidaciones rl
+        UPDATE reportes_liquidaciones AS rl
         SET estado = 'ACTIVO'
-        WHERE rl.id_registro_patronal = ANY($2)
-          AND ($1::uuid IS NULL OR rl.id_revision = $1)
+        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
+          AND ($1 IS NULL OR rl.id_revision = $1)
           AND rl.estado = 'FUERA_PERIODO'
           AND {en_universo_rl}
         "#
@@ -787,8 +787,8 @@ pub fn reevaluar_universo_tx(
         let err_str = crate::db::schema::format_pg_error(&e);
         crate::app_logger::log_db_error(
             "UPDATE reportes_liquidaciones estado ACTIVO",
-            &["public.reportes_liquidaciones"],
-            "UPDATE public.reportes_liquidaciones SET estado = 'ACTIVO' WHERE ...",
+            &["reportes_liquidaciones"],
+            "UPDATE reportes_liquidaciones SET estado = 'ACTIVO' WHERE ...",
             &err_str,
         );
         format!(
@@ -816,7 +816,7 @@ pub fn reevaluar_universo_revision(client: &mut Client, id_revision: Uuid) -> Re
 pub fn revision_tiene_ro_usuario(client: &mut Client, id_revision: Uuid) -> Result<bool, String> {
     client
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM public.registros_obras WHERE id_revision = $1 AND COALESCE(creado_usuario,false) AND activa AND fecha_inicio IS NOT NULL)",
+            "SELECT EXISTS(SELECT 1 FROM registros_obras WHERE id_revision = $1 AND COALESCE(creado_usuario,false) AND activa AND fecha_inicio IS NOT NULL)",
             &[&id_revision],
         )
         .map(|r| r.get(0))
@@ -841,7 +841,7 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         None => {
             let row = tx
                 .query_opt(
-                    "SELECT id FROM public.revisiones WHERE id_registro_patronal = ANY($1) ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1",
+                    "SELECT id FROM revisiones WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1)) ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1",
                     &[&all_rp_uuids],
                 )
                 .map_err(|e| {
@@ -868,26 +868,26 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     // en la tabla maestra vinculaciones_obras_liquidaciones. Los reportes editados conservan sus vínculos.
     tx.execute(
         r#"
-        DELETE FROM public.reportes_vinculaciones_obras_liquidaciones rvol
+        DELETE FROM reportes_vinculaciones_obras_liquidaciones AS rvol
         WHERE rvol.id_reporte_liquidacion IN (
-            SELECT rl.id FROM public.reportes_liquidaciones rl
-            WHERE rl.id_registro_patronal = ANY($2)
-              AND ($1::uuid IS NULL OR rl.id_revision = $1)
+            SELECT rl.id FROM reportes_liquidaciones rl
+            WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
+              AND ($1 IS NULL OR rl.id_revision = $1)
               AND rl.editado_usuario = false
         )
         -- La obra se compara por NÚMERO, no por id: las liquidaciones son por registro patronal y se
         -- comparten entre revisiones, y cada revisión tiene su propia fila de registros_obras para la misma
         -- obra. Comparar ids marcaba como "fantasma" una obra válida de la cédula en otra revisión.
         AND NOT EXISTS (
-            SELECT 1 FROM public.vinculaciones_obras_liquidaciones vol
-            JOIN public.reportes_liquidaciones rl ON rl.id_liquidacion = vol.id_liquidacion
-            JOIN public.registros_obras ro_m ON ro_m.id = vol.id_registro_obra
-            JOIN public.registros_obras ro_r ON ro_r.id = rvol.id_registro_obra
+            SELECT 1 FROM vinculaciones_obras_liquidaciones vol
+            JOIN reportes_liquidaciones rl ON rl.id_liquidacion = vol.id_liquidacion
+            JOIN registros_obras ro_m ON ro_m.id = vol.id_registro_obra
+            JOIN registros_obras ro_r ON ro_r.id = rvol.id_registro_obra
             WHERE rl.id = rvol.id_reporte_liquidacion
               AND BTRIM(UPPER(ro_m.numero)) = BTRIM(UPPER(ro_r.numero))
         )
         AND EXISTS (
-            SELECT 1 FROM public.registros_obras ro
+            SELECT 1 FROM registros_obras ro
             WHERE ro.id = rvol.id_registro_obra
               AND COALESCE(ro.creado_usuario, false) = false
         )
@@ -897,8 +897,8 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         let err_str = crate::db::schema::format_pg_error(&e);
         crate::app_logger::log_db_error(
             "DELETE ghost reportes_vinculaciones_obras_liquidaciones",
-            &["public.reportes_vinculaciones_obras_liquidaciones"],
-            "DELETE FROM public.reportes_vinculaciones_obras_liquidaciones ...",
+            &["reportes_vinculaciones_obras_liquidaciones"],
+            "DELETE FROM reportes_vinculaciones_obras_liquidaciones ...",
             &err_str,
         );
         format!("Error depurando vinculaciones no existentes en cédulas: {}", err_str)
@@ -907,21 +907,21 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     // 1.3 Limpiar renglones de detalle con obras no autorizadas, solo en reportes NO editados por el analista.
     tx.execute(
         r#"
-        DELETE FROM public.reportes_detalles_liquidaciones rdl
+        DELETE FROM reportes_detalles_liquidaciones AS rdl
         WHERE rdl.id_reporte_liquidacion IN (
-            SELECT rl.id FROM public.reportes_liquidaciones rl
-            WHERE rl.id_registro_patronal = ANY($2)
-              AND ($1::uuid IS NULL OR rl.id_revision = $1)
+            SELECT rl.id FROM reportes_liquidaciones rl
+            WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
+              AND ($1 IS NULL OR rl.id_revision = $1)
               AND rl.editado_usuario = false
         )
         AND rdl.id_registro_obra IS NOT NULL
         AND NOT EXISTS (
-            SELECT 1 FROM public.reportes_vinculaciones_obras_liquidaciones rvol
+            SELECT 1 FROM reportes_vinculaciones_obras_liquidaciones rvol
             WHERE rvol.id_reporte_liquidacion = rdl.id_reporte_liquidacion
               AND rvol.id_registro_obra = rdl.id_registro_obra
         )
         AND EXISTS (
-            SELECT 1 FROM public.registros_obras ro
+            SELECT 1 FROM registros_obras ro
             WHERE ro.id = rdl.id_registro_obra
               AND COALESCE(ro.creado_usuario, false) = false
         )
@@ -931,33 +931,42 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         let err_str = crate::db::schema::format_pg_error(&e);
         crate::app_logger::log_db_error(
             "DELETE ghost reportes_detalles_liquidaciones",
-            &["public.reportes_detalles_liquidaciones"],
-            "DELETE FROM public.reportes_detalles_liquidaciones ...",
+            &["reportes_detalles_liquidaciones"],
+            "DELETE FROM reportes_detalles_liquidaciones ...",
             &err_str,
         );
         format!("Error depurando detalles con obras inexistentes: {}", err_str)
     })?;
 
     // 2. Inserción de liquidaciones en public.reportes_liquidaciones dentro del universo de la revisión.
-    // DISTINCT ON elige una única liquidación por empleado y periodo (la de obras y cuotas completas).
+    // ROW_NUMBER() = 1 elige una única liquidación por empleado y periodo (la de obras y cuotas completas).
     // Los reportes ya existentes se respetan mediante ON CONFLICT sobre uq_rl_rev_emp_periodo.
     let en_universo_l = sql_en_universo("$3", "l.anio_periodo", "l.calc_mes_int");
     let sql_insert_reportes = format!(
         r#"
-        INSERT INTO public.reportes_liquidaciones (
+        INSERT INTO reportes_liquidaciones (
             id, id_liquidacion, id_registro_patronal, id_revision, id_empleado,
             mes_periodo, mes_periodo_int, anio_periodo, nombre_archivo
         )
-        SELECT DISTINCT ON (l.id_registro_patronal, l.id_empleado, l.anio_periodo, l.calc_mes_int)
-            uuidv7(),
+        SELECT uuidv7(), x.id, x.id_registro_patronal, $1, x.id_empleado, x.mes_periodo, x.calc_mes_int,
+               x.anio_periodo, x.nombre_archivo
+        FROM (
+        SELECT
             l.id,
             l.id_registro_patronal,
-            $1::uuid,
             l.id_empleado,
             l.mes_periodo,
             l.calc_mes_int,
             l.anio_periodo,
-            l.nombre_archivo
+            l.nombre_archivo,
+            ROW_NUMBER() OVER (
+                PARTITION BY l.id_registro_patronal, l.id_empleado, l.anio_periodo, l.calc_mes_int
+                ORDER BY
+                    (EXISTS (SELECT 1 FROM vinculaciones_obras_liquidaciones vol WHERE vol.id_liquidacion = l.id)) DESC,
+                    (EXISTS (SELECT 1 FROM detalles_liquidaciones dl WHERE dl.id_liquidacion = l.id AND COALESCE(dl.cf, 0) > 0)) DESC,
+                    (EXISTS (SELECT 1 FROM detalles_liquidaciones dl WHERE dl.id_liquidacion = l.id AND COALESCE(dl.subtotal, 0) > 0)) DESC,
+                    l.created_at ASC
+            ) AS rn
         FROM (
             SELECT
                 l_inner.*,
@@ -966,21 +975,14 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
                     WHEN 'ABRIL' THEN 4 WHEN 'MAYO' THEN 5 WHEN 'JUNIO' THEN 6
                     WHEN 'JULIO' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN 'SEPTIEMBRE' THEN 9
                     WHEN 'OCTUBRE' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN 'DICIEMBRE' THEN 12
-                    ELSE 1 END)::int, 1), 12)::smallint AS calc_mes_int
-            FROM public.liquidaciones l_inner
-            WHERE l_inner.id_registro_patronal = ANY($2)
+                    ELSE 1 END), 1), 12) AS calc_mes_int
+            FROM liquidaciones l_inner
+            WHERE l_inner.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
         ) l
         WHERE {en_universo_l}
-        ORDER BY
-            l.id_registro_patronal,
-            l.id_empleado,
-            l.anio_periodo,
-            l.calc_mes_int,
-            (EXISTS (SELECT 1 FROM public.vinculaciones_obras_liquidaciones vol WHERE vol.id_liquidacion = l.id)) DESC,
-            (EXISTS (SELECT 1 FROM public.detalles_liquidaciones dl WHERE dl.id_liquidacion = l.id AND COALESCE(dl.cf, 0) > 0)) DESC,
-            (EXISTS (SELECT 1 FROM public.detalles_liquidaciones dl WHERE dl.id_liquidacion = l.id AND COALESCE(dl.subtotal, 0) > 0)) DESC,
-            l.created_at ASC
-        ON CONFLICT ON CONSTRAINT uq_rl_rev_emp_periodo DO NOTHING
+        ) x
+        WHERE x.rn = 1
+        ON CONFLICT (IFNULL(id_revision, '∅'), IFNULL(id_empleado, '∅'), IFNULL(anio_periodo, '∅'), IFNULL(mes_periodo_int, '∅')) DO NOTHING
         "#
     );
     let inserted_count = tx.execute(
@@ -990,8 +992,8 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         let err_str = crate::db::schema::format_pg_error(&e);
         crate::app_logger::log_db_error(
             "INSERT reportes_liquidaciones SELECT",
-            &["public.reportes_liquidaciones", "public.liquidaciones", "public.registros_obras"],
-            "INSERT INTO public.reportes_liquidaciones SELECT DISTINCT ON ... ON CONFLICT DO NOTHING",
+            &["reportes_liquidaciones", "liquidaciones", "registros_obras"],
+            "INSERT INTO reportes_liquidaciones SELECT ... WHERE rn = 1 ON CONFLICT DO NOTHING",
             &err_str,
         );
         format!(
@@ -1004,35 +1006,26 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     if let Some(rev_id) = rev_uuid_opt {
         tx.execute(
             r#"
-            INSERT INTO public.registros_obras (
+            INSERT INTO registros_obras (
                 id, id_revision, id_registro_patronal, numero, clase, tipo_obra,
                 fecha_inicio, fecha_fin, ubicacion, superficie_construido, monto,
                 delegacion, subdelegacion, creado_usuario
             )
-            SELECT DISTINCT ON (TRIM(UPPER(ro_src.numero)))
-                uuidv7(),
-                $1::uuid,
-                ro_src.id_registro_patronal,
-                ro_src.numero,
-                ro_src.clase,
-                ro_src.tipo_obra,
-                ro_src.fecha_inicio,
-                ro_src.fecha_fin,
-                ro_src.ubicacion,
-                ro_src.superficie_construido,
-                ro_src.monto,
-                ro_src.delegacion,
-                ro_src.subdelegacion,
-                false
-            FROM public.vinculaciones_obras_liquidaciones vol
-            JOIN public.liquidaciones l ON l.id = vol.id_liquidacion
-            JOIN public.registros_obras ro_src ON ro_src.id = vol.id_registro_obra
-            WHERE l.id_registro_patronal = ANY($2)
+            SELECT uuidv7(), $1, x.id_registro_patronal, x.numero, x.clase, x.tipo_obra, x.fecha_inicio, x.fecha_fin,
+                   x.ubicacion, x.superficie_construido, x.monto, x.delegacion, x.subdelegacion, false
+            FROM (
+            SELECT ro_src.*, ROW_NUMBER() OVER (PARTITION BY TRIM(UPPER(ro_src.numero))) AS rn
+            FROM vinculaciones_obras_liquidaciones vol
+            JOIN liquidaciones l ON l.id = vol.id_liquidacion
+            JOIN registros_obras ro_src ON ro_src.id = vol.id_registro_obra
+            WHERE l.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
               AND NOT EXISTS (
-                  SELECT 1 FROM public.registros_obras ro_tgt
+                  SELECT 1 FROM registros_obras ro_tgt
                   WHERE ro_tgt.id_revision = $1
                     AND TRIM(UPPER(ro_tgt.numero)) = TRIM(UPPER(ro_src.numero))
               )
+            ) x
+            WHERE x.rn = 1
             ON CONFLICT (id_revision, numero) DO NOTHING;
             "#,
             &[&rev_id, &all_rp_uuids],
@@ -1045,19 +1038,19 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     // Copiar Vinculaciones de Obra hacia public.reportes_vinculaciones_obras_liquidaciones
     tx.execute(
         r#"
-        INSERT INTO public.reportes_vinculaciones_obras_liquidaciones (id, id_registro_obra, id_reporte_liquidacion, dias_registro_obra)
+        INSERT INTO reportes_vinculaciones_obras_liquidaciones (id, id_registro_obra, id_reporte_liquidacion, dias_registro_obra)
         SELECT uuidv7(), ro_tgt.id, rl.id, vol.dias_registro_obra
-        FROM public.reportes_liquidaciones rl
-        JOIN public.vinculaciones_obras_liquidaciones vol ON vol.id_liquidacion = rl.id_liquidacion
-        JOIN public.registros_obras ro_src ON ro_src.id = vol.id_registro_obra
-        JOIN public.registros_obras ro_tgt ON (
+        FROM reportes_liquidaciones rl
+        JOIN vinculaciones_obras_liquidaciones vol ON vol.id_liquidacion = rl.id_liquidacion
+        JOIN registros_obras ro_src ON ro_src.id = vol.id_registro_obra
+        JOIN registros_obras ro_tgt ON (
             (rl.id_revision IS NOT NULL AND ro_tgt.id_revision = rl.id_revision AND TRIM(UPPER(ro_tgt.numero)) = TRIM(UPPER(ro_src.numero)))
             OR (rl.id_revision IS NULL AND ro_tgt.id = ro_src.id)
         ) AND ro_tgt.activa
-        WHERE rl.id_registro_patronal = ANY($2)
-          AND ($1::uuid IS NULL OR rl.id_revision = $1)
+        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
+          AND ($1 IS NULL OR rl.id_revision = $1)
           AND NOT EXISTS (
-              SELECT 1 FROM public.reportes_vinculaciones_obras_liquidaciones rvol
+              SELECT 1 FROM reportes_vinculaciones_obras_liquidaciones rvol
               WHERE rvol.id_reporte_liquidacion = rl.id
                 AND rvol.id_registro_obra = ro_tgt.id
           )
@@ -1067,8 +1060,8 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         let err_str = crate::db::schema::format_pg_error(&e);
         crate::app_logger::log_db_error(
             "INSERT reportes_vinculaciones_obras_liquidaciones (master vinculaciones)",
-            &["public.reportes_vinculaciones_obras_liquidaciones", "public.vinculaciones_obras_liquidaciones"],
-            "INSERT INTO public.reportes_vinculaciones_obras_liquidaciones SELECT ... FROM vinculaciones_obras_liquidaciones",
+            &["reportes_vinculaciones_obras_liquidaciones", "vinculaciones_obras_liquidaciones"],
+            "INSERT INTO reportes_vinculaciones_obras_liquidaciones SELECT ... FROM vinculaciones_obras_liquidaciones",
             &err_str,
         );
         format!(
@@ -1079,12 +1072,12 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
 
     let missing_det_row = tx.query_one(
         r#"
-        SELECT COUNT(*) FROM public.detalles_liquidaciones dl
-        JOIN public.reportes_liquidaciones rl ON dl.id_liquidacion = rl.id_liquidacion
-        WHERE rl.id_registro_patronal = ANY($1)
-          AND ($2::uuid IS NULL OR rl.id_revision = $2)
+        SELECT COUNT(*) FROM detalles_liquidaciones dl
+        JOIN reportes_liquidaciones rl ON dl.id_liquidacion = rl.id_liquidacion
+        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+          AND ($2 IS NULL OR rl.id_revision = $2)
           AND NOT EXISTS (
-              SELECT 1 FROM public.reportes_detalles_liquidaciones rdl
+              SELECT 1 FROM reportes_detalles_liquidaciones rdl
               WHERE rdl.id_reporte_liquidacion = rl.id
                 AND (
                     (rdl.clave IS NULL AND dl.clave IS NULL)
@@ -1108,7 +1101,7 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     if inserted_count > 0 || missing_det > 0 {
         tx.execute(
             r#"
-            INSERT INTO public.reportes_detalles_liquidaciones (
+            INSERT INTO reportes_detalles_liquidaciones (
                 id, id_reporte_liquidacion, clave, fecha, dias, sdi, lic, inc, aus, cf,
                 exc_pat, exc_obr, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr,
                 gps, patronal, obrera, subtotal, id_registro_obra, dias_registro_obra
@@ -1139,13 +1132,13 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
                 dl.subtotal,
                 CASE WHEN LOWER(TRIM(COALESCE(dl.clave, ''))) = 'baja' THEN NULL ELSE rvol.id_registro_obra END,
                 CASE WHEN LOWER(TRIM(COALESCE(dl.clave, ''))) = 'baja' THEN 0 ELSE COALESCE(rvol.dias_registro_obra, dl.dias) END
-            FROM public.detalles_liquidaciones dl
-            JOIN public.reportes_liquidaciones rl ON dl.id_liquidacion = rl.id_liquidacion
-            LEFT JOIN public.reportes_vinculaciones_obras_liquidaciones rvol ON rvol.id_reporte_liquidacion = rl.id
-            WHERE rl.id_registro_patronal = ANY($1)
-              AND ($2::uuid IS NULL OR rl.id_revision = $2)
+            FROM detalles_liquidaciones dl
+            JOIN reportes_liquidaciones rl ON dl.id_liquidacion = rl.id_liquidacion
+            LEFT JOIN reportes_vinculaciones_obras_liquidaciones rvol ON rvol.id_reporte_liquidacion = rl.id
+            WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+              AND ($2 IS NULL OR rl.id_revision = $2)
               AND NOT EXISTS (
-                  SELECT 1 FROM public.reportes_detalles_liquidaciones rdl
+                  SELECT 1 FROM reportes_detalles_liquidaciones rdl
                   WHERE rdl.id_reporte_liquidacion = rl.id
                     AND (
                         (rdl.clave IS NULL AND dl.clave IS NULL)
@@ -1162,8 +1155,8 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
             let err_str = crate::db::schema::format_pg_error(&e);
             crate::app_logger::log_db_error(
                 "INSERT INTO reportes_detalles_liquidaciones SELECT",
-                &["public.reportes_detalles_liquidaciones", "public.detalles_liquidaciones"],
-                "INSERT INTO public.reportes_detalles_liquidaciones SELECT ... FROM public.detalles_liquidaciones",
+                &["reportes_detalles_liquidaciones", "detalles_liquidaciones"],
+                "INSERT INTO reportes_detalles_liquidaciones SELECT ... FROM detalles_liquidaciones",
                 &err_str,
             );
             format!(
@@ -1177,15 +1170,15 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     // por el analista: si dejó un tramo sin obra de forma intencional, se respeta.
     tx.execute(
         r#"
-        UPDATE public.reportes_detalles_liquidaciones rdl
+        UPDATE reportes_detalles_liquidaciones AS rdl
         SET id_registro_obra = rvol.id_registro_obra,
             dias_registro_obra = COALESCE(rvol.dias_registro_obra, rdl.dias)
-        FROM public.reportes_vinculaciones_obras_liquidaciones rvol
+        FROM reportes_vinculaciones_obras_liquidaciones rvol
         WHERE rvol.id_reporte_liquidacion = rdl.id_reporte_liquidacion
           AND rdl.id_registro_obra IS NULL
           AND LOWER(TRIM(COALESCE(rdl.clave, ''))) != 'baja'
           AND EXISTS (
-              SELECT 1 FROM public.reportes_liquidaciones rl
+              SELECT 1 FROM reportes_liquidaciones rl
               WHERE rl.id = rdl.id_reporte_liquidacion
                 AND rl.editado_usuario = false
                 -- Solo la revisión que se sincroniza (antes afectaba a todas las revisiones)
@@ -1197,8 +1190,8 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         let err_str = crate::db::schema::format_pg_error(&e);
         crate::app_logger::log_db_error(
             "UPDATE reportes_detalles_liquidaciones (backfill id_registro_obra)",
-            &["public.reportes_detalles_liquidaciones", "public.reportes_vinculaciones_obras_liquidaciones"],
-            "UPDATE public.reportes_detalles_liquidaciones SET id_registro_obra = rvol.id_registro_obra ...",
+            &["reportes_detalles_liquidaciones", "reportes_vinculaciones_obras_liquidaciones"],
+            "UPDATE reportes_detalles_liquidaciones SET id_registro_obra = rvol.id_registro_obra ...",
             &err_str,
         );
         format!("Error actualizando registro de obra en detalles: {}", err_str)
@@ -1210,26 +1203,28 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     // - Reportes editados: el tramo se conserva y el reporte se marca cedula_actualizada para revisión.
     tx.execute(
         r#"
-        DELETE FROM public.reportes_detalles_liquidaciones rdl
-        USING public.reportes_liquidaciones rl
-        WHERE rdl.id_reporte_liquidacion = rl.id
-          AND rl.id_registro_patronal = ANY($1)
-          AND ($2::uuid IS NULL OR rl.id_revision = $2)
-          AND rl.editado_usuario = false
-          AND NOT EXISTS (
-              SELECT 1 FROM public.detalles_liquidaciones dl
-              WHERE dl.id_liquidacion = rl.id_liquidacion
-                AND COALESCE(BTRIM(LOWER(dl.clave)), '') = COALESCE(BTRIM(LOWER(rdl.clave)), '')
-                AND dl.fecha IS NOT DISTINCT FROM rdl.fecha
-          )
+        DELETE FROM reportes_detalles_liquidaciones AS rdl
+        WHERE EXISTS (
+            SELECT 1 FROM reportes_liquidaciones rl
+            WHERE rl.id = rdl.id_reporte_liquidacion
+              AND rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+              AND ($2 IS NULL OR rl.id_revision = $2)
+              AND rl.editado_usuario = false
+              AND NOT EXISTS (
+                  SELECT 1 FROM detalles_liquidaciones dl
+                  WHERE dl.id_liquidacion = rl.id_liquidacion
+                    AND COALESCE(BTRIM(LOWER(dl.clave)), '') = COALESCE(BTRIM(LOWER(rdl.clave)), '')
+                    AND dl.fecha IS NOT DISTINCT FROM rdl.fecha
+              )
+        )
         "#,
         &[&all_rp_uuids, &rev_uuid_opt],
     ).map_err(|e| {
         let err_str = crate::db::schema::format_pg_error(&e);
         crate::app_logger::log_db_error(
             "DELETE tramos huérfanos reportes_detalles_liquidaciones",
-            &["public.reportes_detalles_liquidaciones", "public.detalles_liquidaciones"],
-            "DELETE FROM public.reportes_detalles_liquidaciones rdl USING public.reportes_liquidaciones rl WHERE ...",
+            &["reportes_detalles_liquidaciones", "detalles_liquidaciones"],
+            "DELETE FROM reportes_detalles_liquidaciones AS rdl WHERE EXISTS (reportes_liquidaciones ...)",
             &err_str,
         );
         format!("Error eliminando tramos huérfanos en reportes: {}", err_str)
@@ -1237,16 +1232,16 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
 
     tx.execute(
         r#"
-        UPDATE public.reportes_liquidaciones rl
+        UPDATE reportes_liquidaciones AS rl
         SET cedula_actualizada = true
-        WHERE rl.id_registro_patronal = ANY($1)
-          AND ($2::uuid IS NULL OR rl.id_revision = $2)
+        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+          AND ($2 IS NULL OR rl.id_revision = $2)
           AND rl.editado_usuario = true
           AND EXISTS (
-              SELECT 1 FROM public.reportes_detalles_liquidaciones rdl
+              SELECT 1 FROM reportes_detalles_liquidaciones rdl
               WHERE rdl.id_reporte_liquidacion = rl.id
                 AND NOT EXISTS (
-                    SELECT 1 FROM public.detalles_liquidaciones dl
+                    SELECT 1 FROM detalles_liquidaciones dl
                     WHERE dl.id_liquidacion = rl.id_liquidacion
                       AND COALESCE(BTRIM(LOWER(dl.clave)), '') = COALESCE(BTRIM(LOWER(rdl.clave)), '')
                       AND dl.fecha IS NOT DISTINCT FROM rdl.fecha
@@ -1258,8 +1253,8 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         let err_str = crate::db::schema::format_pg_error(&e);
         crate::app_logger::log_db_error(
             "UPDATE reportes_liquidaciones cedula_actualizada",
-            &["public.reportes_liquidaciones", "public.reportes_detalles_liquidaciones", "public.detalles_liquidaciones"],
-            "UPDATE public.reportes_liquidaciones SET cedula_actualizada = true WHERE ...",
+            &["reportes_liquidaciones", "reportes_detalles_liquidaciones", "detalles_liquidaciones"],
+            "UPDATE reportes_liquidaciones SET cedula_actualizada = true WHERE ...",
             &err_str,
         );
         format!("Error marcando reportes con cédula actualizada: {}", err_str)
@@ -1268,20 +1263,22 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     // Eliminar vinculaciones a obras fuera de la revisión, SOLO en reportes NO editados por el analista.
     tx.execute(
         r#"
-        DELETE FROM public.reportes_vinculaciones_obras_liquidaciones rvol
-        USING public.reportes_liquidaciones rl
-        WHERE rvol.id_reporte_liquidacion = rl.id
-          AND rl.id_registro_patronal = ANY($2)
-          -- Solo la revisión que se sincroniza: sin este filtro se borraban las vinculaciones de las
-          -- demás revisiones del mismo registro patronal (sus obras son filas de OTRA revisión).
-          AND ($1::uuid IS NULL OR rl.id_revision = $1)
-          AND rl.editado_usuario = false
+        DELETE FROM reportes_vinculaciones_obras_liquidaciones AS rvol
+        WHERE EXISTS (
+            SELECT 1 FROM reportes_liquidaciones rl
+            WHERE rl.id = rvol.id_reporte_liquidacion
+              AND rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
+              -- Solo la revisión que se sincroniza: sin este filtro se borraban las vinculaciones de las
+              -- demás revisiones del mismo registro patronal (sus obras son filas de OTRA revisión).
+              AND ($1 IS NULL OR rl.id_revision = $1)
+              AND rl.editado_usuario = false
+        )
           AND rvol.id_registro_obra IS NOT NULL
           AND rvol.id_registro_obra NOT IN (
-              SELECT ro.id FROM public.registros_obras ro
+              SELECT ro.id FROM registros_obras ro
               WHERE (
-                  ($1::uuid IS NOT NULL AND ro.id_revision = $1)
-                  OR ($1::uuid IS NULL AND ro.id_registro_patronal = ANY($2))
+                  ($1 IS NOT NULL AND ro.id_revision = $1)
+                  OR ($1 IS NULL AND ro.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2)))
               )
           )
         "#,
@@ -1298,9 +1295,9 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     let ids_reportes: Vec<Uuid> = tx
         .query(
             r#"
-            SELECT id FROM public.reportes_liquidaciones
-            WHERE id_registro_patronal = ANY($1)
-              AND ($2::uuid IS NULL OR id_revision = $2)
+            SELECT id FROM reportes_liquidaciones
+            WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+              AND ($2 IS NULL OR id_revision = $2)
             "#,
             &[&all_rp_uuids, &rev_uuid_opt],
         )
@@ -1338,9 +1335,9 @@ pub fn sync_reportes_liquidaciones_for_revision(
     crate::app_logger::log_db_op(
         "SYNC",
         &[
-            "public.reportes_liquidaciones",
-            "public.reportes_detalles_liquidaciones",
-            "public.reportes_vinculaciones_obras_liquidaciones",
+            "reportes_liquidaciones",
+            "reportes_detalles_liquidaciones",
+            "reportes_vinculaciones_obras_liquidaciones",
         ],
         "sync_reportes_liquidaciones_for_revision",
         &format!("id_revision={}, registros_sincronizados={}", id_revision, copied_count),
@@ -1371,7 +1368,7 @@ pub fn revertir_reporte_liquidaciones_a_originales(
         None => {
             let row = tx
                 .query_opt(
-                    "SELECT id FROM public.revisiones WHERE id_registro_patronal = ANY($1) ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1",
+                    "SELECT id FROM revisiones WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1)) ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1",
                     &[&all_rp_uuids],
                 )
                 .map_err(|e| format!("Error consultando revisión activa para revertir reportes: {}", e))?;
@@ -1384,7 +1381,7 @@ pub fn revertir_reporte_liquidaciones_a_originales(
 
     // Mapa de obras válidas con sus rangos de fechas
     let valid_obras_rows = tx.query(
-        "SELECT id, numero, fecha_inicio, fecha_fin FROM public.registros_obras WHERE activa AND (($1::uuid IS NOT NULL AND id_revision = $1) OR ($1::uuid IS NULL AND id_registro_patronal = ANY($2)))",
+        "SELECT id, numero, fecha_inicio, fecha_fin FROM registros_obras WHERE activa AND (($1 IS NOT NULL AND id_revision = $1) OR ($1 IS NULL AND id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))))",
         &[&rev_uuid_opt, &all_rp_uuids],
     ).map_err(|e| format!("Error consultando registros de obras: {}", e))?;
 
@@ -1407,7 +1404,7 @@ pub fn revertir_reporte_liquidaciones_a_originales(
     // Bitácora: foto "antes" de todos los reportes que esta reversión limpia o reconstruye.
     // Mismo alcance que los DELETE de este bloque.
     let ids_reportes: Vec<Uuid> = tx.query(
-        "SELECT id FROM public.reportes_liquidaciones WHERE id_registro_patronal = ANY($1) AND ($2::uuid IS NULL OR id_revision = $2)",
+        "SELECT id FROM reportes_liquidaciones WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1)) AND ($2 IS NULL OR id_revision = $2)",
         &[&all_rp_uuids, &rev_uuid_opt],
     ).map_err(|e| format!("Error consultando reportes para bitácora: {}", e))?
     .into_iter()
@@ -1419,10 +1416,10 @@ pub fn revertir_reporte_liquidaciones_a_originales(
     // 2. Limpiar todos los detalles y vinculaciones actuales de reportes para este registro patronal y revisión
     tx.execute(
         r#"
-        DELETE FROM public.reportes_detalles_liquidaciones
+        DELETE FROM reportes_detalles_liquidaciones
         WHERE id_reporte_liquidacion IN (
-            SELECT id FROM public.reportes_liquidaciones
-            WHERE id_registro_patronal = ANY($1) AND ($2::uuid IS NULL OR id_revision = $2)
+            SELECT id FROM reportes_liquidaciones
+            WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1)) AND ($2 IS NULL OR id_revision = $2)
         )
         "#,
         &[&all_rp_uuids, &rev_uuid_opt],
@@ -1430,10 +1427,10 @@ pub fn revertir_reporte_liquidaciones_a_originales(
 
     tx.execute(
         r#"
-        DELETE FROM public.reportes_vinculaciones_obras_liquidaciones
+        DELETE FROM reportes_vinculaciones_obras_liquidaciones
         WHERE id_reporte_liquidacion IN (
-            SELECT id FROM public.reportes_liquidaciones
-            WHERE id_registro_patronal = ANY($1) AND ($2::uuid IS NULL OR id_revision = $2)
+            SELECT id FROM reportes_liquidaciones
+            WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1)) AND ($2 IS NULL OR id_revision = $2)
         )
         "#,
         &[&all_rp_uuids, &rev_uuid_opt],
@@ -1444,35 +1441,43 @@ pub fn revertir_reporte_liquidaciones_a_originales(
         // Limpiar en reportes_liquidaciones aquellos registros fuera del periodo
         tx.execute(
             r#"
-            DELETE FROM public.reportes_liquidaciones
-            WHERE id_registro_patronal = ANY($1)
-              AND ($3::uuid IS NULL OR id_revision = $3)
-              AND NOT ((UPPER(TRIM(mes_periodo)) || '/' || anio_periodo::text) = ANY($2))
+            DELETE FROM reportes_liquidaciones
+            WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+              AND ($3 IS NULL OR id_revision = $3)
+              AND NOT ((UPPER(TRIM(mes_periodo)) || '/' || anio_periodo) IN (SELECT value FROM json_each($2)))
             "#,
             &[&all_rp_uuids, &period_keys_vec, &rev_uuid_opt],
         ).map_err(|e| format!("Error limpiando reportes_liquidaciones fuera de periodo: {}", e))?;
 
         tx.query(
             r#"
-            SELECT DISTINCT ON (l.id_registro_patronal, l.id_empleado, l.anio_periodo, COALESCE(l.mes_periodo_int, 1))
-                l.id, l.id_empleado, l.mes_periodo, l.mes_periodo_int, l.anio_periodo, l.nombre_archivo
-            FROM public.liquidaciones l
-            WHERE l.id_registro_patronal = ANY($1)
-              AND (UPPER(TRIM(l.mes_periodo)) || '/' || l.anio_periodo::text) = ANY($2)
-            ORDER BY l.id_registro_patronal, l.id_empleado, l.anio_periodo, COALESCE(l.mes_periodo_int, 1),
-                (EXISTS (SELECT 1 FROM public.vinculaciones_obras_liquidaciones vol WHERE vol.id_liquidacion = l.id)) DESC,
-                (EXISTS (SELECT 1 FROM public.detalles_liquidaciones dl WHERE dl.id_liquidacion = l.id AND COALESCE(dl.cf, 0) > 0)) DESC,
-                (EXISTS (SELECT 1 FROM public.detalles_liquidaciones dl WHERE dl.id_liquidacion = l.id AND COALESCE(dl.subtotal, 0) > 0)) DESC,
-                l.created_at ASC
+            SELECT x.id, x.id_empleado, x.mes_periodo, x.mes_periodo_int, x.anio_periodo, x.nombre_archivo
+            FROM (
+                SELECT l.id, l.id_registro_patronal, l.id_empleado, l.mes_periodo, l.mes_periodo_int, l.anio_periodo,
+                       l.nombre_archivo,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY l.id_registro_patronal, l.id_empleado, l.anio_periodo, COALESCE(l.mes_periodo_int, 1)
+                           ORDER BY
+                               (EXISTS (SELECT 1 FROM vinculaciones_obras_liquidaciones vol WHERE vol.id_liquidacion = l.id)) DESC,
+                               (EXISTS (SELECT 1 FROM detalles_liquidaciones dl WHERE dl.id_liquidacion = l.id AND COALESCE(dl.cf, 0) > 0)) DESC,
+                               (EXISTS (SELECT 1 FROM detalles_liquidaciones dl WHERE dl.id_liquidacion = l.id AND COALESCE(dl.subtotal, 0) > 0)) DESC,
+                               l.created_at ASC
+                       ) AS rn
+                FROM liquidaciones l
+                WHERE l.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                  AND (UPPER(TRIM(l.mes_periodo)) || '/' || l.anio_periodo) IN (SELECT value FROM json_each($2))
+            ) x
+            WHERE x.rn = 1
+            ORDER BY x.id_registro_patronal, x.id_empleado, x.anio_periodo, COALESCE(x.mes_periodo_int, 1)
             "#,
             &[&all_rp_uuids, &period_keys_vec],
         ).map_err(|e| format!("Error consultando liquidaciones filtradas: {}", e))?
     } else {
         tx.execute(
             r#"
-            DELETE FROM public.reportes_liquidaciones
-            WHERE id_registro_patronal = ANY($1)
-              AND ($2::uuid IS NULL OR id_revision = $2)
+            DELETE FROM reportes_liquidaciones
+            WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+              AND ($2 IS NULL OR id_revision = $2)
             "#,
             &[&all_rp_uuids, &rev_uuid_opt],
         ).map_err(|e| format!("Error limpiando reportes_liquidaciones sin periodos: {}", e))?;
@@ -1500,7 +1505,7 @@ pub fn revertir_reporte_liquidaciones_a_originales(
 
         // Asegurar reporte_liquidacion único por empleado y periodo
         let rep_liq_opt = tx.query_opt(
-            "SELECT id FROM public.reportes_liquidaciones WHERE id_empleado = $1 AND id_revision = $2 AND anio_periodo = $3 AND mes_periodo_int = $4 LIMIT 1",
+            "SELECT id FROM reportes_liquidaciones WHERE id_empleado = $1 AND id_revision = $2 AND anio_periodo = $3 AND mes_periodo_int = $4 LIMIT 1",
             &[&id_emp, &active_rev_id, &anio, &mes_int_val],
         ).map_err(|e| format!("Error buscando reporte_liquidacion: {}", e))?;
 
@@ -1510,7 +1515,7 @@ pub fn revertir_reporte_liquidaciones_a_originales(
                 let new_rep_id = Uuid::now_v7();
                 tx.execute(
                     r#"
-                    INSERT INTO public.reportes_liquidaciones (
+                    INSERT INTO reportes_liquidaciones (
                         id, id_liquidacion, id_registro_patronal, id_revision, id_empleado,
                         mes_periodo, mes_periodo_int, anio_periodo, nombre_archivo
                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -1525,8 +1530,8 @@ pub fn revertir_reporte_liquidaciones_a_originales(
         let orig_vinc_rows = tx.query(
             r#"
             SELECT vol.id_registro_obra, vol.dias_registro_obra, ro.numero
-            FROM public.vinculaciones_obras_liquidaciones vol
-            JOIN public.registros_obras ro ON ro.id = vol.id_registro_obra
+            FROM vinculaciones_obras_liquidaciones vol
+            JOIN registros_obras ro ON ro.id = vol.id_registro_obra
             WHERE vol.id_liquidacion = $1
             "#,
             &[&id_liq],
@@ -1559,8 +1564,8 @@ pub fn revertir_reporte_liquidaciones_a_originales(
         let mov_rows = tx.query(
             r#"
             SELECT dl.clave, dl.fecha
-            FROM public.detalles_liquidaciones dl
-            JOIN public.liquidaciones l ON dl.id_liquidacion = l.id
+            FROM detalles_liquidaciones dl
+            JOIN liquidaciones l ON dl.id_liquidacion = l.id
             WHERE l.id_empleado = $1
               AND UPPER(TRIM(l.mes_periodo)) = UPPER(TRIM($2))
               AND l.anio_periodo = $3
@@ -1591,7 +1596,7 @@ pub fn revertir_reporte_liquidaciones_a_originales(
             SELECT clave, fecha, dias, sdi, lic, inc, aus, cf,
                    exc_pat, exc_obr, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr,
                    gps, patronal, obrera, subtotal
-            FROM public.detalles_liquidaciones
+            FROM detalles_liquidaciones
             WHERE id_liquidacion = $1
             ORDER BY fecha ASC NULLS FIRST, clave ASC NULLS FIRST
             "#,
@@ -1649,7 +1654,7 @@ pub fn revertir_reporte_liquidaciones_a_originales(
 
                 tx.execute(
                     r#"
-                    INSERT INTO public.reportes_detalles_liquidaciones (
+                    INSERT INTO reportes_detalles_liquidaciones (
                         id, id_reporte_liquidacion, clave, fecha, dias, sdi, lic, inc, aus, cf,
                         exc_pat, exc_obr, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr,
                         gps, patronal, obrera, subtotal, id_registro_obra, dias_registro_obra
@@ -1674,7 +1679,7 @@ pub fn revertir_reporte_liquidaciones_a_originales(
                 let new_vinc_id = Uuid::now_v7();
                 tx.execute(
                     r#"
-                    INSERT INTO public.reportes_vinculaciones_obras_liquidaciones (
+                    INSERT INTO reportes_vinculaciones_obras_liquidaciones (
                         id, id_registro_obra, id_reporte_liquidacion, dias_registro_obra
                     ) VALUES ($1, $2, $3, $4)
                     "#,
@@ -1692,7 +1697,7 @@ pub fn revertir_reporte_liquidaciones_a_originales(
     // La reversión borra y recrea reportes: cerrar_edicion no alcanza a los recreados (ids nuevos),
     // así que se recalcula explícitamente el prorrateo canónico de todo el alcance revertido.
     let ids_recreados: Vec<Uuid> = tx.query(
-        "SELECT id FROM public.reportes_liquidaciones WHERE id_registro_patronal = ANY($1) AND ($2::uuid IS NULL OR id_revision = $2)",
+        "SELECT id FROM reportes_liquidaciones WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1)) AND ($2 IS NULL OR id_revision = $2)",
         &[&all_rp_uuids, &rev_uuid_opt],
     ).map_err(|e| format!("Error consultando reportes recreados: {}", crate::db::schema::format_pg_error(&e)))?
     .into_iter()
@@ -1705,8 +1710,8 @@ pub fn revertir_reporte_liquidaciones_a_originales(
     crate::app_logger::log_db_op(
         "REVERT_ORIGINAL",
         &[
-            "public.reportes_detalles_liquidaciones",
-            "public.reportes_vinculaciones_obras_liquidaciones",
+            "reportes_detalles_liquidaciones",
+            "reportes_vinculaciones_obras_liquidaciones",
         ],
         "revertir_reporte_liquidaciones_a_originales",
         &format!("id_revision={}, registros_restaurados={}", id_revision, restored_count),
@@ -1729,7 +1734,7 @@ pub fn fetch_reporte_liquidaciones(
     // Si no tiene registros pero public.liquidaciones sí los tiene, sincronizar al vuelo.
     let count_rep_liq: i64 = client
         .query_one(
-            "SELECT COUNT(*)::bigint FROM public.reportes_liquidaciones WHERE id_registro_patronal = ANY($1) AND ($2::uuid IS NULL OR id_revision = $2)",
+            "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1)) AND ($2 IS NULL OR id_revision = $2)",
             &[&all_rp_uuids, &rev_uuid_opt],
         )
         .map(|r| r.get(0))
@@ -1737,7 +1742,7 @@ pub fn fetch_reporte_liquidaciones(
 
     let count_base_liq: i64 = client
         .query_one(
-            "SELECT COUNT(*)::bigint FROM public.liquidaciones WHERE id_registro_patronal = ANY($1)",
+            "SELECT COUNT(*) FROM liquidaciones WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&all_rp_uuids],
         )
         .map(|r| r.get(0))
@@ -1765,10 +1770,10 @@ pub fn fetch_reporte_liquidaciones(
         rl.mes_periodo,
         rl.anio_periodo,
         COALESCE(rdl.dias, 0) AS dias_cedula,
-        COALESCE(rdl.id_registro_obra, (SELECT rvol.id_registro_obra FROM public.reportes_vinculaciones_obras_liquidaciones rvol WHERE rvol.id_reporte_liquidacion = rl.id LIMIT 1)) AS id_registro_obra,
+        COALESCE(rdl.id_registro_obra, (SELECT rvol.id_registro_obra FROM reportes_vinculaciones_obras_liquidaciones rvol WHERE rvol.id_reporte_liquidacion = rl.id LIMIT 1)) AS id_registro_obra,
         COALESCE(ro_det.numero, '') AS obra_numero,
         COALESCE(ro_det.tipo_obra, '') AS tipo_obra,
-        COALESCE(rdl.dias_registro_obra, (SELECT rvol.dias_registro_obra FROM public.reportes_vinculaciones_obras_liquidaciones rvol WHERE rvol.id_reporte_liquidacion = rl.id AND rvol.id_registro_obra = ro_det.id LIMIT 1), rdl.dias, 0) AS dias_obra,
+        COALESCE(rdl.dias_registro_obra, (SELECT rvol.dias_registro_obra FROM reportes_vinculaciones_obras_liquidaciones rvol WHERE rvol.id_reporte_liquidacion = rl.id AND rvol.id_registro_obra = ro_det.id LIMIT 1), rdl.dias, 0) AS dias_obra,
         COALESCE(rdl.cf, 0.0) AS cf,
         COALESCE(rdl.exc_pat, 0.0) AS exc_pat,
         COALESCE(rdl.exc_obr, 0.0) AS exc_obr,
@@ -1810,22 +1815,22 @@ pub fn fetch_reporte_liquidaciones(
         rl.mes_periodo_int,
         COALESCE(rdl.tiene_inconsistencia, false) AS tiene_inconsistencia,
         COALESCE(rdl.observacion_validacion, '') AS observacion_validacion,
-        rl.estado::text AS estado_reporte,
+        rl.estado AS estado_reporte,
         rl.cedula_actualizada,
         rl.editado_usuario
-    FROM public.reportes_liquidaciones AS rl
-    LEFT JOIN public.reportes_detalles_liquidaciones AS rdl
+    FROM reportes_liquidaciones AS rl
+    LEFT JOIN reportes_detalles_liquidaciones AS rdl
         ON rl.id = rdl.id_reporte_liquidacion
-    LEFT JOIN public.registros_obras AS ro_det
+    LEFT JOIN registros_obras AS ro_det
         ON ro_det.id = COALESCE(rdl.id_registro_obra, (
             SELECT rvol.id_registro_obra 
-            FROM public.reportes_vinculaciones_obras_liquidaciones rvol 
+            FROM reportes_vinculaciones_obras_liquidaciones rvol 
             WHERE rvol.id_reporte_liquidacion = rl.id 
             LIMIT 1
         ))
-    LEFT JOIN LATERAL (
-        SELECT sub_dl.*
-        FROM public.detalles_liquidaciones sub_dl
+    LEFT JOIN detalles_liquidaciones AS dl ON dl.id = (
+        SELECT sub_dl.id
+        FROM detalles_liquidaciones sub_dl
         WHERE sub_dl.id_liquidacion = rl.id_liquidacion
         ORDER BY 
             (CASE 
@@ -1833,12 +1838,13 @@ pub fn fetch_reporte_liquidaciones(
                      AND (sub_dl.fecha = rdl.fecha OR (sub_dl.fecha IS NULL AND rdl.fecha IS NULL)) THEN 0 
                 WHEN TRIM(LOWER(COALESCE(sub_dl.clave, ''))) = TRIM(LOWER(COALESCE(rdl.clave, ''))) THEN 1 
                 ELSE 2 
-            END) ASC
+            END) ASC,
+            sub_dl.id
         LIMIT 1
-    ) dl ON true
-    LEFT JOIN public.empleados AS e
+    )
+    LEFT JOIN empleados AS e
         ON rl.id_empleado = e.id
-    LEFT JOIN public.registros_patronales AS rp
+    LEFT JOIN registros_patronales AS rp
         ON rl.id_registro_patronal = rp.id
     "#;
 
@@ -1868,7 +1874,7 @@ pub fn fetch_reporte_liquidaciones(
     // Universo por fila (su propia revisión); solo ACTIVO. Meses fuera de las RO no se consultan ni se pintan.
     let universo = sql_en_universo("rl.id_revision", "rl.anio_periodo", SQL_MES_RL);
     let where_clause = format!(
-        "WHERE rl.id_registro_patronal = ANY($1) AND ($2::uuid IS NULL OR rl.id_revision = $2) AND rl.estado::text = 'ACTIVO' AND {universo}"
+        "WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1)) AND ($2 IS NULL OR rl.id_revision = $2) AND rl.estado = 'ACTIVO' AND {universo}"
     );
     let full_sql = format!("{} {} {}", base_select, where_clause, order_clause);
     let rows = client.query(&full_sql, &[&all_rp_uuids, &rev_uuid_opt])
@@ -1876,12 +1882,12 @@ pub fn fetch_reporte_liquidaciones(
 
     crate::app_logger::log_db_read(
         &[
-            "public.reportes_liquidaciones",
-            "public.reportes_detalles_liquidaciones",
-            "public.reportes_vinculaciones_obras_liquidaciones",
-            "public.detalles_liquidaciones",
-            "public.empleados",
-            "public.registros_obras",
+            "reportes_liquidaciones",
+            "reportes_detalles_liquidaciones",
+            "reportes_vinculaciones_obras_liquidaciones",
+            "detalles_liquidaciones",
+            "empleados",
+            "registros_obras",
         ],
         "SELECT rdl.id AS id_reporte_liq, rl.id_liquidacion, e.id AS id_empleado ... FROM reportes_liquidaciones rl JOIN reportes_detalles_liquidaciones rdl ...",
         &format!("id_revision={}", id_revision),
@@ -2028,7 +2034,7 @@ pub fn fetch_reporte_liquidaciones(
     // Registro de versiones para el bloqueo optimista (D-6 a). Un fallo aquí no rompe la carga.
     if let Some(rev) = rev_uuid_opt {
         match client.query(
-            "SELECT id, version FROM public.reportes_liquidaciones WHERE id_revision = $1",
+            "SELECT id, version FROM reportes_liquidaciones WHERE id_revision = $1",
             &[&rev],
         ) {
             Ok(filas) => {
@@ -2078,9 +2084,9 @@ pub fn batch_save_reporte_row_updates(
                 rl.id_liquidacion, 
                 rdl.clave, 
                 rdl.fecha,
-                (COALESCE(rdl.lic, 0.0) + COALESCE(rdl.inc, 0.0) + COALESCE(rdl.aus, 0.0))::float8
-            FROM public.reportes_detalles_liquidaciones rdl
-            JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+                (COALESCE(rdl.lic, 0.0) + COALESCE(rdl.inc, 0.0) + COALESCE(rdl.aus, 0.0))
+            FROM reportes_detalles_liquidaciones rdl
+            JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
             WHERE rdl.id = $1
             "#,
             &[&id_reporte_liq],
@@ -2109,33 +2115,33 @@ pub fn batch_save_reporte_row_updates(
         // 2. Actualizar días cédula, obra, días obra y recalcular conceptos prorrateados en una sola sentencia atómica
         match tx.execute(
             r#"
-            UPDATE public.reportes_detalles_liquidaciones rdl
+            UPDATE reportes_detalles_liquidaciones AS rdl
             SET 
                 dias = $2,
                 dias_registro_obra = $3,
                 id_registro_obra = $4,
-                cf = ROUND((COALESCE(dl.cf, rdl.cf, 0.0) * $5)::numeric, 2)::float8,
-                exc_pat = ROUND((COALESCE(dl.exc_pat, rdl.exc_pat, 0.0) * $5)::numeric, 2)::float8,
-                exc_obr = ROUND((COALESCE(dl.exc_obr, rdl.exc_obr, 0.0) * $5)::numeric, 2)::float8,
-                pd_pat = ROUND((COALESCE(dl.pd_pat, rdl.pd_pat, 0.0) * $5)::numeric, 2)::float8,
-                pd_obr = ROUND((COALESCE(dl.pd_obr, rdl.pd_obr, 0.0) * $5)::numeric, 2)::float8,
-                gmp_pat = ROUND((COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0) * $5)::numeric, 2)::float8,
-                gmp_obr = ROUND((COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0) * $5)::numeric, 2)::float8,
-                rt = ROUND((COALESCE(dl.rt, rdl.rt, 0.0) * $5)::numeric, 2)::float8,
-                iv_pat = ROUND((COALESCE(dl.iv_pat, rdl.iv_pat, 0.0) * $5)::numeric, 2)::float8,
-                iv_obr = ROUND((COALESCE(dl.iv_obr, rdl.iv_obr, 0.0) * $5)::numeric, 2)::float8,
-                gps = ROUND((COALESCE(dl.gps, rdl.gps, 0.0) * $5)::numeric, 2)::float8,
-                patronal = ROUND((COALESCE(dl.patronal, rdl.patronal, 0.0) * $5)::numeric, 2)::float8,
-                obrera = ROUND((COALESCE(dl.obrera, rdl.obrera, 0.0) * $5)::numeric, 2)::float8,
-                subtotal = ROUND((COALESCE(dl.subtotal, rdl.subtotal, 0.0) * $5)::numeric, 2)::float8
-            FROM public.detalles_liquidaciones dl
+                cf = ROUND((COALESCE(dl.cf, rdl.cf, 0.0) * $5), 2),
+                exc_pat = ROUND((COALESCE(dl.exc_pat, rdl.exc_pat, 0.0) * $5), 2),
+                exc_obr = ROUND((COALESCE(dl.exc_obr, rdl.exc_obr, 0.0) * $5), 2),
+                pd_pat = ROUND((COALESCE(dl.pd_pat, rdl.pd_pat, 0.0) * $5), 2),
+                pd_obr = ROUND((COALESCE(dl.pd_obr, rdl.pd_obr, 0.0) * $5), 2),
+                gmp_pat = ROUND((COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0) * $5), 2),
+                gmp_obr = ROUND((COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0) * $5), 2),
+                rt = ROUND((COALESCE(dl.rt, rdl.rt, 0.0) * $5), 2),
+                iv_pat = ROUND((COALESCE(dl.iv_pat, rdl.iv_pat, 0.0) * $5), 2),
+                iv_obr = ROUND((COALESCE(dl.iv_obr, rdl.iv_obr, 0.0) * $5), 2),
+                gps = ROUND((COALESCE(dl.gps, rdl.gps, 0.0) * $5), 2),
+                patronal = ROUND((COALESCE(dl.patronal, rdl.patronal, 0.0) * $5), 2),
+                obrera = ROUND((COALESCE(dl.obrera, rdl.obrera, 0.0) * $5), 2),
+                subtotal = ROUND((COALESCE(dl.subtotal, rdl.subtotal, 0.0) * $5), 2)
+            FROM detalles_liquidaciones dl
             WHERE rdl.id = $1
               AND dl.id_liquidacion = $6
               AND (
                   (COALESCE(TRIM(LOWER(dl.clave)), '') = COALESCE(TRIM(LOWER(rdl.clave)), '')
                    AND (dl.fecha = rdl.fecha OR (dl.fecha IS NULL AND rdl.fecha IS NULL)))
                   OR (
-                      (SELECT COUNT(*) FROM public.detalles_liquidaciones count_dl WHERE count_dl.id_liquidacion = $6) = 1
+                      (SELECT COUNT(*) FROM detalles_liquidaciones count_dl WHERE count_dl.id_liquidacion = $6) = 1
                   )
               )
             "#,
@@ -2144,7 +2150,7 @@ pub fn batch_save_reporte_row_updates(
             Ok(n) => {
                 crate::app_logger::log_db_op(
                     "UPDATE",
-                    &["public.reportes_detalles_liquidaciones", "public.detalles_liquidaciones"],
+                    &["reportes_detalles_liquidaciones", "detalles_liquidaciones"],
                     "UPDATE reportes_detalles_liquidaciones (dias, obra, prorrateo)",
                     &format!("id={}, factor={:.4}, dias_base={:.1}, dias_cedula={}, dias_obra={}", id_reporte_liq, factor, dias_base, dias_cedula, dias_obra_val),
                     Some(n as usize),
@@ -2153,7 +2159,7 @@ pub fn batch_save_reporte_row_updates(
             Err(e) => {
                 crate::app_logger::log_db_error(
                     "UPDATE",
-                    &["public.reportes_detalles_liquidaciones"],
+                    &["reportes_detalles_liquidaciones"],
                     "UPDATE consolidado reportes_detalles_liquidaciones",
                     &e.to_string(),
                 );
@@ -2164,14 +2170,14 @@ pub fn batch_save_reporte_row_updates(
         // 3. Sincronizar días en public.detalles_liquidaciones para mantener consistencia con la base de datos
         match tx.execute(
             r#"
-            UPDATE public.detalles_liquidaciones
+            UPDATE detalles_liquidaciones
             SET dias = $2
             WHERE id_liquidacion = $1
               AND (
                   (COALESCE(TRIM(LOWER(clave)), '') = COALESCE(TRIM(LOWER($3)), '')
                    AND (fecha = $4 OR (fecha IS NULL AND $4 IS NULL)))
                   OR (
-                      (SELECT COUNT(*) FROM public.detalles_liquidaciones sub_dl WHERE sub_dl.id_liquidacion = $1) = 1
+                      (SELECT COUNT(*) FROM detalles_liquidaciones sub_dl WHERE sub_dl.id_liquidacion = $1) = 1
                   )
               )
             "#,
@@ -2180,8 +2186,8 @@ pub fn batch_save_reporte_row_updates(
             Ok(n) => {
                 crate::app_logger::log_db_op(
                     "UPDATE",
-                    &["public.detalles_liquidaciones"],
-                    "UPDATE public.detalles_liquidaciones SET dias=$2 WHERE id_liquidacion=$1",
+                    &["detalles_liquidaciones"],
+                    "UPDATE detalles_liquidaciones SET dias=$2 WHERE id_liquidacion=$1",
                     &format!("id_liq={}, dias_cedula={}, clave={:?}, fecha={:?}", id_liq, dias_cedula, clave_opt, fecha_opt),
                     Some(n as usize),
                 );
@@ -2189,8 +2195,8 @@ pub fn batch_save_reporte_row_updates(
             Err(e) => {
                 crate::app_logger::log_db_error(
                     "UPDATE",
-                    &["public.detalles_liquidaciones"],
-                    "UPDATE public.detalles_liquidaciones SET dias=$2",
+                    &["detalles_liquidaciones"],
+                    "UPDATE detalles_liquidaciones SET dias=$2",
                     &e.to_string(),
                 );
             }
@@ -2198,16 +2204,16 @@ pub fn batch_save_reporte_row_updates(
 
         // 5. Sincronizar reportes_vinculaciones_obras_liquidaciones para este id_reporte_liquidacion
         tx.execute(
-            "DELETE FROM public.reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
+            "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
             &[&parent_id],
         ).map_err(|e| format!("Error eliminando vinculaciones en reporte: {}", e))?;
         tx.execute(
             r#"
-            INSERT INTO public.reportes_vinculaciones_obras_liquidaciones (
+            INSERT INTO reportes_vinculaciones_obras_liquidaciones (
                 id, id_registro_obra, id_reporte_liquidacion, dias_registro_obra
             )
-            SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, SUM(COALESCE(dias_registro_obra, 0))::smallint
-            FROM public.reportes_detalles_liquidaciones
+            SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, SUM(COALESCE(dias_registro_obra, 0))
+            FROM reportes_detalles_liquidaciones
             WHERE id_reporte_liquidacion = $1 AND id_registro_obra IS NOT NULL
             GROUP BY id_registro_obra, id_reporte_liquidacion
             "#,
@@ -2229,10 +2235,10 @@ pub fn batch_save_reporte_row_updates(
             crate::app_logger::log_db_op(
                 "COMMIT",
                 &[
-                    "public.reportes_detalles_liquidaciones",
-                    "public.detalles_liquidaciones",
-                    "public.reportes_vinculaciones_obras_liquidaciones",
-                    "public.vinculaciones_obras_liquidaciones",
+                    "reportes_detalles_liquidaciones",
+                    "detalles_liquidaciones",
+                    "reportes_vinculaciones_obras_liquidaciones",
+                    "vinculaciones_obras_liquidaciones",
                 ],
                 "COMMIT TRANSACTION (guardado exitoso de modificaciones en reporte)",
                 &format!("Lote finalizado con éxito: {} filas persistidas", updated_count),
@@ -2242,7 +2248,7 @@ pub fn batch_save_reporte_row_updates(
         Err(e) => {
             crate::app_logger::log_db_error(
                 "COMMIT",
-                &["public.reportes_detalles_liquidaciones"],
+                &["reportes_detalles_liquidaciones"],
                 "COMMIT TRANSACTION",
                 &e.to_string(),
             );
@@ -2266,12 +2272,12 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
     let dup_parents = tx.query(
         r#"
         SELECT DISTINCT rdl.id_reporte_liquidacion, rl.id_liquidacion
-        FROM public.reportes_detalles_liquidaciones rdl
-        JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+        FROM reportes_detalles_liquidaciones rdl
+        JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
         WHERE rdl.id_registro_obra IS NOT NULL
           AND NOT (LOWER(TRIM(COALESCE(rdl.clave, ''))) = 'baja')
         GROUP BY rdl.id_reporte_liquidacion, rl.id_liquidacion, rdl.id_registro_obra,
-                 COALESCE(TRIM(LOWER(rdl.clave)), ''), COALESCE(rdl.fecha, '1900-01-01'::date)
+                 COALESCE(TRIM(LOWER(rdl.clave)), ''), COALESCE(rdl.fecha, '1900-01-01')
         HAVING COUNT(*) > 1
         "#,
         &[],
@@ -2288,14 +2294,14 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
 
         // Obras actualmente presentes en este empleado
         let cur_obras_rows = tx.query(
-            "SELECT DISTINCT id_registro_obra FROM public.reportes_detalles_liquidaciones WHERE id_reporte_liquidacion = $1 AND id_registro_obra IS NOT NULL",
+            "SELECT DISTINCT id_registro_obra FROM reportes_detalles_liquidaciones WHERE id_reporte_liquidacion = $1 AND id_registro_obra IS NOT NULL",
             &[&parent_id],
         ).unwrap_or_default();
         let mut cur_obras: HashSet<Uuid> = cur_obras_rows.into_iter().filter_map(|r| r.get::<_, Option<Uuid>>(0)).collect();
 
         // Obras maestras en vinculaciones_obras_liquidaciones
         let master_vols = tx.query(
-            "SELECT id_registro_obra, COALESCE(dias_registro_obra, 30::smallint) FROM public.vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1 AND id_registro_obra IS NOT NULL",
+            "SELECT id_registro_obra, COALESCE(dias_registro_obra, 30) FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1 AND id_registro_obra IS NOT NULL",
             &[&id_liq],
         ).unwrap_or_default();
         let mut missing_master_obras: Vec<(Uuid, i16)> = Vec::new();
@@ -2311,12 +2317,12 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
         // Consultar grupos duplicados para este parent_id
         let dup_groups = tx.query(
             r#"
-            SELECT id_registro_obra, COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01'::date), COUNT(*)
-            FROM public.reportes_detalles_liquidaciones
+            SELECT id_registro_obra, COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01'), COUNT(*)
+            FROM reportes_detalles_liquidaciones
             WHERE id_reporte_liquidacion = $1
               AND id_registro_obra IS NOT NULL
               AND NOT (LOWER(TRIM(COALESCE(clave, ''))) = 'baja')
-            GROUP BY id_registro_obra, COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01'::date)
+            GROUP BY id_registro_obra, COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01')
             HAVING COUNT(*) > 1
             "#,
             &[&parent_id],
@@ -2330,11 +2336,11 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
             let dup_rows = tx.query(
                 r#"
                 SELECT id, dias, cf, exc_pat, exc_obr, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr, gps, patronal, obrera, subtotal
-                FROM public.reportes_detalles_liquidaciones
+                FROM reportes_detalles_liquidaciones
                 WHERE id_reporte_liquidacion = $1
                   AND id_registro_obra = $2
                   AND COALESCE(TRIM(LOWER(clave)), '') = $3
-                  AND COALESCE(fecha, '1900-01-01'::date) = $4
+                  AND COALESCE(fecha, '1900-01-01') = $4
                 ORDER BY created_at ASC, id ASC
                 "#,
                 &[&parent_id, &roid, &clv_val, &f_val],
@@ -2348,10 +2354,10 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
             let orig_dl_opt = tx.query_opt(
                 r#"
                 SELECT dl.cf, dl.exc_pat, dl.exc_obr, dl.pd_pat, dl.pd_obr, dl.gmp_pat, dl.gmp_obr, dl.rt, dl.iv_pat, dl.iv_obr, dl.gps, dl.patronal, dl.obrera, dl.subtotal
-                FROM public.detalles_liquidaciones dl
+                FROM detalles_liquidaciones dl
                 WHERE dl.id_liquidacion = $1
                   AND COALESCE(TRIM(LOWER(dl.clave)), '') = $2
-                  AND COALESCE(dl.fecha, '1900-01-01'::date) = $3
+                  AND COALESCE(dl.fecha, '1900-01-01') = $3
                 LIMIT 1
                 "#,
                 &[&id_liq, &clv_val, &f_val],
@@ -2394,7 +2400,7 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
 
                     tx.execute(
                         r#"
-                        UPDATE public.reportes_detalles_liquidaciones
+                        UPDATE reportes_detalles_liquidaciones
                         SET id_registro_obra = $1, dias_registro_obra = $2,
                             cf = $3, exc_pat = $4, exc_obr = $5, pd_pat = $6, pd_obr = $7,
                             gmp_pat = $8, gmp_obr = $9, rt = $10, iv_pat = $11, iv_obr = $12,
@@ -2412,7 +2418,7 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
                 } else {
                     // No hay más obras maestras pendientes: eliminar el clon redundante
                     tx.execute(
-                        "DELETE FROM public.reportes_detalles_liquidaciones WHERE id = $1",
+                        "DELETE FROM reportes_detalles_liquidaciones WHERE id = $1",
                         &[&extra_id],
                     ).map_err(|e| format!("Error eliminando fila duplicada {}: {}", extra_id, e))?;
                     deleted_count += 1;
@@ -2424,10 +2430,10 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
     // 2. Limpiar duplicados donde id_registro_obra es NULL
     let null_dups = tx.query(
         r#"
-        SELECT id_reporte_liquidacion, COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01'::date), COUNT(*)
-        FROM public.reportes_detalles_liquidaciones
+        SELECT id_reporte_liquidacion, COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01'), COUNT(*)
+        FROM reportes_detalles_liquidaciones
         WHERE id_registro_obra IS NULL
-        GROUP BY id_reporte_liquidacion, COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01'::date)
+        GROUP BY id_reporte_liquidacion, COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01')
         HAVING COUNT(*) > 1
         "#,
         &[],
@@ -2441,11 +2447,11 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
 
         let n_rows = tx.query(
             r#"
-            SELECT id FROM public.reportes_detalles_liquidaciones
+            SELECT id FROM reportes_detalles_liquidaciones
             WHERE id_reporte_liquidacion = $1
               AND id_registro_obra IS NULL
               AND COALESCE(TRIM(LOWER(clave)), '') = $2
-              AND COALESCE(fecha, '1900-01-01'::date) = $3
+              AND COALESCE(fecha, '1900-01-01') = $3
             ORDER BY created_at ASC, id ASC
             "#,
             &[&parent_id, &clv, &f],
@@ -2453,7 +2459,7 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
 
         for extra in &n_rows[1..] {
             let eid: Uuid = extra.get(0);
-            tx.execute("DELETE FROM public.reportes_detalles_liquidaciones WHERE id = $1", &[&eid])
+            tx.execute("DELETE FROM reportes_detalles_liquidaciones WHERE id = $1", &[&eid])
                 .map_err(|e| format!("Error eliminando nulo duplicado {}: {}", eid, e))?;
             deleted_count += 1;
         }
@@ -2462,17 +2468,17 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
     // 3. Sincronizar reportes_vinculaciones_obras_liquidaciones y re-evaluar triggers para todos los padres afectados
     for pid in affected_parents {
         tx.execute(
-            "DELETE FROM public.reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
+            "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
             &[&pid],
         ).map_err(|e| format!("Error limpiando vinculaciones reporte {}: {}", pid, crate::db::schema::format_pg_error(&e)))?;
 
         tx.execute(
             r#"
-            INSERT INTO public.reportes_vinculaciones_obras_liquidaciones (
+            INSERT INTO reportes_vinculaciones_obras_liquidaciones (
                 id, id_registro_obra, id_reporte_liquidacion, dias_registro_obra
             )
-            SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, LEAST(31::smallint, GREATEST(0::smallint, SUM(COALESCE(dias_registro_obra, 0))::smallint))
-            FROM public.reportes_detalles_liquidaciones
+            SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, LEAST(31, GREATEST(0, SUM(COALESCE(dias_registro_obra, 0))))
+            FROM reportes_detalles_liquidaciones
             WHERE id_reporte_liquidacion = $1 AND id_registro_obra IS NOT NULL
             GROUP BY id_registro_obra, id_reporte_liquidacion
             "#,
@@ -2480,7 +2486,7 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
         ).map_err(|e| format!("Error reinsertando vinculaciones reporte {}: {}", pid, crate::db::schema::format_pg_error(&e)))?;
 
         let _ = tx.execute(
-            "UPDATE public.reportes_detalles_liquidaciones SET id = id WHERE id_reporte_liquidacion = $1",
+            "UPDATE reportes_detalles_liquidaciones SET id = id WHERE id_reporte_liquidacion = $1",
             &[&pid],
         );
     }
@@ -2562,30 +2568,30 @@ pub fn add_obra_vinculacion_for_employee(
         r#"
         SELECT rl.id_liquidacion, rl.id_revision, rl.id_empleado, rl.mes_periodo, rl.anio_periodo,
                rdl.dias, rdl.clave, rdl.fecha,
-               COALESCE(rdl.sdi, 0.0)::float8, COALESCE(rdl.lic, 0.0)::float8,
-               COALESCE(rdl.inc, 0.0)::float8, COALESCE(rdl.aus, 0.0)::float8,
+               COALESCE(rdl.sdi, 0.0), COALESCE(rdl.lic, 0.0),
+               COALESCE(rdl.inc, 0.0), COALESCE(rdl.aus, 0.0),
                e.nombre, e.rfc, e.curp, e.nss, rp.registro,
-               COALESCE(dl.cf, rdl.cf, 0.0)::float8,
-               COALESCE(dl.exc_pat, rdl.exc_pat, 0.0)::float8,
-               COALESCE(dl.exc_obr, rdl.exc_obr, 0.0)::float8,
-               COALESCE(dl.pd_pat, rdl.pd_pat, 0.0)::float8,
-               COALESCE(dl.pd_obr, rdl.pd_obr, 0.0)::float8,
-               COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0)::float8,
-               COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0)::float8,
-               COALESCE(dl.rt, rdl.rt, 0.0)::float8,
-               COALESCE(dl.iv_pat, rdl.iv_pat, 0.0)::float8,
-               COALESCE(dl.iv_obr, rdl.iv_obr, 0.0)::float8,
-               COALESCE(dl.gps, rdl.gps, 0.0)::float8,
-               COALESCE(dl.patronal, rdl.patronal, 0.0)::float8,
-               COALESCE(dl.obrera, rdl.obrera, 0.0)::float8,
-               COALESCE(dl.subtotal, rdl.subtotal, 0.0)::float8,
-               COALESCE(TRIM(e.pensionado), '')::varchar,
+               COALESCE(dl.cf, rdl.cf, 0.0),
+               COALESCE(dl.exc_pat, rdl.exc_pat, 0.0),
+               COALESCE(dl.exc_obr, rdl.exc_obr, 0.0),
+               COALESCE(dl.pd_pat, rdl.pd_pat, 0.0),
+               COALESCE(dl.pd_obr, rdl.pd_obr, 0.0),
+               COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0),
+               COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0),
+               COALESCE(dl.rt, rdl.rt, 0.0),
+               COALESCE(dl.iv_pat, rdl.iv_pat, 0.0),
+               COALESCE(dl.iv_obr, rdl.iv_obr, 0.0),
+               COALESCE(dl.gps, rdl.gps, 0.0),
+               COALESCE(dl.patronal, rdl.patronal, 0.0),
+               COALESCE(dl.obrera, rdl.obrera, 0.0),
+               COALESCE(dl.subtotal, rdl.subtotal, 0.0),
+               COALESCE(TRIM(e.pensionado), ''),
                rl.mes_periodo_int
-        FROM public.reportes_liquidaciones rl
-        JOIN public.reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
-        JOIN public.empleados e ON e.id = rl.id_empleado
-        JOIN public.registros_patronales rp ON rp.id = rl.id_registro_patronal
-        LEFT JOIN public.detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
+        FROM reportes_liquidaciones rl
+        JOIN reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
+        JOIN empleados e ON e.id = rl.id_empleado
+        JOIN registros_patronales rp ON rp.id = rl.id_registro_patronal
+        LEFT JOIN detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
              AND (COALESCE(TRIM(LOWER(dl.clave)), '') = COALESCE(TRIM(LOWER(rdl.clave)), ''))
              AND (dl.fecha = rdl.fecha OR (dl.fecha IS NULL AND rdl.fecha IS NULL))
         WHERE rl.id = $1
@@ -2639,7 +2645,7 @@ pub fn add_obra_vinculacion_for_employee(
 
     // 2. Obtener datos de la nueva obra
     let new_obra_row = tx.query_opt(
-        "SELECT numero, tipo_obra, fecha_inicio, fecha_fin, COALESCE(creado_usuario, false) FROM public.registros_obras WHERE id = $1",
+        "SELECT numero, tipo_obra, fecha_inicio, fecha_fin, COALESCE(creado_usuario, false) FROM registros_obras WHERE id = $1",
         &[&id_registro_obra],
     ).map_err(|e| format!("Error consultando nueva obra: {}", e))?
     .ok_or_else(|| "La obra seleccionada no existe.".to_string())?;
@@ -2659,10 +2665,10 @@ pub fn add_obra_vinculacion_for_employee(
     // 3. Consultar detalles existentes para validar suma de días y superposición
     let existing_detalles = tx.query(
         r#"
-        SELECT rdl.id, rdl.id_registro_obra, COALESCE(rdl.dias_registro_obra, 0)::smallint,
+        SELECT rdl.id, rdl.id_registro_obra, COALESCE(rdl.dias_registro_obra, 0),
                ro.numero, ro.fecha_inicio, ro.fecha_fin
-        FROM public.reportes_detalles_liquidaciones rdl
-        LEFT JOIN public.registros_obras ro ON ro.id = rdl.id_registro_obra
+        FROM reportes_detalles_liquidaciones rdl
+        LEFT JOIN registros_obras ro ON ro.id = rdl.id_registro_obra
         WHERE rdl.id_reporte_liquidacion = $1
         "#,
         &[&id_parent_reporte_liq],
@@ -2721,7 +2727,7 @@ pub fn add_obra_vinculacion_for_employee(
     // 5. Insertar nuevo detalle
     tx.execute(
         r#"
-        INSERT INTO public.reportes_detalles_liquidaciones (
+        INSERT INTO reportes_detalles_liquidaciones (
             id, id_reporte_liquidacion, clave, fecha, dias, sdi, lic, inc, aus,
             cf, exc_pat, exc_obr, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr,
             gps, patronal, obrera, subtotal, id_registro_obra, dias_registro_obra
@@ -2740,16 +2746,16 @@ pub fn add_obra_vinculacion_for_employee(
 
     // 6. Sincronizar reportes_vinculaciones_obras_liquidaciones
     tx.execute(
-        "DELETE FROM public.reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
+        "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
         &[&id_parent_reporte_liq],
     ).map_err(|e| format!("Error eliminando vinculaciones en reporte: {}", e))?;
     tx.execute(
         r#"
-        INSERT INTO public.reportes_vinculaciones_obras_liquidaciones (
+        INSERT INTO reportes_vinculaciones_obras_liquidaciones (
             id, id_registro_obra, id_reporte_liquidacion, dias_registro_obra
         )
-        SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, SUM(COALESCE(dias_registro_obra, 0))::smallint
-        FROM public.reportes_detalles_liquidaciones
+        SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, SUM(COALESCE(dias_registro_obra, 0))
+        FROM reportes_detalles_liquidaciones
         WHERE id_reporte_liquidacion = $1 AND id_registro_obra IS NOT NULL
         GROUP BY id_registro_obra, id_reporte_liquidacion
         "#,
@@ -2768,10 +2774,10 @@ pub fn add_obra_vinculacion_for_employee(
     // Relectura post-commit: los importes devueltos son los recalculados por la regla canónica
     let importes = client.query_one(
         r#"
-        SELECT cf::float8, exc_pat::float8, exc_obr::float8, pd_pat::float8, pd_obr::float8,
-               gmp_pat::float8, gmp_obr::float8, rt::float8, iv_pat::float8, iv_obr::float8,
-               gps::float8, patronal::float8, obrera::float8, subtotal::float8
-        FROM public.reportes_detalles_liquidaciones
+        SELECT cf, exc_pat, exc_obr, pd_pat, pd_obr,
+               gmp_pat, gmp_obr, rt, iv_pat, iv_obr,
+               gps, patronal, obrera, subtotal
+        FROM reportes_detalles_liquidaciones
         WHERE id = $1
         "#,
         &[&new_detail_id],
@@ -2866,8 +2872,8 @@ pub fn delete_obra_vinculacion_detail(
     let row = tx.query_opt(
         r#"
         SELECT rdl.id_reporte_liquidacion, rl.id_liquidacion, rdl.clave
-        FROM public.reportes_detalles_liquidaciones rdl
-        JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+        FROM reportes_detalles_liquidaciones rdl
+        JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
         WHERE rdl.id = $1
         "#,
         &[&id_reporte_liq],
@@ -2882,12 +2888,12 @@ pub fn delete_obra_vinculacion_detail(
     }
 
     let count: i64 = tx.query_one(
-        "SELECT COUNT(*) FROM public.reportes_detalles_liquidaciones WHERE id_reporte_liquidacion = $1",
+        "SELECT COUNT(*) FROM reportes_detalles_liquidaciones WHERE id_reporte_liquidacion = $1",
         &[&parent_id],
     ).map_err(|e| format!("Error contando detalles: {}", e))?.get(0);
 
     let orig_count: i64 = tx.query_one(
-        "SELECT COUNT(*) FROM public.detalles_liquidaciones WHERE id_liquidacion = $1",
+        "SELECT COUNT(*) FROM detalles_liquidaciones WHERE id_liquidacion = $1",
         &[&id_liq],
     ).map_err(|e| format!("Error contando detalles originales: {}", e))?.get(0);
 
@@ -2900,22 +2906,22 @@ pub fn delete_obra_vinculacion_detail(
         .map_err(|e| format!("Error iniciando bitácora de edición: {}", e))?;
 
     tx.execute(
-        "DELETE FROM public.reportes_detalles_liquidaciones WHERE id = $1",
+        "DELETE FROM reportes_detalles_liquidaciones WHERE id = $1",
         &[&id_reporte_liq],
     ).map_err(|e| format!("Error eliminando detalle de reporte: {}", e))?;
 
     // Sincronizar reportes_vinculaciones_obras_liquidaciones
     tx.execute(
-        "DELETE FROM public.reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
+        "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
         &[&parent_id],
     ).map_err(|e| format!("Error eliminando vinculaciones en reporte: {}", e))?;
     tx.execute(
         r#"
-        INSERT INTO public.reportes_vinculaciones_obras_liquidaciones (
+        INSERT INTO reportes_vinculaciones_obras_liquidaciones (
             id, id_registro_obra, id_reporte_liquidacion, dias_registro_obra
         )
-        SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, SUM(COALESCE(dias_registro_obra, 0))::smallint
-        FROM public.reportes_detalles_liquidaciones
+        SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, SUM(COALESCE(dias_registro_obra, 0))
+        FROM reportes_detalles_liquidaciones
         WHERE id_reporte_liquidacion = $1 AND id_registro_obra IS NOT NULL
         GROUP BY id_registro_obra, id_reporte_liquidacion
         "#,
@@ -3247,7 +3253,7 @@ pub fn batch_assign_multiple_obras_to_employees(
     let mut obra_candidates = Vec::new();
     for &oid in selected_obra_ids {
         let row_opt = tx.query_opt(
-            "SELECT id, numero, fecha_inicio, fecha_fin, tipo_obra, COALESCE(creado_usuario, false) FROM public.registros_obras WHERE id = $1",
+            "SELECT id, numero, fecha_inicio, fecha_fin, tipo_obra, COALESCE(creado_usuario, false) FROM registros_obras WHERE id = $1",
             &[&oid],
         ).map_err(|e| format!("Error consultando obra {}: {}", oid, crate::db::schema::format_pg_error(&e)))?;
 
@@ -3293,7 +3299,7 @@ pub fn batch_assign_multiple_obras_to_employees(
         // Asegurar que todas las filas de detalles_liquidaciones existan en reportes_detalles_liquidaciones
         let _ = tx.execute(
             r#"
-            INSERT INTO public.reportes_detalles_liquidaciones (
+            INSERT INTO reportes_detalles_liquidaciones (
                 id, id_reporte_liquidacion, dias, clave, fecha,
                 sdi, lic, inc, aus, cf, exc_pat, exc_obr, pd_pat, pd_obr,
                 gmp_pat, gmp_obr, rt, iv_pat, iv_obr, gps, patronal, obrera, subtotal,
@@ -3321,12 +3327,12 @@ pub fn batch_assign_multiple_obras_to_employees(
                 CASE WHEN LOWER(TRIM(COALESCE(dl.clave, ''))) = 'baja' THEN 0.0 ELSE dl.obrera END,
                 CASE WHEN LOWER(TRIM(COALESCE(dl.clave, ''))) = 'baja' THEN 0.0 ELSE dl.subtotal END,
                 NULL, NULL, false, '',
-                CURRENT_TIMESTAMP
-            FROM public.reportes_liquidaciones rl
-            JOIN public.detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
+                now()
+            FROM reportes_liquidaciones rl
+            JOIN detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
             WHERE rl.id = $1
               AND NOT EXISTS (
-                  SELECT 1 FROM public.reportes_detalles_liquidaciones rdl
+                  SELECT 1 FROM reportes_detalles_liquidaciones rdl
                   WHERE rdl.id_reporte_liquidacion = rl.id
                     AND (
                         (rdl.clave IS NULL AND dl.clave IS NULL)
@@ -3345,29 +3351,29 @@ pub fn batch_assign_multiple_obras_to_employees(
         let base_rows = tx.query(
             r#"
             SELECT rdl.id, rdl.id_registro_obra,
-                   COALESCE(rdl.dias, dl.dias, 0)::smallint,
-                   COALESCE(rdl.dias_registro_obra, 0)::smallint,
+                   COALESCE(rdl.dias, dl.dias, 0),
+                   COALESCE(rdl.dias_registro_obra, 0),
                    rdl.clave, rdl.fecha,
-                   COALESCE(rdl.sdi, 0.0)::float8, COALESCE(rdl.lic, 0.0)::float8,
-                   COALESCE(rdl.inc, 0.0)::float8, COALESCE(rdl.aus, 0.0)::float8,
-                   rl.id_liquidacion, rl.id_empleado, rl.mes_periodo, COALESCE(rl.anio_periodo, 0)::smallint,
-                   COALESCE(dl.cf, rdl.cf, 0.0)::float8,
-                   COALESCE(dl.exc_pat, rdl.exc_pat, 0.0)::float8,
-                   COALESCE(dl.exc_obr, rdl.exc_obr, 0.0)::float8,
-                   COALESCE(dl.pd_pat, rdl.pd_pat, 0.0)::float8,
-                   COALESCE(dl.pd_obr, rdl.pd_obr, 0.0)::float8,
-                   COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0)::float8,
-                   COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0)::float8,
-                   COALESCE(dl.rt, rdl.rt, 0.0)::float8,
-                   COALESCE(dl.iv_pat, rdl.iv_pat, 0.0)::float8,
-                   COALESCE(dl.iv_obr, rdl.iv_obr, 0.0)::float8,
-                   COALESCE(dl.gps, rdl.gps, 0.0)::float8,
-                   COALESCE(dl.patronal, rdl.patronal, 0.0)::float8,
-                   COALESCE(dl.obrera, rdl.obrera, 0.0)::float8,
-                   COALESCE(dl.subtotal, rdl.subtotal, 0.0)::float8
-            FROM public.reportes_detalles_liquidaciones rdl
-            JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
-            LEFT JOIN public.detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
+                   COALESCE(rdl.sdi, 0.0), COALESCE(rdl.lic, 0.0),
+                   COALESCE(rdl.inc, 0.0), COALESCE(rdl.aus, 0.0),
+                   rl.id_liquidacion, rl.id_empleado, rl.mes_periodo, COALESCE(rl.anio_periodo, 0),
+                   COALESCE(dl.cf, rdl.cf, 0.0),
+                   COALESCE(dl.exc_pat, rdl.exc_pat, 0.0),
+                   COALESCE(dl.exc_obr, rdl.exc_obr, 0.0),
+                   COALESCE(dl.pd_pat, rdl.pd_pat, 0.0),
+                   COALESCE(dl.pd_obr, rdl.pd_obr, 0.0),
+                   COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0),
+                   COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0),
+                   COALESCE(dl.rt, rdl.rt, 0.0),
+                   COALESCE(dl.iv_pat, rdl.iv_pat, 0.0),
+                   COALESCE(dl.iv_obr, rdl.iv_obr, 0.0),
+                   COALESCE(dl.gps, rdl.gps, 0.0),
+                   COALESCE(dl.patronal, rdl.patronal, 0.0),
+                   COALESCE(dl.obrera, rdl.obrera, 0.0),
+                   COALESCE(dl.subtotal, rdl.subtotal, 0.0)
+            FROM reportes_detalles_liquidaciones rdl
+            JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+            LEFT JOIN detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
                  AND (COALESCE(TRIM(LOWER(dl.clave)), '') = COALESCE(TRIM(LOWER(rdl.clave)), ''))
                  AND (dl.fecha = rdl.fecha OR (dl.fecha IS NULL AND rdl.fecha IS NULL))
             WHERE rdl.id_reporte_liquidacion = $1
@@ -3381,15 +3387,15 @@ pub fn batch_assign_multiple_obras_to_employees(
         }
 
         // Separar registros de baja (movimientos de auditoría sin días laborales) de los registros de trabajo
-        let is_row_baja = |r: &postgres::Row| -> bool {
+        let is_row_baja = |r: &crate::db::local::Row| -> bool {
             let clv: Option<String> = r.try_get(4).ok().flatten();
             let d: i16 = row_get_i16(r, 2, 0);
             let clv_low = clv.as_deref().unwrap_or("").trim().to_lowercase();
             clv_low.contains("baja") || clv_low == "b" || (d == 0 && !clv_low.is_empty())
         };
 
-        let mut work_rows: Vec<&postgres::Row> = Vec::new();
-        let mut baja_rows: Vec<&postgres::Row> = Vec::new();
+        let mut work_rows: Vec<&crate::db::local::Row> = Vec::new();
+        let mut baja_rows: Vec<&crate::db::local::Row> = Vec::new();
         for r in &base_rows {
             if is_row_baja(r) {
                 baja_rows.push(r);
@@ -3475,7 +3481,7 @@ pub fn batch_assign_multiple_obras_to_employees(
         }
         // Consultar movimientos en detalles_liquidaciones por seguridad
         let addl_movs = tx.query(
-            "SELECT clave, fecha FROM public.detalles_liquidaciones WHERE id_liquidacion = $1 AND fecha IS NOT NULL",
+            "SELECT clave, fecha FROM detalles_liquidaciones WHERE id_liquidacion = $1 AND fecha IS NOT NULL",
             &[&id_liq],
         ).unwrap_or_default();
         for mr in addl_movs {
@@ -3536,13 +3542,13 @@ pub fn batch_assign_multiple_obras_to_employees(
             };
             if should_delete {
                 tx.execute(
-                    "DELETE FROM public.reportes_detalles_liquidaciones WHERE id = $1",
+                    "DELETE FROM reportes_detalles_liquidaciones WHERE id = $1",
                     &[&rid],
                 ).map_err(|e| format!("Error eliminando detalle antiguo: {}", crate::db::schema::format_pg_error(&e)))?;
 
                 if let Some(oid) = roid {
                     tx.execute(
-                        "DELETE FROM public.reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1 AND id_registro_obra = $2",
+                        "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1 AND id_registro_obra = $2",
                         &[&parent_id, &oid],
                     ).map_err(|e| format!("Error eliminando vinculación reporte: {}", crate::db::schema::format_pg_error(&e)))?;
                 }
@@ -3579,7 +3585,7 @@ pub fn batch_assign_multiple_obras_to_employees(
             if idx == 0 {
                 tx.execute(
                     r#"
-                    UPDATE public.reportes_detalles_liquidaciones
+                    UPDATE reportes_detalles_liquidaciones
                     SET dias = $1, dias_registro_obra = $2, id_registro_obra = $3,
                         cf = $4, exc_pat = $5, exc_obr = $6, pd_pat = $7, pd_obr = $8,
                         gmp_pat = $9, gmp_obr = $10, rt = $11, iv_pat = $12, iv_obr = $13,
@@ -3600,7 +3606,7 @@ pub fn batch_assign_multiple_obras_to_employees(
                 if let Some(&existing_rid) = secondary_existing_obras.get(&Some(*oid)) {
                     tx.execute(
                         r#"
-                        UPDATE public.reportes_detalles_liquidaciones
+                        UPDATE reportes_detalles_liquidaciones
                         SET dias = $1, dias_registro_obra = $2, id_registro_obra = $3,
                             cf = $4, exc_pat = $5, exc_obr = $6, pd_pat = $7, pd_obr = $8,
                             gmp_pat = $9, gmp_obr = $10, rt = $11, iv_pat = $12, iv_obr = $13,
@@ -3621,7 +3627,7 @@ pub fn batch_assign_multiple_obras_to_employees(
                     let new_rid = Uuid::now_v7();
                     tx.execute(
                         r#"
-                        INSERT INTO public.reportes_detalles_liquidaciones (
+                        INSERT INTO reportes_detalles_liquidaciones (
                             id, id_reporte_liquidacion, dias, dias_registro_obra, id_registro_obra,
                             clave, fecha, sdi, lic, inc, aus,
                             cf, exc_pat, exc_obr, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr,
@@ -3635,7 +3641,7 @@ pub fn batch_assign_multiple_obras_to_employees(
                             $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
                             $22, $23, $24, $25,
                             false, '',
-                            CURRENT_TIMESTAMP
+                            now()
                         )
                         "#,
                         &[
@@ -3655,14 +3661,14 @@ pub fn batch_assign_multiple_obras_to_employees(
         if let Some(d_ced) = custom_dias_cedula {
             let _ = tx.execute(
                 r#"
-                UPDATE public.detalles_liquidaciones
+                UPDATE detalles_liquidaciones
                 SET dias = $2
                 WHERE id_liquidacion = $1
                   AND (
                       (COALESCE(TRIM(LOWER(clave)), '') = COALESCE(TRIM(LOWER($3)), '')
                        AND (fecha = $4 OR (fecha IS NULL AND $4 IS NULL)))
                       OR (
-                          (SELECT COUNT(*) FROM public.detalles_liquidaciones sub_dl WHERE sub_dl.id_liquidacion = $1) = 1
+                          (SELECT COUNT(*) FROM detalles_liquidaciones sub_dl WHERE sub_dl.id_liquidacion = $1) = 1
                       )
                   )
                 "#,
@@ -3672,22 +3678,22 @@ pub fn batch_assign_multiple_obras_to_employees(
 
         // Re-evaluar triggers de auditoría e inconsistencias de forma atómica para todas las filas del empleado
         let _ = tx.execute(
-            "UPDATE public.reportes_detalles_liquidaciones SET id = id WHERE id_reporte_liquidacion = $1",
+            "UPDATE reportes_detalles_liquidaciones SET id = id WHERE id_reporte_liquidacion = $1",
             &[&parent_id],
         );
 
         // Sincronizar reportes_vinculaciones_obras_liquidaciones
         tx.execute(
-            "DELETE FROM public.reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
+            "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
             &[&parent_id],
         ).map_err(|e| format!("Error eliminando vinculaciones en reporte: {}", crate::db::schema::format_pg_error(&e)))?;
         tx.execute(
             r#"
-            INSERT INTO public.reportes_vinculaciones_obras_liquidaciones (
+            INSERT INTO reportes_vinculaciones_obras_liquidaciones (
                 id, id_registro_obra, id_reporte_liquidacion, dias_registro_obra
             )
-            SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, SUM(COALESCE(dias_registro_obra, 0))::smallint
-            FROM public.reportes_detalles_liquidaciones
+            SELECT uuidv7(), id_registro_obra, id_reporte_liquidacion, SUM(COALESCE(dias_registro_obra, 0))
+            FROM reportes_detalles_liquidaciones
             WHERE id_reporte_liquidacion = $1 AND id_registro_obra IS NOT NULL
             GROUP BY id_registro_obra, id_reporte_liquidacion
             "#,
@@ -6364,10 +6370,10 @@ pub fn verify_and_autocorrect_employee_obras(
     let parent_rows = client.query(
         r#"
         SELECT rl.id, rl.id_liquidacion, rl.id_empleado, rl.mes_periodo, rl.anio_periodo, e.nombre
-        FROM public.reportes_liquidaciones rl
-        JOIN public.empleados e ON e.id = rl.id_empleado
-        WHERE rl.id_registro_patronal = ANY($1)
-          AND ($2::uuid IS NULL OR rl.id_revision = $2)
+        FROM reportes_liquidaciones rl
+        JOIN empleados e ON e.id = rl.id_empleado
+        WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+          AND ($2 IS NULL OR rl.id_revision = $2)
         ORDER BY rl.anio_periodo ASC, COALESCE(rl.mes_periodo_int, 99) ASC, rl.mes_periodo ASC, e.nombre ASC
         "#,
         &[&all_rp_uuids, &opt_rev_uuid],
@@ -6398,27 +6404,27 @@ pub fn verify_and_autocorrect_employee_obras(
         let mut det_rows = tx.query(
             r#"
             SELECT rdl.id, rdl.clave, rdl.fecha, rdl.dias, rdl.id_registro_obra,
-                   COALESCE(rdl.dias_registro_obra, 0)::smallint,
-                   COALESCE(rdl.sdi, 0.0)::float8,
-                   COALESCE(rdl.lic, 0.0)::float8,
-                   COALESCE(rdl.inc, 0.0)::float8,
-                   COALESCE(rdl.aus, 0.0)::float8,
-                   COALESCE(dl.cf, rdl.cf, 0.0)::float8,
-                   COALESCE(dl.exc_pat, rdl.exc_pat, 0.0)::float8,
-                   COALESCE(dl.exc_obr, rdl.exc_obr, 0.0)::float8,
-                   COALESCE(dl.pd_pat, rdl.pd_pat, 0.0)::float8,
-                   COALESCE(dl.pd_obr, rdl.pd_obr, 0.0)::float8,
-                   COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0)::float8,
-                   COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0)::float8,
-                   COALESCE(dl.rt, rdl.rt, 0.0)::float8,
-                   COALESCE(dl.iv_pat, rdl.iv_pat, 0.0)::float8,
-                   COALESCE(dl.iv_obr, rdl.iv_obr, 0.0)::float8,
-                   COALESCE(dl.gps, rdl.gps, 0.0)::float8,
-                   COALESCE(dl.patronal, rdl.patronal, 0.0)::float8,
-                   COALESCE(dl.obrera, rdl.obrera, 0.0)::float8,
-                   COALESCE(dl.subtotal, rdl.subtotal, 0.0)::float8
-            FROM public.reportes_detalles_liquidaciones rdl
-            LEFT JOIN public.detalles_liquidaciones dl
+                   COALESCE(rdl.dias_registro_obra, 0),
+                   COALESCE(rdl.sdi, 0.0),
+                   COALESCE(rdl.lic, 0.0),
+                   COALESCE(rdl.inc, 0.0),
+                   COALESCE(rdl.aus, 0.0),
+                   COALESCE(dl.cf, rdl.cf, 0.0),
+                   COALESCE(dl.exc_pat, rdl.exc_pat, 0.0),
+                   COALESCE(dl.exc_obr, rdl.exc_obr, 0.0),
+                   COALESCE(dl.pd_pat, rdl.pd_pat, 0.0),
+                   COALESCE(dl.pd_obr, rdl.pd_obr, 0.0),
+                   COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0),
+                   COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0),
+                   COALESCE(dl.rt, rdl.rt, 0.0),
+                   COALESCE(dl.iv_pat, rdl.iv_pat, 0.0),
+                   COALESCE(dl.iv_obr, rdl.iv_obr, 0.0),
+                   COALESCE(dl.gps, rdl.gps, 0.0),
+                   COALESCE(dl.patronal, rdl.patronal, 0.0),
+                   COALESCE(dl.obrera, rdl.obrera, 0.0),
+                   COALESCE(dl.subtotal, rdl.subtotal, 0.0)
+            FROM reportes_detalles_liquidaciones rdl
+            LEFT JOIN detalles_liquidaciones dl
                 ON dl.id_liquidacion = $2
                AND (COALESCE(TRIM(LOWER(dl.clave)), '') = COALESCE(TRIM(LOWER(rdl.clave)), ''))
                AND (dl.fecha = rdl.fecha OR (dl.fecha IS NULL AND rdl.fecha IS NULL))
@@ -6443,7 +6449,7 @@ pub fn verify_and_autocorrect_employee_obras(
             if is_baja && dias_ced.unwrap_or(0) == 0 && cur_dias_ro > 0 {
                 tx.execute(
                     r#"
-                    UPDATE public.reportes_detalles_liquidaciones
+                    UPDATE reportes_detalles_liquidaciones
                     SET dias_registro_obra = 0,
                         cf = 0, exc_pat = 0, exc_obr = 0, pd_pat = 0, pd_obr = 0,
                         gmp_pat = 0, gmp_obr = 0, rt = 0, iv_pat = 0, iv_obr = 0,
@@ -6477,7 +6483,7 @@ pub fn verify_and_autocorrect_employee_obras(
 
                     tx.execute(
                         r#"
-                        UPDATE public.reportes_detalles_liquidaciones
+                        UPDATE reportes_detalles_liquidaciones
                         SET dias_registro_obra = $2,
                             cf = $3, exc_pat = $4, exc_obr = $5, pd_pat = $6, pd_obr = $7,
                             gmp_pat = $8, gmp_obr = $9, rt = $10, iv_pat = $11, iv_obr = $12,
@@ -6503,27 +6509,27 @@ pub fn verify_and_autocorrect_employee_obras(
         det_rows = tx.query(
             r#"
             SELECT rdl.id, rdl.clave, rdl.fecha, rdl.dias, rdl.id_registro_obra,
-                   COALESCE(rdl.dias_registro_obra, 0)::smallint,
-                   COALESCE(rdl.sdi, 0.0)::float8,
-                   COALESCE(rdl.lic, 0.0)::float8,
-                   COALESCE(rdl.inc, 0.0)::float8,
-                   COALESCE(rdl.aus, 0.0)::float8,
-                   COALESCE(dl.cf, rdl.cf, 0.0)::float8,
-                   COALESCE(dl.exc_pat, rdl.exc_pat, 0.0)::float8,
-                   COALESCE(dl.exc_obr, rdl.exc_obr, 0.0)::float8,
-                   COALESCE(dl.pd_pat, rdl.pd_pat, 0.0)::float8,
-                   COALESCE(dl.pd_obr, rdl.pd_obr, 0.0)::float8,
-                   COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0)::float8,
-                   COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0)::float8,
-                   COALESCE(dl.rt, rdl.rt, 0.0)::float8,
-                   COALESCE(dl.iv_pat, rdl.iv_pat, 0.0)::float8,
-                   COALESCE(dl.iv_obr, rdl.iv_obr, 0.0)::float8,
-                   COALESCE(dl.gps, rdl.gps, 0.0)::float8,
-                   COALESCE(dl.patronal, rdl.patronal, 0.0)::float8,
-                   COALESCE(dl.obrera, rdl.obrera, 0.0)::float8,
-                   COALESCE(dl.subtotal, rdl.subtotal, 0.0)::float8
-            FROM public.reportes_detalles_liquidaciones rdl
-            LEFT JOIN public.detalles_liquidaciones dl
+                   COALESCE(rdl.dias_registro_obra, 0),
+                   COALESCE(rdl.sdi, 0.0),
+                   COALESCE(rdl.lic, 0.0),
+                   COALESCE(rdl.inc, 0.0),
+                   COALESCE(rdl.aus, 0.0),
+                   COALESCE(dl.cf, rdl.cf, 0.0),
+                   COALESCE(dl.exc_pat, rdl.exc_pat, 0.0),
+                   COALESCE(dl.exc_obr, rdl.exc_obr, 0.0),
+                   COALESCE(dl.pd_pat, rdl.pd_pat, 0.0),
+                   COALESCE(dl.pd_obr, rdl.pd_obr, 0.0),
+                   COALESCE(dl.gmp_pat, rdl.gmp_pat, 0.0),
+                   COALESCE(dl.gmp_obr, rdl.gmp_obr, 0.0),
+                   COALESCE(dl.rt, rdl.rt, 0.0),
+                   COALESCE(dl.iv_pat, rdl.iv_pat, 0.0),
+                   COALESCE(dl.iv_obr, rdl.iv_obr, 0.0),
+                   COALESCE(dl.gps, rdl.gps, 0.0),
+                   COALESCE(dl.patronal, rdl.patronal, 0.0),
+                   COALESCE(dl.obrera, rdl.obrera, 0.0),
+                   COALESCE(dl.subtotal, rdl.subtotal, 0.0)
+            FROM reportes_detalles_liquidaciones rdl
+            LEFT JOIN detalles_liquidaciones dl
                 ON dl.id_liquidacion = $2
                AND (COALESCE(TRIM(LOWER(dl.clave)), '') = COALESCE(TRIM(LOWER(rdl.clave)), ''))
                AND (dl.fecha = rdl.fecha OR (dl.fecha IS NULL AND rdl.fecha IS NULL))
@@ -6588,7 +6594,7 @@ pub fn verify_and_autocorrect_employee_obras(
 
                 tx.execute(
                     r#"
-                    UPDATE public.reportes_detalles_liquidaciones
+                    UPDATE reportes_detalles_liquidaciones
                     SET dias_registro_obra = $2,
                         cf = $3, exc_pat = $4, exc_obr = $5, pd_pat = $6, pd_obr = $7,
                         gmp_pat = $8, gmp_obr = $9, rt = $10, iv_pat = $11, iv_obr = $12,
@@ -7268,11 +7274,11 @@ mod tests {
             r#"
             SELECT COUNT(*) FROM (
                 SELECT 1
-                FROM public.reportes_detalles_liquidaciones
+                FROM reportes_detalles_liquidaciones
                 WHERE id_registro_obra IS NOT NULL
                   AND NOT (LOWER(TRIM(COALESCE(clave, ''))) = 'baja')
                 GROUP BY id_reporte_liquidacion, id_registro_obra,
-                         COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01'::date)
+                         COALESCE(TRIM(LOWER(clave)), ''), COALESCE(fecha, '1900-01-01')
                 HAVING COUNT(*) > 1
             ) sub
             "#,
@@ -7285,7 +7291,7 @@ mod tests {
             r#"
             SELECT COUNT(*) FROM (
                 SELECT 1
-                FROM public.reportes_vinculaciones_obras_liquidaciones
+                FROM reportes_vinculaciones_obras_liquidaciones
                 WHERE id_registro_obra IS NOT NULL
                 GROUP BY id_reporte_liquidacion, id_registro_obra
                 HAVING COUNT(*) > 1

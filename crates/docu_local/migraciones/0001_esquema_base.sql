@@ -2,7 +2,7 @@
 -- a partir del esquema del servidor central. No editar a mano: regenerar.
 
 CREATE TABLE IF NOT EXISTS analistas (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     nombre TEXT NOT NULL,
     activo INTEGER NOT NULL DEFAULT 1,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -14,7 +14,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS analistas_nombre_key ON analistas(nombre);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_analistas_usuario_pg ON analistas(usuario_pg) WHERE (usuario_pg IS NOT NULL);
 
 CREATE TABLE IF NOT EXISTS clases (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     nombre TEXT NOT NULL,
     descripcion TEXT NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS clases (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_clases_nombre ON clases(nombre);
 
 CREATE TABLE IF NOT EXISTS fracciones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     codigo TEXT NOT NULL,
     actividad TEXT NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS fracciones (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_fracciones_codigo ON fracciones(codigo);
 
 CREATE TABLE IF NOT EXISTS clasificaciones_registros_patronales (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_clase BLOB NOT NULL,
     id_fraccion BLOB NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS clasificaciones_registros_patronales (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_clasificacion_riesgos_id_clase_id_fraccion ON clasificaciones_registros_patronales(id_clase, id_fraccion);
 
 CREATE TABLE IF NOT EXISTS regimenes_fiscales (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     clave TEXT NOT NULL,
     nombre TEXT NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS regimenes_fiscales (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_regimenes_fiscales_clave ON regimenes_fiscales(clave);
 
 CREATE TABLE IF NOT EXISTS tipos_personas (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     tipo TEXT NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS tipos_personas (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_tipos_personas_tipo ON tipos_personas(tipo);
 
 CREATE TABLE IF NOT EXISTS clasificaciones_clientes (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_regimen_fiscal BLOB NOT NULL,
     id_tipo_persona BLOB NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS clasificaciones_clientes (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_crps_id_regimen_fiscal_id_tipo_persona ON clasificaciones_clientes(id_regimen_fiscal, id_tipo_persona);
 
 CREATE TABLE IF NOT EXISTS clientes (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_clasificacion_cliente BLOB,
     nombre TEXT NOT NULL,
     razon_social TEXT,
@@ -94,7 +94,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_clientes_nombre ON clientes(nombre);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_clientes_rfc ON clientes(rfc);
 
 CREATE TABLE IF NOT EXISTS entidades_federativas (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     nombre TEXT NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS entidades_federativas (
 );
 
 CREATE TABLE IF NOT EXISTS delegaciones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     clave TEXT NOT NULL,
     nombre TEXT NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS delegaciones (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_delegaciones_clave ON delegaciones(clave);
 
 CREATE TABLE IF NOT EXISTS subdelegaciones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     clave TEXT NOT NULL,
     nombre TEXT NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS subdelegaciones (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_subdelegaciones_clave ON subdelegaciones(clave);
 
 CREATE TABLE IF NOT EXISTS rel_delegacion_subdelegacion (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_delegacion BLOB,
     id_subdelegacion BLOB,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -135,7 +135,7 @@ CREATE INDEX IF NOT EXISTS idx_rel_del_sub_id_del ON rel_delegacion_subdelegacio
 CREATE INDEX IF NOT EXISTS idx_rel_del_sub_id_subdel ON rel_delegacion_subdelegacion(id_subdelegacion);
 
 CREATE TABLE IF NOT EXISTS registros_patronales (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_cliente BLOB NOT NULL,
     id_clasificacion_regimen_persona BLOB,
     registro TEXT NOT NULL,
@@ -167,7 +167,7 @@ CREATE INDEX IF NOT EXISTS idx_registros_patronales_id_rel_del_sub ON registros_
 CREATE INDEX IF NOT EXISTS idx_registros_patronales_registro ON registros_patronales(registro);
 
 CREATE TABLE IF NOT EXISTS tipos_conceptos (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     nombre TEXT NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS tipos_conceptos (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_tipos_conceptos_nombre ON tipos_conceptos(nombre);
 
 CREATE TABLE IF NOT EXISTS conceptos (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_tipo_concepto BLOB NOT NULL,
     tipo TEXT NOT NULL,
     nombre TEXT NOT NULL,
@@ -188,7 +188,7 @@ CREATE TABLE IF NOT EXISTS conceptos (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_conceptos_id_tipo_concepto_tipo ON conceptos(id_tipo_concepto, tipo);
 
 CREATE TABLE IF NOT EXISTS estatus (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     nombre TEXT NOT NULL,
     created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -197,7 +197,7 @@ CREATE TABLE IF NOT EXISTS estatus (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_estatus_nombre ON estatus(nombre);
 
 CREATE TABLE IF NOT EXISTS revisiones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_registro_patronal BLOB NOT NULL,
     id_concepto_diferencia BLOB,
     id_estatus_imss BLOB,
@@ -233,7 +233,7 @@ CREATE INDEX IF NOT EXISTS idx_revisiones_id_concepto_diferencia ON revisiones(i
 CREATE INDEX IF NOT EXISTS idx_revisiones_id_registro_patronal ON revisiones(id_registro_patronal);
 
 CREATE TABLE IF NOT EXISTS alertas (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     tipo TEXT NOT NULL,
     id_analista_destino BLOB,
     id_analista_autor BLOB,
@@ -252,7 +252,7 @@ CREATE TABLE IF NOT EXISTS alertas (
 CREATE INDEX IF NOT EXISTS idx_alertas_destino_no_leidas ON alertas(id_analista_destino) WHERE (NOT leida);
 
 CREATE TABLE IF NOT EXISTS archivos_cedulas (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_registro_patronal BLOB NOT NULL,
     id_revision_carga BLOB,
     sha256 TEXT NOT NULL,
@@ -280,7 +280,7 @@ CREATE INDEX IF NOT EXISTS idx_archivos_cedulas_rp_periodo ON archivos_cedulas(i
 CREATE INDEX IF NOT EXISTS idx_archivos_cedulas_staged ON archivos_cedulas(created_at) WHERE ((estado)= 'STAGED');
 
 CREATE TABLE IF NOT EXISTS cfdis (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     version_cfdi TEXT,
     fecha_emision TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     numero_certificado TEXT,
@@ -300,7 +300,7 @@ CREATE TABLE IF NOT EXISTS cfdis (
 );
 
 CREATE TABLE IF NOT EXISTS conceptos_cfdis (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     clave_prod_serv TEXT,
     clave_unidad TEXT,
     descripcion TEXT,
@@ -310,7 +310,7 @@ CREATE TABLE IF NOT EXISTS conceptos_cfdis (
 );
 
 CREATE TABLE IF NOT EXISTS contratos (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_cfdi BLOB NOT NULL,
     domicilio_fiscal TEXT,
     regimen_fiscal TEXT,
@@ -336,7 +336,7 @@ CREATE TABLE IF NOT EXISTS contratos (
 CREATE INDEX IF NOT EXISTS idx_contratos_id_cfdi ON contratos(id_cfdi);
 
 CREATE TABLE IF NOT EXISTS empleados (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_cliente BLOB NOT NULL,
     nombre TEXT,
     rfc TEXT,
@@ -363,7 +363,7 @@ CREATE INDEX IF NOT EXISTS idx_empleados_rfc ON empleados(rfc);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_empleados_cliente_nss ON empleados(id_cliente, nss) WHERE ((nss IS NOT NULL) AND (trim((nss)) <> ''));
 
 CREATE TABLE IF NOT EXISTS liquidaciones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_empleado BLOB NOT NULL,
     mes_periodo TEXT,
     anio_periodo INTEGER,
@@ -387,7 +387,7 @@ CREATE INDEX IF NOT EXISTS idx_liquidaciones_rp_periodo ON liquidaciones(id_regi
 CREATE INDEX IF NOT EXISTS idx_liquidaciones_rp_periodo_int ON liquidaciones(id_registro_patronal, anio_periodo, mes_periodo_int);
 
 CREATE TABLE IF NOT EXISTS detalles_liquidaciones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_liquidacion BLOB NOT NULL,
     clave TEXT,
     fecha TEXT,
@@ -419,7 +419,7 @@ CREATE INDEX IF NOT EXISTS idx_detalles_liq_id_clave_fecha ON detalles_liquidaci
 CREATE INDEX IF NOT EXISTS idx_detalles_liquidaciones_id_liquidacion ON detalles_liquidaciones(id_liquidacion);
 
 CREATE TABLE IF NOT EXISTS nominas (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_cfdi BLOB NOT NULL,
     id_revision BLOB,
     id_empleado BLOB NOT NULL,
@@ -464,7 +464,7 @@ CREATE INDEX IF NOT EXISTS idx_nominas_id_revision ON nominas(id_revision);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_nominas_timbre_uuid ON nominas(timbre_uuid) WHERE (timbre_uuid IS NOT NULL);
 
 CREATE TABLE IF NOT EXISTS detalles_nominas (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_nomina BLOB NOT NULL,
     id_concepto BLOB NOT NULL,
     clave TEXT NOT NULL,
@@ -482,7 +482,7 @@ CREATE INDEX IF NOT EXISTS idx_detalles_nominas_id_concepto ON detalles_nominas(
 CREATE INDEX IF NOT EXISTS idx_detalles_nominas_id_nomina ON detalles_nominas(id_nomina);
 
 CREATE TABLE IF NOT EXISTS empleados_duplicados_descartados (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_cliente BLOB NOT NULL,
     id_empleado_a BLOB NOT NULL,
     id_empleado_b BLOB NOT NULL,
@@ -497,7 +497,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_empleados_duplicados_descartados ON emplead
 CREATE INDEX IF NOT EXISTS idx_empleados_duplicados_descartados_cliente ON empleados_duplicados_descartados(id_cliente);
 
 CREATE TABLE IF NOT EXISTS empleados_nss_equivalencias (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_cliente BLOB NOT NULL,
     nss_alterno TEXT NOT NULL,
     id_empleado BLOB NOT NULL,
@@ -512,7 +512,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_empleados_nss_equivalencias_cliente_nss ON 
 CREATE INDEX IF NOT EXISTS idx_empleados_nss_equivalencias_empleado ON empleados_nss_equivalencias(id_empleado);
 
 CREATE TABLE IF NOT EXISTS exportaciones_reportes (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_revision BLOB NOT NULL,
     tipo TEXT NOT NULL,
     version INTEGER NOT NULL,
@@ -527,7 +527,7 @@ CREATE TABLE IF NOT EXISTS exportaciones_reportes (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_export_rev_tipo_version ON exportaciones_reportes(id_revision, tipo, version);
 
 CREATE TABLE IF NOT EXISTS imss_inhabiles (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     fecha TEXT NOT NULL,
     dia TEXT NOT NULL,
     motivo TEXT NOT NULL,
@@ -540,7 +540,7 @@ CREATE TABLE IF NOT EXISTS imss_inhabiles (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_imss_inhabiles_fecha ON imss_inhabiles(fecha);
 
 CREATE TABLE IF NOT EXISTS lista_conceptos_cfdis (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_cfdi BLOB,
     id_concepto_cfdi BLOB,
     cantidad INTEGER,
@@ -558,7 +558,7 @@ CREATE INDEX IF NOT EXISTS idx_lista_conceptos_cfdis_id_cfdi ON lista_conceptos_
 CREATE INDEX IF NOT EXISTS idx_lista_conceptos_cfdis_id_concepto_cfdi ON lista_conceptos_cfdis(id_concepto_cfdi);
 
 CREATE TABLE IF NOT EXISTS registros_obras (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_revision BLOB NOT NULL,
     id_registro_patronal BLOB NOT NULL,
     numero TEXT,
@@ -590,7 +590,7 @@ CREATE INDEX IF NOT EXISTS idx_registros_obras_id_revision ON registros_obras(id
 CREATE INDEX IF NOT EXISTS idx_registros_obras_rev_activa ON registros_obras(id_revision) WHERE activa;
 
 CREATE TABLE IF NOT EXISTS reportes_liquidaciones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_liquidacion BLOB,
     id_empleado BLOB NOT NULL,
     mes_periodo TEXT,
@@ -622,7 +622,7 @@ CREATE INDEX IF NOT EXISTS idx_reportes_liquidaciones_rp_periodo ON reportes_liq
 CREATE INDEX IF NOT EXISTS idx_reportes_liquidaciones_rp_rev_periodo_int ON reportes_liquidaciones(id_registro_patronal, id_revision, anio_periodo, mes_periodo_int);
 
 CREATE TABLE IF NOT EXISTS reportes_cambios (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_revision BLOB NOT NULL,
     id_reporte_liquidacion BLOB,
     lote_id BLOB NOT NULL,
@@ -644,7 +644,7 @@ CREATE INDEX IF NOT EXISTS idx_reportes_cambios_lote ON reportes_cambios(lote_id
 CREATE INDEX IF NOT EXISTS idx_reportes_cambios_rev ON reportes_cambios(id_revision, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS reportes_detalles_liquidaciones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_reporte_liquidacion BLOB NOT NULL,
     clave TEXT,
     fecha TEXT,
@@ -683,7 +683,7 @@ CREATE INDEX IF NOT EXISTS idx_reportes_detalles_liq_id_obra ON reportes_detalle
 CREATE INDEX IF NOT EXISTS idx_reportes_detalles_liq_id_rep ON reportes_detalles_liquidaciones(id_reporte_liquidacion);
 
 CREATE TABLE IF NOT EXISTS reportes_nominas (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_nomina BLOB,
     id_revision BLOB,
     id_empleado BLOB NOT NULL,
@@ -729,7 +729,7 @@ CREATE INDEX IF NOT EXISTS idx_reportes_nominas_rev_estado ON reportes_nominas(i
 CREATE UNIQUE INDEX IF NOT EXISTS uq_reportes_nominas_rev_nomina ON reportes_nominas(id_revision, id_nomina) WHERE (id_nomina IS NOT NULL);
 
 CREATE TABLE IF NOT EXISTS reportes_detalles_nominas (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_reporte_nomina BLOB NOT NULL,
     id_concepto BLOB NOT NULL,
     clave TEXT NOT NULL,
@@ -747,7 +747,7 @@ CREATE INDEX IF NOT EXISTS idx_reportes_detalles_nom_rep ON reportes_detalles_no
 CREATE INDEX IF NOT EXISTS idx_reportes_detalles_nominas_id_rep ON reportes_detalles_nominas(id_reporte_nomina);
 
 CREATE TABLE IF NOT EXISTS reportes_vinculaciones_obras_liquidaciones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_registro_obra BLOB,
     id_reporte_liquidacion BLOB NOT NULL,
     dias_registro_obra INTEGER,
@@ -761,7 +761,7 @@ CREATE INDEX IF NOT EXISTS idx_reportes_vinc_obras_id_obra ON reportes_vinculaci
 CREATE INDEX IF NOT EXISTS idx_reportes_vinc_obras_id_rep ON reportes_vinculaciones_obras_liquidaciones(id_reporte_liquidacion);
 
 CREATE TABLE IF NOT EXISTS respaldo_depuracion (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     proceso TEXT NOT NULL,
     tabla TEXT NOT NULL,
     id_registro BLOB NOT NULL,
@@ -774,7 +774,7 @@ CREATE TABLE IF NOT EXISTS respaldo_depuracion (
 CREATE INDEX IF NOT EXISTS idx_respaldo_depuracion_proceso ON respaldo_depuracion(proceso, tabla);
 
 CREATE TABLE IF NOT EXISTS revisiones_permisos (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_revision BLOB NOT NULL,
     id_analista_dueno BLOB NOT NULL,
     id_analista_solicitante BLOB NOT NULL,
@@ -793,13 +793,13 @@ CREATE TABLE IF NOT EXISTS revisiones_permisos (
 CREATE INDEX IF NOT EXISTS idx_revisiones_permisos_revision ON revisiones_permisos(id_revision, estado);
 
 CREATE TABLE IF NOT EXISTS subdelegacion (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 CREATE TABLE IF NOT EXISTS vinculaciones_obras_liquidaciones (
-    id BLOB PRIMARY KEY NOT NULL,
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_registro_obra BLOB NOT NULL,
     id_liquidacion BLOB NOT NULL,
     dias_registro_obra INTEGER,

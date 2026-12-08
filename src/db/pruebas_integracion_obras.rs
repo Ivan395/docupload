@@ -5,26 +5,20 @@
 //! Nunca se hace COMMIT. Solo se ejecutan explícitamente con `cargo test -- --ignored`.
 
 use chrono::NaiveDate;
-use postgres::{Client, Transaction};
+use crate::db::local::Transaction;
 use uuid::Uuid;
 
 use crate::db::bitacora_reportes::{deshacer_lote_tx, ACCION_DESACTIVAR_OBRA};
-use crate::db::client::create_client;
 use crate::db::obras_ops::{desactivar_obra_tx, resincronizar_universo_tx, CambioUniverso};
 use crate::db::reporte_liquidaciones::sync_reportes_liquidaciones_for_revision_tx;
 use crate::db::revisiones::{create_obra_tx, update_obra_tx, RegistroObraItem};
-use crate::db::schema::{ensure_schema, format_pg_error};
 
 fn d(anio: i32, mes: u32, dia: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(anio, mes, dia).expect("fecha de prueba inválida")
 }
 
-fn conectar() -> Client {
-    let mut client = create_client()
-        .unwrap_or_else(|e| panic!("No se pudo conectar a PostgreSQL para pruebas de obras: {e}"));
-    ensure_schema(&mut client)
-        .unwrap_or_else(|e| panic!("ensure_schema falló: {}", format_pg_error(&e)));
-    client
+fn conectar() -> crate::db::local::pruebas::ClientePrueba {
+    crate::db::local::pruebas::conectar()
 }
 
 /// Crea cliente, registro patronal, revisión y un empleado temporales dentro de la transacción.
@@ -35,7 +29,7 @@ fn crear_contexto(tx: &mut Transaction<'_>, sufijo: &str) -> (Uuid, Uuid, Uuid, 
 
     let id_cliente: Uuid = tx
         .query_one(
-            "INSERT INTO public.clientes (nombre) VALUES ($1) RETURNING id",
+            "INSERT INTO clientes (nombre) VALUES ($1) RETURNING id",
             &[&nombre_cliente],
         )
         .expect("crear cliente de prueba")
@@ -43,7 +37,7 @@ fn crear_contexto(tx: &mut Transaction<'_>, sufijo: &str) -> (Uuid, Uuid, Uuid, 
 
     let id_rp: Uuid = tx
         .query_one(
-            "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
             &[&id_cliente, &registro],
         )
         .expect("crear registro patronal de prueba")
@@ -51,7 +45,7 @@ fn crear_contexto(tx: &mut Transaction<'_>, sufijo: &str) -> (Uuid, Uuid, Uuid, 
 
     let id_revision: Uuid = tx
         .query_one(
-            "INSERT INTO public.revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
             &[&id_rp, &format!("ZZ REVISION OBRAS {}", uuid.simple())],
         )
         .expect("crear revisión de prueba")
@@ -64,7 +58,7 @@ fn crear_contexto(tx: &mut Transaction<'_>, sufijo: &str) -> (Uuid, Uuid, Uuid, 
 
 fn crear_empleado(tx: &mut Transaction<'_>, id_cliente: Uuid, nombre: &str, nss: &str) -> Uuid {
     tx.query_one(
-        "INSERT INTO public.empleados (id_cliente, nombre, nss) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO empleados (id_cliente, nombre, nss) VALUES ($1, $2, $3) RETURNING id",
         &[&id_cliente, &nombre, &nss],
     )
     .expect("crear empleado de prueba")
@@ -76,7 +70,7 @@ fn crear_otro_rp(tx: &mut Transaction<'_>, id_cliente: Uuid) -> Uuid {
     let uuid = Uuid::now_v7();
     let registro = format!("X{:010}", uuid.as_u128() % 10_000_000_000);
     tx.query_one(
-        "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+        "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
         &[&id_cliente, &registro],
     )
     .expect("crear segundo registro patronal de prueba")
@@ -97,7 +91,7 @@ fn crear_liquidacion(
 ) -> Uuid {
     let id_liquidacion: Uuid = tx
         .query_one(
-            "INSERT INTO public.liquidaciones
+            "INSERT INTO liquidaciones
                 (id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo, nombre_archivo)
              VALUES ($1, $2, $3, $4, $5, 'PRUEBA_OBRAS.xlsx')
              RETURNING id",
@@ -107,7 +101,7 @@ fn crear_liquidacion(
         .get(0);
 
     tx.execute(
-        "INSERT INTO public.detalles_liquidaciones (id_liquidacion, clave, fecha, dias, sdi, cf, patronal, obrera, subtotal)
+        "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias, sdi, cf, patronal, obrera, subtotal)
          VALUES ($1, 'PRUEBA', $2, $3, 300.0, 10.0, $4, 5.0, $4)",
         &[&id_liquidacion, &fecha_detalle, &dias, &subtotal],
     )
@@ -146,7 +140,7 @@ fn item_obra(
 
 fn estado_reporte_de_liquidacion(tx: &mut Transaction<'_>, id_liquidacion: Uuid) -> Option<String> {
     tx.query(
-        "SELECT estado FROM public.reportes_liquidaciones WHERE id_liquidacion = $1",
+        "SELECT estado FROM reportes_liquidaciones WHERE id_liquidacion = $1",
         &[&id_liquidacion],
     )
     .expect("consultar estado del reporte de liquidación")
@@ -206,7 +200,7 @@ fn i4_obra_invalida_rechazada() {
     // Un error de SQL aborta la transacción, por eso se usa un savepoint.
     let mut sp = tx.savepoint("i4_check_fechas").expect("savepoint");
     let insert = sp.execute(
-        "INSERT INTO public.registros_obras
+        "INSERT INTO registros_obras
             (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin, creado_usuario)
          VALUES ($1, $2, 'C7000004', $3, $4, true)",
         &[&rev, &rp, &fin, &inicio],
@@ -244,7 +238,7 @@ fn i5_desactivar_obra_con_dos_empleados_y_deshacer() {
 
     let id_reportes: Vec<Uuid> = tx
         .query(
-            "SELECT id FROM public.reportes_liquidaciones WHERE id_revision = $1 ORDER BY id",
+            "SELECT id FROM reportes_liquidaciones WHERE id_revision = $1 ORDER BY id",
             &[&rev],
         )
         .expect("consultar reportes")
@@ -257,15 +251,15 @@ fn i5_desactivar_obra_con_dos_empleados_y_deshacer() {
 
     // Asignar la obra a todos los tramos de ambos reportes.
     tx.execute(
-        "UPDATE public.reportes_detalles_liquidaciones SET id_registro_obra = $1, dias_registro_obra = 30
-         WHERE id_reporte_liquidacion = ANY($2)",
+        "UPDATE reportes_detalles_liquidaciones SET id_registro_obra = $1, dias_registro_obra = 30
+         WHERE id_reporte_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))",
         &[&id_obra, &id_reportes],
     )
     .expect("asignar obra a tramos");
 
     let asignados = contar(
         &mut tx,
-        "SELECT COUNT(*) FROM public.reportes_detalles_liquidaciones WHERE id_registro_obra = $1",
+        "SELECT COUNT(*) FROM reportes_detalles_liquidaciones WHERE id_registro_obra = $1",
         id_obra,
     );
     assert_eq!(asignados, 2, "cada empleado debe tener un tramo asignado a la obra");
@@ -276,14 +270,14 @@ fn i5_desactivar_obra_con_dos_empleados_y_deshacer() {
     assert!(resultado.hay_bitacora, "debe quedar registro en la bitácora: {resultado:?}");
 
     let activa: bool = tx
-        .query_one("SELECT activa FROM public.registros_obras WHERE id = $1", &[&id_obra])
+        .query_one("SELECT activa FROM registros_obras WHERE id = $1", &[&id_obra])
         .expect("consultar obra")
         .get(0);
     assert!(!activa, "la obra debe quedar inactiva (borrado lógico)");
 
     let con_obra = contar(
         &mut tx,
-        "SELECT COUNT(*) FROM public.reportes_detalles_liquidaciones WHERE id_registro_obra = $1",
+        "SELECT COUNT(*) FROM reportes_detalles_liquidaciones WHERE id_registro_obra = $1",
         id_obra,
     );
     assert_eq!(con_obra, 0, "ningún tramo debe seguir apuntando a la obra desactivada");
@@ -293,7 +287,7 @@ fn i5_desactivar_obra_con_dos_empleados_y_deshacer() {
             let fila = tx
                 .query_one(
                     "SELECT COUNT(*), COUNT(*) FILTER (WHERE id_registro_obra IS NULL)
-                     FROM public.reportes_detalles_liquidaciones WHERE id_reporte_liquidacion = $1",
+                     FROM reportes_detalles_liquidaciones WHERE id_reporte_liquidacion = $1",
                     &[id_reporte],
                 )
                 .expect("contar tramos del reporte");
@@ -307,10 +301,10 @@ fn i5_desactivar_obra_con_dos_empleados_y_deshacer() {
             let fila = tx
                 .query_one(
                     "SELECT
-                        (SELECT COALESCE(SUM(rdl.subtotal), 0)::float8 FROM public.reportes_detalles_liquidaciones rdl
+                        (SELECT COALESCE(SUM(rdl.subtotal), 0) FROM reportes_detalles_liquidaciones rdl
                            WHERE rdl.id_reporte_liquidacion = $1),
-                        (SELECT COALESCE(SUM(dl.subtotal), 0)::float8 FROM public.detalles_liquidaciones dl
-                           JOIN public.reportes_liquidaciones rl ON rl.id_liquidacion = dl.id_liquidacion
+                        (SELECT COALESCE(SUM(dl.subtotal), 0) FROM detalles_liquidaciones dl
+                           JOIN reportes_liquidaciones rl ON rl.id_liquidacion = dl.id_liquidacion
                            WHERE rl.id = $1)",
                     &[id_reporte],
                 )
@@ -325,7 +319,7 @@ fn i5_desactivar_obra_con_dos_empleados_y_deshacer() {
 
     let lote: Uuid = tx
         .query_one(
-            "SELECT lote_id FROM public.reportes_cambios
+            "SELECT lote_id FROM reportes_cambios
              WHERE accion = $1 AND id_registro_obra = $2 LIMIT 1",
             &[&ACCION_DESACTIVAR_OBRA, &id_obra],
         )
@@ -344,14 +338,14 @@ fn i5_desactivar_obra_con_dos_empleados_y_deshacer() {
     assert_eq!(restaurados, 2, "deben restaurarse los dos reportes");
 
     let activa: bool = tx
-        .query_one("SELECT activa FROM public.registros_obras WHERE id = $1", &[&id_obra])
+        .query_one("SELECT activa FROM registros_obras WHERE id = $1", &[&id_obra])
         .expect("consultar obra tras deshacer")
         .get(0);
     assert!(activa, "al deshacer, la obra debe volver a activa");
 
     let con_obra = contar(
         &mut tx,
-        "SELECT COUNT(*) FROM public.reportes_detalles_liquidaciones WHERE id_registro_obra = $1",
+        "SELECT COUNT(*) FROM reportes_detalles_liquidaciones WHERE id_registro_obra = $1",
         id_obra,
     );
     assert_eq!(con_obra, 2, "al deshacer, los tramos deben volver a tener la obra");
@@ -414,7 +408,7 @@ fn i6_acortar_vigencia_mueve_fuera_de_periodo_y_ampliar_regresa() {
     );
     let filas_marzo = contar(
         &mut tx,
-        "SELECT COUNT(*) FROM public.reportes_liquidaciones WHERE id_liquidacion = $1",
+        "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_liquidacion = $1",
         liq_mar,
     );
     assert_eq!(filas_marzo, 1, "el reporte fuera de periodo no debe borrarse");
@@ -453,7 +447,7 @@ fn i6b_universo_interseccion_periodo_y_obras() {
 
     // Revisión con periodo de todo 2025 y sin obras de usuario: enero y marzo están en el universo.
     tx.execute(
-        "UPDATE public.revisiones SET periodo_inicio = $2, periodo_fin = $3 WHERE id = $1",
+        "UPDATE revisiones SET periodo_inicio = $2, periodo_fin = $3 WHERE id = $1",
         &[&rev, &d(2025, 1, 1), &d(2025, 12, 31)],
     )
     .expect("asignar periodo a la revisión de prueba");

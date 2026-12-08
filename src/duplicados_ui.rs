@@ -72,7 +72,7 @@ pub fn revisar_tras_carga(ui: slint::Weak<MainWindow>, pool: Arc<DbPool>, id_rev
             };
             let pares = dup::listar_posibles_duplicados(&mut *c, id_cliente)?;
             let nombre: String = c
-                .query_opt("SELECT nombre FROM public.clientes WHERE id = $1", &[&id_cliente])
+                .query_opt("SELECT nombre FROM clientes WHERE id = $1", &[&id_cliente])
                 .ok()
                 .flatten()
                 .map(|r| r.get(0))

@@ -6,7 +6,7 @@
 
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
-use postgres::Client;
+use crate::db::local::Client;
 use uuid::Uuid;
 
 use crate::cedulas::business::Business;
@@ -58,7 +58,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 
     let id_cliente: Uuid = tx
         .query_one(
-            "INSERT INTO public.clientes (nombre) VALUES ($1) RETURNING id",
+            "INSERT INTO clientes (nombre) VALUES ($1) RETURNING id",
             &[&nombre_cliente],
         )
         .map_err(|e| format!("Error creando cliente temporal: {e}"))?
@@ -66,7 +66,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 
     let id_rp: Uuid = tx
         .query_one(
-            "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
             &[&id_cliente, &registro],
         )
         .map_err(|e| format!("Error creando registro patronal temporal: {e}"))?
@@ -74,7 +74,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 
     let id_revision: Uuid = tx
         .query_one(
-            "INSERT INTO public.revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
             &[&id_rp, &nombre_revision],
         )
         .map_err(|e| format!("Error creando revisión temporal: {e}"))?
@@ -95,7 +95,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 /// liquidaciones, reportes y archivos_cedulas. Devuelve cuántos clientes se borraron.
 fn borrar_datos_temporales(client: &mut Client, id_cliente: Uuid) -> Result<u64, String> {
     client
-        .execute("DELETE FROM public.clientes WHERE id = $1", &[&id_cliente])
+        .execute("DELETE FROM clientes WHERE id = $1", &[&id_cliente])
         .map_err(|e| format!("Error borrando cliente temporal {id_cliente}: {e}"))
 }
 
@@ -111,41 +111,41 @@ fn foto(client: &mut Client, d: &DatosTemporales) -> Result<Foto, String> {
     Ok(Foto {
         empleados: contar(
             client,
-            "SELECT COUNT(*) FROM public.empleados WHERE id_cliente = $1",
+            "SELECT COUNT(*) FROM empleados WHERE id_cliente = $1",
             &d.id_cliente,
         )?,
         liquidaciones: contar(
             client,
-            "SELECT COUNT(*) FROM public.liquidaciones WHERE id_registro_patronal = $1",
+            "SELECT COUNT(*) FROM liquidaciones WHERE id_registro_patronal = $1",
             &d.id_rp,
         )?,
         detalles: contar(
             client,
-            "SELECT COUNT(*) FROM public.detalles_liquidaciones dl
-               JOIN public.liquidaciones l ON l.id = dl.id_liquidacion
+            "SELECT COUNT(*) FROM detalles_liquidaciones dl
+               JOIN liquidaciones l ON l.id = dl.id_liquidacion
               WHERE l.id_registro_patronal = $1",
             &d.id_rp,
         )?,
         vinculaciones: contar(
             client,
-            "SELECT COUNT(*) FROM public.vinculaciones_obras_liquidaciones v
-               JOIN public.liquidaciones l ON l.id = v.id_liquidacion
+            "SELECT COUNT(*) FROM vinculaciones_obras_liquidaciones v
+               JOIN liquidaciones l ON l.id = v.id_liquidacion
               WHERE l.id_registro_patronal = $1",
             &d.id_rp,
         )?,
         reportes_liquidaciones: contar(
             client,
-            "SELECT COUNT(*) FROM public.reportes_liquidaciones WHERE id_revision = $1",
+            "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_revision = $1",
             &d.id_revision,
         )?,
         archivos: contar(
             client,
-            "SELECT COUNT(*) FROM public.archivos_cedulas WHERE id_registro_patronal = $1",
+            "SELECT COUNT(*) FROM archivos_cedulas WHERE id_registro_patronal = $1",
             &d.id_rp,
         )?,
         archivos_activos: contar(
             client,
-            "SELECT COUNT(*) FROM public.archivos_cedulas
+            "SELECT COUNT(*) FROM archivos_cedulas
               WHERE id_registro_patronal = $1 AND estado = 'ACTIVO'",
             &d.id_rp,
         )?,
@@ -157,8 +157,8 @@ fn liquidacion_de(client: &mut Client, d: &DatosTemporales, nss: &str) -> Result
     let fila = client
         .query_one(
             "SELECT l.id, l.id_archivo
-               FROM public.liquidaciones l
-               JOIN public.empleados e ON e.id = l.id_empleado
+               FROM liquidaciones l
+               JOIN empleados e ON e.id = l.id_empleado
               WHERE l.id_registro_patronal = $1 AND BTRIM(e.nss) = $2",
             &[&d.id_rp, &nss],
         )
@@ -170,7 +170,7 @@ fn liquidacion_de(client: &mut Client, d: &DatosTemporales, nss: &str) -> Result
 fn subtotales_de(client: &mut Client, id_liquidacion: Uuid) -> Result<Vec<Option<f64>>, String> {
     client
         .query(
-            "SELECT subtotal FROM public.detalles_liquidaciones
+            "SELECT subtotal FROM detalles_liquidaciones
               WHERE id_liquidacion = $1 ORDER BY subtotal",
             &[&id_liquidacion],
         )
@@ -182,8 +182,8 @@ fn subtotales_de(client: &mut Client, id_liquidacion: Uuid) -> Result<Vec<Option
 fn obras_vinculadas(client: &mut Client, id_liquidacion: Uuid) -> Result<Vec<String>, String> {
     client
         .query(
-            "SELECT BTRIM(ro.numero) FROM public.vinculaciones_obras_liquidaciones v
-               JOIN public.registros_obras ro ON ro.id = v.id_registro_obra
+            "SELECT BTRIM(ro.numero) FROM vinculaciones_obras_liquidaciones v
+               JOIN registros_obras ro ON ro.id = v.id_registro_obra
               WHERE v.id_liquidacion = $1 ORDER BY 1",
             &[&id_liquidacion],
         )
@@ -194,7 +194,7 @@ fn obras_vinculadas(client: &mut Client, id_liquidacion: Uuid) -> Result<Vec<Str
 fn id_archivo_por_nombre(client: &mut Client, d: &DatosTemporales, nombre: &str) -> Result<Uuid, String> {
     client
         .query_one(
-            "SELECT id FROM public.archivos_cedulas
+            "SELECT id FROM archivos_cedulas
               WHERE id_registro_patronal = $1 AND nombre_original = $2",
             &[&d.id_rp, &nombre],
         )

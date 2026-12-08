@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use chrono::NaiveDate;
-use postgres::{Client, GenericClient};
+use crate::db::local::{Client, GenericClient};
 use uuid::Uuid;
 
 use crate::revisiones_lote_logic::{EstadoRevisionLote, RevisionExistente, RevisionPrevia};
@@ -112,7 +112,7 @@ pub fn add_business_days(
 
 pub fn fetch_imss_inhabiles(client: &mut Client) -> Result<HashSet<NaiveDate>, String> {
     let rows = client
-        .query("SELECT fecha FROM public.imss_inhabiles", &[])
+        .query("SELECT fecha FROM imss_inhabiles", &[])
         .map_err(|e| format!("Error consultando imss_inhabiles: {}", e))?;
     let mut set = HashSet::new();
     for r in rows {
@@ -146,14 +146,14 @@ pub fn fetch_revisiones_by_rp(client: &mut Client, id_rp: &str) -> Result<Vec<Re
             r.fecha_aprobacion_prorroga,
             r.fecha_entrega_con_prorroga,
             COALESCE(r.pidio_prorroga, false) AS pidio_prorroga,
-            (SELECT COUNT(*)::int FROM public.registros_obras ro WHERE ro.id_revision = r.id AND COALESCE(ro.creado_usuario, false) = true AND ro.activa = true) AS obras_count,
+            (SELECT COUNT(*) FROM registros_obras ro WHERE ro.id_revision = r.id AND COALESCE(ro.creado_usuario, false) = true AND ro.activa = true) AS obras_count,
             TO_CHAR(r.created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at_str,
             r.periodo_inicio,
             r.periodo_fin
-        FROM public.revisiones r
-        LEFT JOIN public.conceptos c ON c.id = r.id_concepto_diferencia
-        LEFT JOIN public.estatus e_imss ON e_imss.id = r.id_estatus_imss
-        LEFT JOIN public.estatus e ON e.id = r.id_estatus
+        FROM revisiones r
+        LEFT JOIN conceptos c ON c.id = r.id_concepto_diferencia
+        LEFT JOIN estatus e_imss ON e_imss.id = r.id_estatus_imss
+        LEFT JOIN estatus e ON e.id = r.id_estatus
         WHERE r.id_registro_patronal = $1
         ORDER BY r.created_at DESC;
     "#;
@@ -236,7 +236,7 @@ pub fn fetch_obras_by_revision(client: &mut Client, id_revision: &str) -> Result
             COALESCE(subdelegacion, '') AS subdelegacion,
             TO_CHAR(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at_str,
             COALESCE(creado_usuario, false) AS creado_usuario
-        FROM public.registros_obras
+        FROM registros_obras
         WHERE id_revision = $1 AND COALESCE(creado_usuario, false) = true AND activa = true
         ORDER BY created_at DESC;
     "#;
@@ -286,7 +286,7 @@ pub fn fetch_obras_by_revision(client: &mut Client, id_revision: &str) -> Result
 
 pub fn fetch_estatus_options(client: &mut Client) -> Result<Vec<EstatusOption>, String> {
     let rows = client
-        .query("SELECT id, nombre FROM public.estatus ORDER BY nombre ASC", &[])
+        .query("SELECT id, nombre FROM estatus ORDER BY nombre ASC", &[])
         .map_err(|e| e.to_string())?;
 
     let mut list = Vec::new();
@@ -304,7 +304,7 @@ pub fn fetch_estatus_options(client: &mut Client) -> Result<Vec<EstatusOption>, 
 pub fn fetch_conceptos_options(client: &mut Client) -> Result<Vec<ConceptoOption>, String> {
     let rows = client
         .query(
-            "SELECT id, tipo, nombre FROM public.conceptos ORDER BY nombre ASC",
+            "SELECT id, tipo, nombre FROM conceptos ORDER BY nombre ASC",
             &[],
         )
         .map_err(|e| e.to_string())?;
@@ -347,7 +347,7 @@ pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> R
         .map_err(|e| format!("ID de Registro Patronal inválido: {}", e))?;
 
     let rp_row = c
-        .query_opt("SELECT registro FROM public.registros_patronales WHERE id = $1", &[&rp_uuid])
+        .query_opt("SELECT registro FROM registros_patronales WHERE id = $1", &[&rp_uuid])
         .map_err(|e| format!("Error verificando registro patronal: {}", e))?;
     if let Some(r) = rp_row {
         let rp_reg: String = r.get(0);
@@ -362,7 +362,7 @@ pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> R
     let estatus_uuid = parse_optional_uuid(item.id_estatus.as_deref());
 
     let query = r#"
-        INSERT INTO public.revisiones (
+        INSERT INTO revisiones (
             id_registro_patronal,
             id_concepto_diferencia,
             id_estatus_imss,
@@ -419,7 +419,7 @@ pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> R
             ],
         )
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.revisiones", "INSERT", &e.to_string());
+            crate::app_logger::log_db_simple_error("revisiones", "INSERT", &e.to_string());
             format!("Error al crear revisión: {}", e)
         })?;
 
@@ -427,7 +427,7 @@ pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> R
     let created_at: String = row.get(1);
 
     crate::app_logger::log_db_write(
-        "public.revisiones",
+        "revisiones",
         "INSERT",
         &format!("id={}, id_registro_patronal={}, nombre='{}', folio='{:?}'", new_id, rp_uuid, clean_nombre, folio_opt),
         query,
@@ -453,7 +453,7 @@ pub fn update_revision(client: &mut Client, item: &RevisionItem) -> Result<Revis
     let estatus_uuid = parse_optional_uuid(item.id_estatus.as_deref());
 
     let query = r#"
-        UPDATE public.revisiones SET
+        UPDATE revisiones SET
             id_concepto_diferencia = $2,
             id_estatus_imss = $3,
             id_estatus = $4,
@@ -505,12 +505,12 @@ pub fn update_revision(client: &mut Client, item: &RevisionItem) -> Result<Revis
             ],
         )
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.revisiones", "UPDATE", &e.to_string());
+            crate::app_logger::log_db_simple_error("revisiones", "UPDATE", &e.to_string());
             format!("Error al actualizar revisión: {}", e)
         })?;
 
     crate::app_logger::log_db_write(
-        "public.revisiones",
+        "revisiones",
         "UPDATE",
         &format!("id={}, nombre='{}', folio='{:?}'", rev_uuid, clean_nombre, folio_opt),
         query,
@@ -534,30 +534,30 @@ pub fn delete_revision(client: &mut Client, id: &str) -> Result<(), String> {
 
     // 1. Desvincular nóminas maestras de esta revisión (las nóminas y sus CFDIs pertenecen al registro patronal y persisten)
     tx.execute(
-        "UPDATE public.nominas SET id_revision = NULL WHERE id_revision = $1",
+        "UPDATE nominas SET id_revision = NULL WHERE id_revision = $1",
         &[&rev_uuid],
     ).map_err(|e| {
-        crate::app_logger::log_db_simple_error("public.nominas", "UPDATE", &e.to_string());
+        crate::app_logger::log_db_simple_error("nominas", "UPDATE", &e.to_string());
         format!("Error al desvincular nóminas de la revisión: {}", e)
     })?;
 
     // 2. Eliminar la revisión en sí (por ON DELETE CASCADE se eliminan liquidaciones, registros_obras, nominas, etc.)
-    tx.execute("DELETE FROM public.revisiones WHERE id = $1", &[&rev_uuid])
+    tx.execute("DELETE FROM revisiones WHERE id = $1", &[&rev_uuid])
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.revisiones", "DELETE", &e.to_string());
+            crate::app_logger::log_db_simple_error("revisiones", "DELETE", &e.to_string());
             format!("Error al eliminar revisión: {}", e)
         })?;
     crate::app_logger::log_db_write(
-        "public.revisiones",
+        "revisiones",
         "DELETE",
         &format!("id={}", rev_uuid),
-        "DELETE FROM public.revisiones WHERE id = $1",
+        "DELETE FROM revisiones WHERE id = $1",
     );
 
     tx.commit()
         .map_err(|e| format!("Error confirmando eliminación de revisión: {}", e))?;
     crate::app_logger::log_db_write(
-        "public.revisiones_tx",
+        "revisiones_tx",
         "COMMIT",
         &format!("Eliminación de revisión {} confirmada", rev_uuid),
         "tx.commit()",
@@ -568,7 +568,7 @@ pub fn delete_revision(client: &mut Client, id: &str) -> Result<(), String> {
 /// Obtiene el registro patronal al que pertenece una revisión. Error si la revisión no existe.
 fn fetch_rp_de_revision<C: GenericClient>(c: &mut C, rev_uuid: &Uuid) -> Result<Uuid, String> {
     let row = c
-        .query_opt("SELECT id_registro_patronal FROM public.revisiones WHERE id = $1", &[rev_uuid])
+        .query_opt("SELECT id_registro_patronal FROM revisiones WHERE id = $1", &[rev_uuid])
         .map_err(|e| format!("Error consultando la revisión: {}", e))?
         .ok_or_else(|| "La revisión de la obra no existe.".to_string())?;
     Ok(row.get(0))
@@ -605,7 +605,7 @@ pub fn create_obra_tx<C: GenericClient>(c: &mut C, item: &RegistroObraItem) -> R
     let autor = crate::db::analistas::id_analista_actual();
 
     let query = r#"
-        INSERT INTO public.registros_obras (
+        INSERT INTO registros_obras (
             id_revision,
             id_registro_patronal,
             numero,
@@ -621,8 +621,7 @@ pub fn create_obra_tx<C: GenericClient>(c: &mut C, item: &RegistroObraItem) -> R
             creado_usuario,
             created_by
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true, $13)
-        ON CONFLICT (id_revision, numero) DO UPDATE SET
-            clase = EXCLUDED.clase,
+        ON CONFLICT (id_revision, numero) DO UPDATE SET clase = EXCLUDED.clase,
             tipo_obra = EXCLUDED.tipo_obra,
             fecha_inicio = EXCLUDED.fecha_inicio,
             fecha_fin = EXCLUDED.fecha_fin,
@@ -657,7 +656,7 @@ pub fn create_obra_tx<C: GenericClient>(c: &mut C, item: &RegistroObraItem) -> R
             ],
         )
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.registros_obras", "INSERT/UPSERT", &e.to_string());
+            crate::app_logger::log_db_simple_error("registros_obras", "INSERT/UPSERT", &e.to_string());
             format!("Error al crear registro de obra: {}", e)
         })?;
 
@@ -665,7 +664,7 @@ pub fn create_obra_tx<C: GenericClient>(c: &mut C, item: &RegistroObraItem) -> R
     let created_at: String = row.get(1);
 
     crate::app_logger::log_db_write(
-        "public.registros_obras",
+        "registros_obras",
         "INSERT",
         &format!("id={}, id_revision={}, numero='{}', clase='{}', tipo='{}', monto={:?}", new_id, rev_uuid, clean_numero, clean_clase, clean_tipo_obra, monto),
         query,
@@ -704,7 +703,7 @@ pub fn update_obra_tx<C: GenericClient>(c: &mut C, item: &RegistroObraItem) -> R
     let monto = valida.monto;
 
     let id_revision: Uuid = c
-        .query_opt("SELECT id_revision FROM public.registros_obras WHERE id = $1", &[&obra_uuid])
+        .query_opt("SELECT id_revision FROM registros_obras WHERE id = $1", &[&obra_uuid])
         .map_err(|e| format!("Error consultando registro de obra: {}", e))?
         .ok_or_else(|| "La obra no existe o fue eliminada.".to_string())?
         .get(0);
@@ -717,7 +716,7 @@ pub fn update_obra_tx<C: GenericClient>(c: &mut C, item: &RegistroObraItem) -> R
     let clean_subdelegacion = item.subdelegacion.trim().to_uppercase();
 
     let query = r#"
-        UPDATE public.registros_obras SET
+        UPDATE registros_obras SET
             numero = $2,
             clase = $3,
             tipo_obra = $4,
@@ -755,7 +754,7 @@ pub fn update_obra_tx<C: GenericClient>(c: &mut C, item: &RegistroObraItem) -> R
             ],
         )
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.registros_obras", "UPDATE", &e.to_string());
+            crate::app_logger::log_db_simple_error("registros_obras", "UPDATE", &e.to_string());
             format!("Error al actualizar registro de obra: {}", e)
         })?;
     if filas == 0 {
@@ -763,7 +762,7 @@ pub fn update_obra_tx<C: GenericClient>(c: &mut C, item: &RegistroObraItem) -> R
     }
 
     crate::app_logger::log_db_write(
-        "public.registros_obras",
+        "registros_obras",
         "UPDATE",
         &format!("id={}, numero='{}', clase='{}', tipo='{}', monto={:?}", obra_uuid, clean_numero, clean_clase, clean_tipo_obra, monto),
         query,
@@ -788,10 +787,10 @@ pub fn delete_obra(client: &mut Client, id: &str) -> Result<(), String> {
     let obra_uuid = Uuid::parse_str(id).map_err(|e| format!("ID de Obra inválido: {}", e))?;
     crate::db::obras_ops::desactivar_obra(client, obra_uuid).map(|_| ())?;
     crate::app_logger::log_db_write(
-        "public.registros_obras",
+        "registros_obras",
         "DESACTIVAR",
         &format!("id={}", obra_uuid),
-        "UPDATE public.registros_obras SET activa = false, desactivada_at = now() WHERE id = $1",
+        "UPDATE registros_obras SET activa = false, desactivada_at = now() WHERE id = $1",
     );
     Ok(())
 }
@@ -800,7 +799,7 @@ pub fn delete_obra(client: &mut Client, id: &str) -> Result<(), String> {
 pub fn fetch_revisiones_existentes<C: GenericClient>(c: &mut C, id_rp: Uuid) -> Result<Vec<RevisionExistente>, String> {
     let rows = c
         .query(
-            "SELECT TRIM(nombre), TRIM(folio) FROM public.revisiones WHERE id_registro_patronal = $1",
+            "SELECT TRIM(nombre), TRIM(folio) FROM revisiones WHERE id_registro_patronal = $1",
             &[&id_rp],
         )
         .map_err(|e| format!("Error consultando revisiones existentes: {}", e))?;
@@ -817,7 +816,7 @@ pub fn fetch_revisiones_existentes<C: GenericClient>(c: &mut C, id_rp: Uuid) -> 
 pub fn buscar_concepto_id<C: GenericClient>(c: &mut C, nombre: &str) -> Result<Option<Uuid>, String> {
     let row = c
         .query_opt(
-            "SELECT id FROM public.conceptos WHERE UPPER(TRIM(nombre)) = UPPER(TRIM($1)) LIMIT 1",
+            "SELECT id FROM conceptos WHERE UPPER(TRIM(nombre)) = UPPER(TRIM($1)) LIMIT 1",
             &[&nombre],
         )
         .map_err(|e| format!("Error buscando concepto: {}", e))?;
@@ -828,7 +827,7 @@ pub fn buscar_concepto_id<C: GenericClient>(c: &mut C, nombre: &str) -> Result<O
 pub fn buscar_estatus_id<C: GenericClient>(c: &mut C, nombre: &str) -> Result<Option<Uuid>, String> {
     let row = c
         .query_opt(
-            "SELECT id FROM public.estatus WHERE UPPER(TRIM(nombre)) = UPPER(TRIM($1)) LIMIT 1",
+            "SELECT id FROM estatus WHERE UPPER(TRIM(nombre)) = UPPER(TRIM($1)) LIMIT 1",
             &[&nombre],
         )
         .map_err(|e| format!("Error buscando estatus: {}", e))?;
@@ -845,7 +844,7 @@ pub struct ResumenLoteRevisiones {
 /// Crea las revisiones marcadas para incluir dentro de la transacción recibida. Cualquier error
 /// aborta el lote completo (el llamador debe revertir la transacción).
 pub fn crear_revisiones_lote_tx(
-    tx: &mut postgres::Transaction,
+    tx: &mut crate::db::local::Transaction,
     id_rp: Uuid,
     filas: &[RevisionPrevia],
     inhabiles: &HashSet<NaiveDate>,

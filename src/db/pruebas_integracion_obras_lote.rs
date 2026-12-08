@@ -5,26 +5,20 @@
 //! Nunca se hace COMMIT. Solo se ejecutan explícitamente con `cargo test -- --ignored`.
 
 use chrono::NaiveDate;
-use postgres::{Client, Transaction};
+use crate::db::local::Transaction;
 use uuid::Uuid;
 
 use crate::carga_masiva::tabla_desde_texto_pegado;
-use crate::db::client::create_client;
 use crate::db::obras_ops::{aplicar_lote_obras_tx, fetch_obras_existentes_revision};
 use crate::db::revisiones::{create_obra_tx, RegistroObraItem};
-use crate::db::schema::{ensure_schema, format_pg_error};
 use crate::obras_lote_logic::{clasificar, interpretar_tabla_obras, AccionFila, EstadoFila};
 
 fn d(anio: i32, mes: u32, dia: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(anio, mes, dia).expect("fecha de prueba inválida")
 }
 
-fn conectar() -> Client {
-    let mut client = create_client()
-        .unwrap_or_else(|e| panic!("No se pudo conectar a PostgreSQL para pruebas de obras: {e}"));
-    ensure_schema(&mut client)
-        .unwrap_or_else(|e| panic!("ensure_schema falló: {}", format_pg_error(&e)));
-    client
+fn conectar() -> crate::db::local::pruebas::ClientePrueba {
+    crate::db::local::pruebas::conectar()
 }
 
 /// Cliente, registro patronal y revisión temporales dentro de la transacción.
@@ -35,7 +29,7 @@ fn crear_contexto(tx: &mut Transaction<'_>) -> (Uuid, Uuid) {
 
     let id_cliente: Uuid = tx
         .query_one(
-            "INSERT INTO public.clientes (nombre) VALUES ($1) RETURNING id",
+            "INSERT INTO clientes (nombre) VALUES ($1) RETURNING id",
             &[&nombre_cliente],
         )
         .expect("crear cliente de prueba")
@@ -43,7 +37,7 @@ fn crear_contexto(tx: &mut Transaction<'_>) -> (Uuid, Uuid) {
 
     let id_rp: Uuid = tx
         .query_one(
-            "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
             &[&id_cliente, &registro],
         )
         .expect("crear registro patronal de prueba")
@@ -51,7 +45,7 @@ fn crear_contexto(tx: &mut Transaction<'_>) -> (Uuid, Uuid) {
 
     let id_revision: Uuid = tx
         .query_one(
-            "INSERT INTO public.revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
             &[&id_rp, &format!("ZZ REVISION OBRAS LOTE {}", uuid.simple())],
         )
         .expect("crear revisión de prueba")
@@ -94,7 +88,7 @@ fn i8_lote_mixto_crear_actualizar_adoptar_omitir() {
 
     // B: obra que vino de cédula (creado_usuario = false).
     tx.execute(
-        "INSERT INTO public.registros_obras
+        "INSERT INTO registros_obras
             (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin, creado_usuario)
          VALUES ($1, $2, 'C2000002', $3, $4, false)",
         &[&id_rev, &id_rp, &d(2025, 1, 1), &d(2025, 6, 30)],
@@ -143,7 +137,7 @@ fn i8_lote_mixto_crear_actualizar_adoptar_omitir() {
     // A: fecha fin actualizada.
     let fin_a: NaiveDate = tx
         .query_one(
-            "SELECT fecha_fin FROM public.registros_obras WHERE id_revision = $1 AND BTRIM(numero) = 'C2000001'",
+            "SELECT fecha_fin FROM registros_obras WHERE id_revision = $1 AND BTRIM(numero) = 'C2000001'",
             &[&id_rev],
         )
         .expect("leer obra A")
@@ -153,7 +147,7 @@ fn i8_lote_mixto_crear_actualizar_adoptar_omitir() {
     // B: ahora es obra de usuario.
     let creado_b: bool = tx
         .query_one(
-            "SELECT creado_usuario FROM public.registros_obras WHERE id_revision = $1 AND BTRIM(numero) = 'C2000002'",
+            "SELECT creado_usuario FROM registros_obras WHERE id_revision = $1 AND BTRIM(numero) = 'C2000002'",
             &[&id_rev],
         )
         .expect("leer obra B")
@@ -164,7 +158,7 @@ fn i8_lote_mixto_crear_actualizar_adoptar_omitir() {
     for numero in ["C2000003", "C2000004"] {
         let n: i64 = tx
             .query_one(
-                "SELECT COUNT(*) FROM public.registros_obras WHERE id_revision = $1 AND BTRIM(numero) = $2",
+                "SELECT COUNT(*) FROM registros_obras WHERE id_revision = $1 AND BTRIM(numero) = $2",
                 &[&id_rev, &numero],
             )
             .expect("contar obra creada")
@@ -173,7 +167,7 @@ fn i8_lote_mixto_crear_actualizar_adoptar_omitir() {
     }
     let n_e: i64 = tx
         .query_one(
-            "SELECT COUNT(*) FROM public.registros_obras WHERE id_revision = $1 AND BTRIM(numero) = 'C12'",
+            "SELECT COUNT(*) FROM registros_obras WHERE id_revision = $1 AND BTRIM(numero) = 'C12'",
             &[&id_rev],
         )
         .expect("contar obra inválida")

@@ -9,7 +9,7 @@
 
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
-use postgres::Client;
+use crate::db::local::Client;
 use uuid::Uuid;
 
 use crate::cedulas::almacen::{sha256_hex, AlmacenArchivos, AlmacenMemoria};
@@ -58,7 +58,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 
     let id_cliente: Uuid = tx
         .query_one(
-            "INSERT INTO public.clientes (nombre) VALUES ($1) RETURNING id",
+            "INSERT INTO clientes (nombre) VALUES ($1) RETURNING id",
             &[&nombre_cliente],
         )
         .map_err(|e| format!("Error creando cliente temporal: {e}"))?
@@ -66,7 +66,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 
     let id_rp: Uuid = tx
         .query_one(
-            "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
             &[&id_cliente, &registro],
         )
         .map_err(|e| format!("Error creando registro patronal temporal: {e}"))?
@@ -74,7 +74,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 
     let id_revision: Uuid = tx
         .query_one(
-            "INSERT INTO public.revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
             &[&id_rp, &nombre_revision],
         )
         .map_err(|e| format!("Error creando revisión temporal: {e}"))?
@@ -94,7 +94,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 /// Borra el cliente temporal; el borrado se propaga en cascada. Devuelve cuántos clientes se borraron.
 fn borrar_datos_temporales(client: &mut Client, id_cliente: Uuid) -> Result<u64, String> {
     client
-        .execute("DELETE FROM public.clientes WHERE id = $1", &[&id_cliente])
+        .execute("DELETE FROM clientes WHERE id = $1", &[&id_cliente])
         .map_err(|e| format!("Error borrando cliente temporal {id_cliente}: {e}"))
 }
 
@@ -189,9 +189,9 @@ fn numero_obra_unico() -> String {
 /// Crea una obra del usuario en la revisión temporal, vigente desde marzo 2026 hasta `fecha_fin`.
 fn crear_obra(client: &mut Client, d: &DatosTemporales, numero: &str, fecha_fin: &str) -> Result<Uuid, String> {
     let sql = format!(
-        "INSERT INTO public.registros_obras \
+        "INSERT INTO registros_obras \
          (id_revision, id_registro_patronal, numero, clase, tipo_obra, fecha_inicio, fecha_fin, monto, creado_usuario) \
-         VALUES ($1, $2, $3, 'PRUEBA', 'OBRA DE PRUEBA', '2026-03-01'::date, '{fecha_fin}'::date, 1000.0, true) \
+         VALUES ($1, $2, $3, 'PRUEBA', 'OBRA DE PRUEBA', '2026-03-01', '{fecha_fin}', 1000.0, true) \
          RETURNING id"
     );
     client
@@ -313,8 +313,8 @@ fn liquidacion_de(client: &mut Client, d: &DatosTemporales) -> Result<(Uuid, Opt
     let fila = client
         .query_one(
             "SELECT l.id, l.id_archivo
-               FROM public.liquidaciones l
-               JOIN public.empleados e ON e.id = l.id_empleado
+               FROM liquidaciones l
+               JOIN empleados e ON e.id = l.id_empleado
               WHERE l.id_registro_patronal = $1 AND BTRIM(e.nss) = $2
               ORDER BY l.id
               LIMIT 1",
@@ -328,7 +328,7 @@ fn liquidacion_de(client: &mut Client, d: &DatosTemporales) -> Result<(Uuid, Opt
 fn subtotales_de(client: &mut Client, id_liquidacion: Uuid) -> Result<Vec<Option<f64>>, String> {
     client
         .query(
-            "SELECT subtotal FROM public.detalles_liquidaciones
+            "SELECT subtotal FROM detalles_liquidaciones
               WHERE id_liquidacion = $1 ORDER BY subtotal",
             &[&id_liquidacion],
         )
@@ -340,10 +340,10 @@ fn subtotales_de(client: &mut Client, id_liquidacion: Uuid) -> Result<Vec<Option
 fn reporte_de(client: &mut Client, d: &DatosTemporales, mes_int: i16) -> Result<ReporteInfo, String> {
     let fila = client
         .query_one(
-            "SELECT rl.id, rl.estado::text, rl.editado_usuario
-               FROM public.reportes_liquidaciones rl
-               JOIN public.empleados e ON e.id = rl.id_empleado
-              WHERE rl.id_revision = $1 AND BTRIM(e.nss) = $2 AND rl.mes_periodo_int = $3::int2",
+            "SELECT rl.id, rl.estado, rl.editado_usuario
+               FROM reportes_liquidaciones rl
+               JOIN empleados e ON e.id = rl.id_empleado
+              WHERE rl.id_revision = $1 AND BTRIM(e.nss) = $2 AND rl.mes_periodo_int = $3",
             &[&d.id_revision, &NSS, &mes_int],
         )
         .map_err(|e| format!("Error buscando reporte del mes {mes_int}: {e}"))?;
@@ -358,7 +358,7 @@ fn reporte_de(client: &mut Client, d: &DatosTemporales, mes_int: i16) -> Result<
 fn dias_de_obra_en_reporte(client: &mut Client, reporte: Uuid, obra: Uuid) -> Result<Option<i16>, String> {
     client
         .query(
-            "SELECT dias_registro_obra::int2 FROM public.reportes_vinculaciones_obras_liquidaciones
+            "SELECT dias_registro_obra FROM reportes_vinculaciones_obras_liquidaciones
               WHERE id_reporte_liquidacion = $1 AND id_registro_obra = $2",
             &[&reporte, &obra],
         )
@@ -370,7 +370,7 @@ fn dias_de_obra_en_reporte(client: &mut Client, reporte: Uuid, obra: Uuid) -> Re
 fn subtotal_reporte(client: &mut Client, reporte: Uuid) -> Result<f64, String> {
     client
         .query_one(
-            "SELECT COALESCE(SUM(subtotal), 0)::float8 FROM public.reportes_detalles_liquidaciones
+            "SELECT COALESCE(SUM(subtotal), 0) FROM reportes_detalles_liquidaciones
               WHERE id_reporte_liquidacion = $1",
             &[&reporte],
         )
@@ -382,7 +382,7 @@ fn subtotal_reporte(client: &mut Client, reporte: Uuid) -> Result<f64, String> {
 fn estado_archivo(client: &mut Client, d: &DatosTemporales, nombre: &str) -> Result<String, String> {
     client
         .query_one(
-            "SELECT estado::text FROM public.archivos_cedulas
+            "SELECT estado FROM archivos_cedulas
               WHERE id_registro_patronal = $1 AND nombre_original = $2",
             &[&d.id_rp, &nombre],
         )
@@ -393,7 +393,7 @@ fn estado_archivo(client: &mut Client, d: &DatosTemporales, nombre: &str) -> Res
 fn id_archivo_por_nombre(client: &mut Client, d: &DatosTemporales, nombre: &str) -> Result<Uuid, String> {
     client
         .query_one(
-            "SELECT id FROM public.archivos_cedulas
+            "SELECT id FROM archivos_cedulas
               WHERE id_registro_patronal = $1 AND nombre_original = $2",
             &[&d.id_rp, &nombre],
         )
@@ -404,7 +404,7 @@ fn id_archivo_por_nombre(client: &mut Client, d: &DatosTemporales, nombre: &str)
 /// Fija el periodo de la revisión temporal. Las fechas son constantes de prueba, no datos de usuario.
 fn fijar_periodo(client: &mut Client, d: &DatosTemporales, inicio: &str, fin: &str) -> Result<(), String> {
     let sql = format!(
-        "UPDATE public.revisiones SET periodo_inicio = '{inicio}'::date, periodo_fin = '{fin}'::date WHERE id = $1"
+        "UPDATE revisiones SET periodo_inicio = '{inicio}', periodo_fin = '{fin}' WHERE id = $1"
     );
     client
         .execute(sql.as_str(), &[&d.id_revision])
@@ -453,7 +453,7 @@ fn escenario_fusion(pool: &DbPool, client: &mut Client, d: &DatosTemporales) -> 
     exigir_igual(liq_2, liq_1, "la liquidación debe ser la misma tras la fusión")?;
     exigir_igual(subtotales_de(client, liq_2)?, vec![Some(4000.0)], "la liquidación debe tener el detalle nuevo")?;
     exigir_igual(
-        contar(client, "SELECT COUNT(*) FROM public.reportes_liquidaciones WHERE id_revision = $1", &d.id_revision)?,
+        contar(client, "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_revision = $1", &d.id_revision)?,
         1,
         "un solo reporte tras la fusión",
     )?;
@@ -472,7 +472,7 @@ fn escenario_fusion(pool: &DbPool, client: &mut Client, d: &DatosTemporales) -> 
     // Al reemplazar los detalles de una liquidación cuyo reporte ya editó el analista, la carga marca
     // cedula_actualizada (save_single_cedula_employee_tx → SQL_MARCAR_CEDULA_ACTUALIZADA) para que lo revise.
     let marcado: bool = client
-        .query_one("SELECT cedula_actualizada FROM public.reportes_liquidaciones WHERE id = $1", &[&rep_fusion.id])
+        .query_one("SELECT cedula_actualizada FROM reportes_liquidaciones WHERE id = $1", &[&rep_fusion.id])
         .map_err(|e| e.to_string())?
         .get(0);
     exigir_igual(marcado, true, "cedula_actualizada tras la fusión sobre un reporte editado")?;
@@ -486,17 +486,17 @@ fn escenario_mismo_nss(pool: &DbPool, client: &mut Client, d: &DatosTemporales) 
     guardar_ok(pool, d, &negocios, &archivos)?;
 
     exigir_igual(
-        contar(client, "SELECT COUNT(*) FROM public.empleados WHERE id_cliente = $1", &d.id_cliente)?,
+        contar(client, "SELECT COUNT(*) FROM empleados WHERE id_cliente = $1", &d.id_cliente)?,
         1,
         "empleados del cliente",
     )?;
     exigir_igual(
-        contar(client, "SELECT COUNT(*) FROM public.liquidaciones WHERE id_registro_patronal = $1", &d.id_rp)?,
+        contar(client, "SELECT COUNT(*) FROM liquidaciones WHERE id_registro_patronal = $1", &d.id_rp)?,
         2,
         "liquidaciones del registro patronal",
     )?;
     exigir_igual(
-        contar(client, "SELECT COUNT(*) FROM public.reportes_liquidaciones WHERE id_revision = $1", &d.id_revision)?,
+        contar(client, "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_revision = $1", &d.id_revision)?,
         2,
         "reportes de la revisión",
     )?;
@@ -540,7 +540,7 @@ fn escenario_periodo_fuera_y_regreso(pool: &DbPool, client: &mut Client, d: &Dat
     exigir_igual(dias_de_obra_en_reporte(client, abril.id, obra)?, dias_abril, "días de obra de ABRIL fuera de periodo")?;
     exigir_cerca(subtotal_reporte(client, abril.id)?, subtotal_abril, "subtotal de ABRIL fuera de periodo")?;
     exigir_igual(
-        contar(client, "SELECT COUNT(*) FROM public.reportes_liquidaciones WHERE id_revision = $1", &d.id_revision)?,
+        contar(client, "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_revision = $1", &d.id_revision)?,
         2,
         "ningún reporte se borra al salir de periodo",
     )?;
@@ -590,7 +590,7 @@ fn escenario_rustfs(pool: &DbPool, client: &mut Client, d: &DatosTemporales) -> 
     // 3. Reintento tras la antigüedad mínima: el archivo pasa a ACTIVO y existe en el almacén
     client
         .execute(
-            "UPDATE public.archivos_cedulas SET created_at = now() - interval '10 minutes' WHERE id_registro_patronal = $1",
+            "UPDATE archivos_cedulas SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes') WHERE id_registro_patronal = $1",
             &[&d.id_rp],
         )
         .map_err(|e| format!("Error envejeciendo el archivo de prueba: {e}"))?;
