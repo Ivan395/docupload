@@ -89,7 +89,8 @@ jobs:
     steps:
       - name: Instalar dependencias del sistema
         run: |
-          dnf install -y fontconfig-devel freetype-devel clang-devel llvm-devel gcc-c++ make pkgconf-pkg-config perl git zstd file binutils
+          # perl + perl-IPC-Cmd: compilan OpenSSL y SQLCipher dentro del binario (crate docu_local).
+          dnf install -y fontconfig-devel freetype-devel clang-devel llvm-devel gcc-c++ make pkgconf-pkg-config perl perl-IPC-Cmd git zstd file binutils
           # desktop-file-utils no es crítico para la compilación; si no está disponible, se continúa.
           dnf install -y desktop-file-utils || true
 
@@ -347,7 +348,7 @@ jobs:
   # Une los binarios de ambas arquitecturas (universal), firma y genera el .dmg.
   # ---------------------------------------------------------------------------
   package-macos:
-    name: Empaquetar macOS (.dmg universal)
+    name: Empaquetar macOS (.dmg y .pkg universales)
     needs: [version, build-macos]
     runs-on: macos-latest
     env:
@@ -421,6 +422,16 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: ./packaging/macos/build_dmg.sh
+
+      # Instalador .pkg (D18): app + sincronización cada hora (LaunchDaemon) + NordVPN. Usa el bundle ya firmado.
+      - name: Construir PKG
+        shell: bash
+        env:
+          MACOS_INSTALLER_IDENTITY: ${{ secrets.MACOS_INSTALLER_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: ./packaging/macos/build_pkg.sh
 
       - name: Eliminar llavero temporal
         if: always() && env.MACOS_CERT_P12_BASE64 != ''

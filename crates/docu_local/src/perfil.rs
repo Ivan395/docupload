@@ -1,0 +1,249 @@
+//! Perfil local de un usuario del sistema operativo (sección 6): rutas de datos y DEK.
+//!
+//! | Componente | Ruta relativa a la raíz de datos |
+//! |---|---|
+//! | Base SQLite | `db/docupload.db` |
+//! | Bóveda | `vault/objects/xx/yy/<uuid>.enc` |
+//! | Logs | `logs/app.log.enc`, `logs/sync.log.enc` |
+//! | Temporales | `tmp/` (se limpia al arrancar) |
+//! | DEK envuelta | `llave.enc` |
+//!
+//! La raíz es `data_dir()` del usuario (`%LOCALAPPDATA%\DocUpload`, `~/Library/Application Support/DocUpload`,
+//! `~/.local/share/docu_ffacd`) o `<carpeta del ejecutable>/data` en modo portable (`portable.mode`).
+
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::crypto::{self, Llave, ParamsArgon};
+use crate::llavero::AlmacenLlaves;
+use crate::{Error, Resultado};
+
+/// Marca de modo portable junto al ejecutable.
+pub const MARCA_PORTABLE: &str = "portable.mode";
+
+#[derive(Clone, Debug)]
+pub struct RutasPerfil {
+    pub raiz: PathBuf,
+}
+
+impl RutasPerfil {
+    pub fn new(raiz: impl Into<PathBuf>) -> Self {
+        RutasPerfil { raiz: raiz.into() }
+    }
+
+    /// Raíz predeterminada del usuario actual (o la portable si existe la marca junto al ejecutable).
+    pub fn predeterminada() -> Self {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if dir.join(MARCA_PORTABLE).exists() {
+                    return RutasPerfil::new(dir.join("data"));
+                }
+            }
+        }
+        RutasPerfil::new(data_dir())
+    }
+
+    pub fn db_dir(&self) -> PathBuf {
+        self.raiz.join("db")
+    }
+    pub fn db(&self) -> PathBuf {
+        self.db_dir().join("docupload.db")
+    }
+    pub fn db_nueva(&self) -> PathBuf {
+        self.db_dir().join("docupload.db.nueva")
+    }
+    pub fn boveda(&self) -> PathBuf {
+        self.raiz.join("vault")
+    }
+    pub fn logs(&self) -> PathBuf {
+        self.raiz.join("logs")
+    }
+    pub fn tmp(&self) -> PathBuf {
+        self.raiz.join("tmp")
+    }
+    pub fn llave_envuelta(&self) -> PathBuf {
+        self.raiz.join("llave.enc")
+    }
+    pub fn credenciales(&self) -> PathBuf {
+        self.raiz.join("credenciales.enc")
+    }
+    pub fn config_remota(&self) -> PathBuf {
+        self.raiz.join("remote_config.enc")
+    }
+    pub fn candado(&self, nombre: &str) -> PathBuf {
+        self.raiz.join(format!("{nombre}.lock"))
+    }
+
+    /// Identificador estable del perfil en el llavero (no revela la ruta).
+    pub fn id_llavero(&self) -> String {
+        let canon = std::fs::canonicalize(&self.raiz).unwrap_or_else(|_| self.raiz.clone());
+        let h = Sha256::digest(canon.to_string_lossy().as_bytes());
+        format!("perfil-{}", &hex::encode(h)[..24])
+    }
+
+    /// Crea las carpetas con permisos privados y vacía `tmp/`.
+    pub fn preparar(&self) -> Resultado<()> {
+        for d in [self.raiz.clone(), self.db_dir(), self.boveda(), self.logs(), self.tmp()] {
+            std::fs::create_dir_all(&d)?;
+            crate::permisos::carpeta_privada(&d);
+        }
+        if let Ok(entradas) = std::fs::read_dir(self.tmp()) {
+            for e in entradas.flatten() {
+                let p = e.path();
+                let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+            }
+        }
+        Ok(())
+    }
+}
+
+fn env_no_vacia(n: &str) -> Option<PathBuf> {
+    std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Directorio de datos del usuario (igual que `paths::data_dir` de la app).
+pub fn data_dir() -> PathBuf {
+    if cfg!(target_os = "windows") {
+        env_no_vacia("LOCALAPPDATA").map(|p| p.join("DocUpload")).unwrap_or_else(|| PathBuf::from("."))
+    } else if cfg!(target_os = "macos") {
+        env_no_vacia("HOME")
+            .map(|h| h.join("Library").join("Application Support").join("DocUpload"))
+            .unwrap_or_else(|| PathBuf::from("."))
+    } else if let Some(x) = env_no_vacia("XDG_DATA_HOME") {
+        x.join("docu_ffacd")
+    } else {
+        env_no_vacia("HOME")
+            .map(|h| h.join(".local").join("share").join("docu_ffacd"))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+}
+
+/// Origen de la contraseña maestra cuando hace falta (primera vez en el equipo o llavero perdido).
+pub trait FuenteContrasena {
+    fn contrasena_maestra(&mut self, motivo: &str) -> Option<String>;
+}
+
+impl<F: FnMut(&str) -> Option<String>> FuenteContrasena for F {
+    fn contrasena_maestra(&mut self, motivo: &str) -> Option<String> {
+        self(motivo)
+    }
+}
+
+/// Obtiene la DEK del perfil (5.1, 5.2, 5.6):
+/// 1. del llavero del sistema, sin preguntar nada;
+/// 2. si no está, de `llave.enc` con la contraseña maestra (y la vuelve a guardar en el llavero);
+/// 3. si no hay `llave.enc`, crea una DEK nueva, la envuelve y la guarda en ambos lados.
+pub fn obtener_o_crear_dek(
+    rutas: &RutasPerfil,
+    llavero: &dyn AlmacenLlaves,
+    fuente: &mut dyn FuenteContrasena,
+    params: ParamsArgon,
+) -> Resultado<Llave> {
+    let id = rutas.id_llavero();
+    let envuelta = rutas.llave_envuelta();
+    match llavero.leer(&id) {
+        Ok(Some(dek)) => {
+            if envuelta.exists() {
+                return Ok(dek);
+            }
+            // El llavero tiene la DEK pero falta llave.enc: se recrea si hay contraseña (si no, se sigue igual).
+            if let Some(pw) = fuente.contrasena_maestra("Falta la copia de respaldo de la llave de este equipo.") {
+                let sobre = crypto::envolver_dek(&pw, params, &dek)?;
+                crate::permisos::escribir_privado_atomico(&envuelta, &sobre)?;
+            }
+            return Ok(dek);
+        }
+        Ok(None) => {}
+        Err(e) => log::warn!("No se pudo leer el llavero del sistema: {e}"),
+    }
+    if envuelta.exists() {
+        let sobre = std::fs::read(&envuelta)?;
+        let mut motivo = "Escribe la contraseña maestra para abrir los datos de este equipo.".to_string();
+        for _ in 0..5 {
+            let pw = fuente.contrasena_maestra(&motivo).ok_or(Error::Cancelado)?;
+            match crypto::desenvolver_dek(&pw, &sobre) {
+                Ok(dek) => {
+                    if let Err(e) = llavero.guardar(&id, &dek) {
+                        log::warn!("No se pudo guardar la llave en el llavero del sistema: {e}");
+                    }
+                    return Ok(dek);
+                }
+                Err(Error::ContrasenaIncorrecta) => {
+                    motivo = "La contraseña maestra no es correcta. Inténtalo de nuevo.".into();
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        return Err(Error::ContrasenaIncorrecta);
+    }
+    let pw = fuente
+        .contrasena_maestra("Primera vez en este equipo: escribe la contraseña maestra que te dio el administrador.")
+        .ok_or(Error::Cancelado)?;
+    let dek = Llave::aleatoria();
+    let sobre = crypto::envolver_dek(&pw, params, &dek)?;
+    crate::permisos::escribir_privado_atomico(&envuelta, &sobre)?;
+    if let Err(e) = llavero.guardar(&id, &dek) {
+        log::warn!("No se pudo guardar la llave en el llavero del sistema: {e}");
+    }
+    Ok(dek)
+}
+
+/// Reenvuelve la DEK con una contraseña maestra nueva (5.6): no recifra la base ni la bóveda.
+pub fn cambiar_contrasena_maestra(rutas: &RutasPerfil, dek: &Llave, nueva: &str, params: ParamsArgon) -> Resultado<()> {
+    let sobre = crypto::envolver_dek(nueva, params, dek)?;
+    crate::permisos::escribir_privado_atomico(&rutas.llave_envuelta(), &sobre)?;
+    Ok(())
+}
+
+/// Ruta de un archivo dentro de la raíz, para mensajes.
+pub fn relativa<'a>(rutas: &RutasPerfil, p: &'a Path) -> std::borrow::Cow<'a, str> {
+    p.strip_prefix(&rutas.raiz).unwrap_or(p).to_string_lossy()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llavero::LlaveroMemoria;
+
+    #[test]
+    fn primera_vez_luego_llavero_luego_contrasena() {
+        let dir = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(dir.path().join("perfil"));
+        rutas.preparar().unwrap();
+        let llavero = LlaveroMemoria::default();
+        let mut pedidas = 0;
+        let mut fuente = |_: &str| {
+            pedidas += 1;
+            Some("maestra".to_string())
+        };
+        let dek = obtener_o_crear_dek(&rutas, &llavero, &mut fuente, ParamsArgon::pruebas()).unwrap();
+        assert!(rutas.llave_envuelta().exists());
+        // Segunda vez: sale del llavero sin preguntar.
+        let dek2 = obtener_o_crear_dek(&rutas, &llavero, &mut |_: &str| None, ParamsArgon::pruebas()).unwrap();
+        assert_eq!(dek, dek2);
+        // Llavero perdido: se recupera con la contraseña.
+        let vacio = LlaveroMemoria::default();
+        let mut intentos = vec!["mala".to_string(), "maestra".to_string()].into_iter();
+        let dek3 = obtener_o_crear_dek(&rutas, &vacio, &mut |_: &str| intentos.next(), ParamsArgon::pruebas()).unwrap();
+        assert_eq!(dek, dek3);
+        assert_eq!(vacio.leer(&rutas.id_llavero()).unwrap(), Some(dek.clone()));
+        // Sin llavero y cancelando: error.
+        let r = obtener_o_crear_dek(&rutas, &LlaveroMemoria::default(), &mut |_: &str| None, ParamsArgon::pruebas());
+        assert!(matches!(r, Err(Error::Cancelado)));
+        // Cambio de contraseña: la DEK es la misma.
+        cambiar_contrasena_maestra(&rutas, &dek, "nueva", ParamsArgon::pruebas()).unwrap();
+        let mut f = |_: &str| Some("nueva".to_string());
+        assert_eq!(obtener_o_crear_dek(&rutas, &LlaveroMemoria::default(), &mut f, ParamsArgon::pruebas()).unwrap(), dek);
+    }
+
+    #[test]
+    fn preparar_vacia_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(dir.path());
+        rutas.preparar().unwrap();
+        std::fs::write(rutas.tmp().join("x.xlsx"), b"claro").unwrap();
+        rutas.preparar().unwrap();
+        assert_eq!(std::fs::read_dir(rutas.tmp()).unwrap().count(), 0);
+    }
+}

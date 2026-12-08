@@ -38,6 +38,7 @@
 
 pub mod app_logger;
 pub mod conexion;
+pub mod sync_local;
 pub mod proteccion;
 pub mod archives;
 pub mod calendario_view_logic;
@@ -3807,8 +3808,16 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(codigo) = crate::conexion::ejecutar_desde_argumentos(&argumentos) {
         std::process::exit(codigo);
     }
-    // Primer arranque sin db_config.json: importa el archivo de conexión o pide seleccionarlo.
+    // `--sync-once` (servicio del sistema, cada hora), `--preparar-maquina` (instalador) e `--intervalo-sync <min>`:
+    // sin abrir la ventana.
+    if let Some(codigo) = crate::sync_local::ejecutar_desde_argumentos(&argumentos) {
+        std::process::exit(codigo);
+    }
+    // Perfil sin conexión al servidor: importa el archivo de conexión o pregunta (una vez) si se quiere seleccionar.
     crate::conexion::preparar_conexion_inicial();
+    // Base local cifrada: se crea con los datos del servidor la primera vez y se sincroniza según el intervalo.
+    crate::sync_local::avisar_si_no_sincroniza();
+    crate::sync_local::iniciar_en_segundo_plano();
     crate::deps_check::verificar_dependencias_sistema();
     let _ = slint::set_xdg_app_id("docu_ffacd");
     let main_window = MainWindow::new()?;

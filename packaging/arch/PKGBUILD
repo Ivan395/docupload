@@ -8,9 +8,13 @@ arch=('x86_64')
 url="https://github.com/Ivan395/docupload"
 license=('MIT' 'Apache-2.0')
 # ttf-font: Arch mínimo no trae fuentes y fontique entra en pánico sin ninguna (NoMatch)
-depends=('glibc' 'gcc-libs' 'fontconfig' 'ttf-font' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxrender' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'xdg-utils')
-optdepends=('xdg-desktop-portal: dialogos de archivos nativos')
-makedepends=('cargo' 'rust' 'pkgconf' 'clang')
+depends=('glibc' 'gcc-libs' 'fontconfig' 'ttf-font' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxrender' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd' 'xdg-utils' 'systemd' 'shadow' 'curl' 'ca-certificates')
+optdepends=('xdg-desktop-portal: dialogos de archivos nativos'
+            'gnome-keyring: llavero del usuario (Secret Service) para la llave de la base local'
+            'kwallet: llavero del usuario en KDE (Secret Service)')
+# Carpetas de máquina, temporizador de sincronización e instalación de NordVPN (AUR) en segundo plano
+install=docu_ffacd.install
+makedepends=('cargo' 'rust' 'pkgconf' 'clang' 'perl')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Ivan395/docupload/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
@@ -27,4 +31,5 @@ package() {
     install -Dm644 "ui/assets/app_icon_64.png" "$pkgdir/usr/share/icons/hicolor/64x64/apps/docu_ffacd.png"
     install -Dm644 "ui/assets/app_icon_32.png" "$pkgdir/usr/share/icons/hicolor/32x32/apps/docu_ffacd.png"
     install -Dm644 "ui/assets/app_icon.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/docu_ffacd.svg"
+    ./packaging/linux/copiar_archivos_sistema.sh "$pkgdir"
 }

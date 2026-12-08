@@ -4,15 +4,20 @@
 //! de instalación y, si hay `pkexec` y un diálogo gráfico, se ofrece instalarla.
 //! Se puede omitir definiendo la variable de entorno `DOCU_SKIP_DEPS_CHECK`.
 
-/// Punto de entrada: comprueba las dependencias del sistema. No hace nada fuera de Linux.
+/// Punto de entrada: comprueba las dependencias del sistema (librerías gráficas y NordVPN). No hace nada fuera
+/// de Linux: en Windows y macOS las instala el instalador.
 #[cfg(target_os = "linux")]
 pub fn verificar_dependencias_sistema() {
-    use std::env;
-
-    if env::var_os("DOCU_SKIP_DEPS_CHECK").is_some() {
+    if std::env::var_os("DOCU_SKIP_DEPS_CHECK").is_some() {
         return;
     }
+    verificar_librerias_graficas();
+    verificar_nordvpn();
+}
 
+/// Librerías gráficas que Slint necesita según el servidor gráfico activo.
+#[cfg(target_os = "linux")]
+fn verificar_librerias_graficas() {
     let requeridas = sonames_requeridos(env_presente("WAYLAND_DISPLAY"), env_presente("DISPLAY"));
     let faltantes: Vec<&str> = requeridas
         .into_iter()
@@ -71,6 +76,111 @@ pub fn verificar_dependencias_sistema() {
             log::warn!("No se pudo ejecutar pkexec para instalar dependencias: {e}");
         }
     }
+}
+
+/// Instalador de dependencias que viene con DocUpload: el del paquete (.deb/.rpm/Arch) o el de la AppImage.
+#[cfg(target_os = "linux")]
+fn ayudante_dependencias() -> Option<(std::path::PathBuf, bool)> {
+    let sistema = std::path::PathBuf::from("/usr/lib/docu_ffacd/instalar-dependencias");
+    if sistema.is_file() {
+        return Some((sistema, false));
+    }
+    let appdir = std::env::var_os("APPDIR")?;
+    let en_appimage = std::path::Path::new(&appdir).join("usr/lib/docu_ffacd/instalar-dependencias");
+    en_appimage.is_file().then_some((en_appimage, true))
+}
+
+/// NordVPN: el servidor central solo se alcanza por Meshnet. Los paquetes lo instalan en segundo plano; aquí se
+/// cubre la AppImage y el caso en que esa instalación falló. Si la persona dice que no, no se vuelve a preguntar.
+#[cfg(target_os = "linux")]
+fn verificar_nordvpn() {
+    use std::process::Command;
+
+    if std::env::var_os("DOCU_SKIP_NORDVPN_CHECK").is_some() || en_path("nordvpn") {
+        return;
+    }
+    let estado = std::fs::read_to_string("/var/lib/docu_ffacd/nordvpn.estado").unwrap_or_default();
+    if estado.trim() == "INSTALANDO" {
+        log::info!("NordVPN se está instalando en segundo plano (journalctl -u docu-ffacd-dependencias).");
+        return;
+    }
+    let marca = crate::paths::config_dir().join("nordvpn_omitido");
+    if marca.exists() {
+        return;
+    }
+    let Some((ayudante, en_appimage)) = ayudante_dependencias() else {
+        log::warn!("NordVPN no está instalado y no se encontró el instalador de dependencias.");
+        eprintln!("DocuUpload: NordVPN no está instalado; es necesario para conectarse al servidor central.");
+        return;
+    };
+    let comando_manual = format!("sudo {}", ayudante.display());
+    log::warn!("NordVPN no está instalado. Instalar con: {comando_manual}");
+    if !(en_path("pkexec") && (en_path("zenity") || en_path("kdialog"))) {
+        eprintln!("DocuUpload: NordVPN no está instalado. Instálelo con: {comando_manual}");
+        return;
+    }
+    let mensaje = format!(
+        "DocuUpload se conecta al servidor central por NordVPN (Meshnet), y NordVPN no está instalado.\n\n\
+         ¿Desea instalarlo ahora? Se pedirá la contraseña de administrador.\n\n\
+         Si responde que no, no se volverá a preguntar. Puede instalarlo después con:\n{comando_manual}"
+    );
+    if !confirmar_instalacion(&mensaje) {
+        log::info!("La persona omitió la instalación de NordVPN.");
+        let _ = crate::paths::ensure_dir(&crate::paths::config_dir());
+        let _ = std::fs::write(&marca, "omitido\n");
+        return;
+    }
+    // root no puede leer dentro del montaje FUSE de la AppImage: se copia el script a una carpeta temporal propia.
+    let mut temporal = None;
+    let script = if en_appimage {
+        let dir = match tempfile::Builder::new().prefix("docu_dependencias").tempdir() {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("No se pudo preparar la instalación de NordVPN: {e}");
+                return;
+            }
+        };
+        let copia = dir.path().join("instalar-dependencias");
+        if let Err(e) = std::fs::copy(&ayudante, &copia) {
+            log::warn!("No se pudo preparar la instalación de NordVPN: {e}");
+            return;
+        }
+        temporal = Some(dir);
+        copia
+    } else {
+        ayudante
+    };
+    let resultado = Command::new("pkexec").arg("/bin/sh").arg(&script).status();
+    drop(temporal);
+    match resultado {
+        Ok(status) if status.success() => {
+            log::info!("NordVPN instalado.");
+            avisar(
+                "NordVPN quedó instalado.\n\nPara terminar: cierre la sesión y vuelva a entrar; después abra NordVPN, \
+                 inicie sesión y active Meshnet (o en una terminal: nordvpn login y nordvpn set meshnet on).",
+            );
+        }
+        Ok(status) => {
+            log::warn!("La instalación de NordVPN terminó con código {:?}", status.code());
+            avisar(&format!(
+                "No se pudo instalar NordVPN automáticamente.\n\nPuede intentarlo de nuevo con:\n{comando_manual}\n\n\
+                 En Arch Linux se instala desde AUR: yay -S nordvpn-bin"
+            ));
+        }
+        Err(e) => log::warn!("No se pudo ejecutar pkexec para instalar NordVPN: {e}"),
+    }
+}
+
+/// Mensaje informativo con zenity o kdialog.
+#[cfg(target_os = "linux")]
+fn avisar(mensaje: &str) {
+    use std::process::Command;
+
+    let _ = if en_path("zenity") {
+        Command::new("zenity").args(["--info", "--title=DocuUpload", &format!("--text={mensaje}")]).status()
+    } else {
+        Command::new("kdialog").args(["--title", "DocuUpload", "--msgbox", mensaje]).status()
+    };
 }
 
 /// Punto de entrada: en plataformas distintas de Linux no hay nada que verificar.

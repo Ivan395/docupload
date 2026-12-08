@@ -23,7 +23,8 @@ else
     fi
 
     if command -v pacman >/dev/null 2>&1; then
-        ARCH_BUILD_DEPS="base-devel fontconfig freetype2 zlib libx11 zstd libarchive clang"
+        # perl: compila OpenSSL y SQLCipher dentro del binario (crate docu_local)
+        ARCH_BUILD_DEPS="base-devel fontconfig freetype2 zlib libx11 zstd libarchive clang perl"
         MISSING_DEPS=""
         for dep in $ARCH_BUILD_DEPS; do
             if ! pacman -Qi "$dep" >/dev/null 2>&1; then
@@ -69,6 +70,9 @@ install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_256.png" "$BUILD_DIR/usr/share/
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_64.png" "$BUILD_DIR/usr/share/icons/hicolor/64x64/apps/docu_ffacd.png"
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_32.png" "$BUILD_DIR/usr/share/icons/hicolor/32x32/apps/docu_ffacd.png"
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon.svg" "$BUILD_DIR/usr/share/icons/hicolor/scalable/apps/docu_ffacd.svg"
+# Ayudantes (/usr/lib/docu_ffacd) y unidades de systemd; .INSTALL los ejecuta al instalar, actualizar y quitar.
+"$PROJECT_ROOT/packaging/linux/copiar_archivos_sistema.sh" "$BUILD_DIR"
+install -m 644 "$PROJECT_ROOT/packaging/arch/docu_ffacd.install" "$BUILD_DIR/.INSTALL"
 
 cat <<EOF > "$BUILD_DIR/.PKGINFO"
 pkgname = docu_ffacd
@@ -95,7 +99,13 @@ depend = libxkbcommon-x11
 depend = wayland
 depend = libglvnd
 depend = xdg-utils
+depend = systemd
+depend = shadow
+depend = curl
+depend = ca-certificates
 optdepend = xdg-desktop-portal: dialogos de archivos nativos
+optdepend = gnome-keyring: llavero del usuario (Secret Service) para la llave de la base local
+optdepend = kwallet: llavero del usuario en KDE (Secret Service)
 EOF
 
 cat <<EOF > "$BUILD_DIR/.BUILDINFO"
@@ -107,11 +117,11 @@ builddate = $BUILD_DATE
 EOF
 
 # Archivos que van dentro del paquete (orden igual al de makepkg)
-PKG_FILES=".PKGINFO .BUILDINFO usr"
+PKG_FILES=".PKGINFO .BUILDINFO .INSTALL usr"
 if command -v bsdtar >/dev/null 2>&1; then
     (
         cd "$BUILD_DIR"
-        LANG=C bsdtar -czf .MTREE --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' .PKGINFO .BUILDINFO usr
+        LANG=C bsdtar -czf .MTREE --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' .PKGINFO .BUILDINFO .INSTALL usr
     )
     PKG_FILES=".MTREE $PKG_FILES"
 else
