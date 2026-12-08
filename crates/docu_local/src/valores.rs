@@ -64,6 +64,8 @@ pub fn desde_pg(c: &Columna, v: Option<&Value>) -> Resultado<ValorSql> {
             let u = uuid::Uuid::parse_str(&texto()).map_err(|e| Error::otro(format!("{}: UUID inválido: {e}", c.nombre)))?;
             ValorSql::Blob(u.as_bytes().to_vec())
         }
+        // Igual que el cast bpchar → text de PostgreSQL: se quitan solo los espacios finales del relleno.
+        TipoColumna::Text if c.es_caracter_fijo() => ValorSql::Texto(texto().trim_end_matches(' ').to_string()),
         TipoColumna::Text | TipoColumna::Date => ValorSql::Texto(texto()),
         TipoColumna::Timestamptz => ValorSql::Texto(normalizar_instante(&texto())),
         TipoColumna::Int => match v {
@@ -138,5 +140,15 @@ mod tests {
             ValorSql::Texto("2026-12-07T22:02:18.500000Z".into())
         );
         assert_eq!(desde_pg(ins, None).unwrap(), ValorSql::Nulo);
+    }
+
+    #[test]
+    fn caracteres_fijos_pierden_el_relleno() {
+        let t = catalogo().tabla("clientes").unwrap();
+        let rfc = t.columna("rfc").unwrap();
+        assert_eq!(desde_pg(rfc, Some(&Value::String("CPR010101AAA ".into()))).unwrap(), ValorSql::Texto("CPR010101AAA".into()));
+        // Varchar: el espacio final es un dato y se conserva.
+        let nombre = t.columna("nombre").unwrap();
+        assert_eq!(desde_pg(nombre, Some(&Value::String("ABC ".into()))).unwrap(), ValorSql::Texto("ABC ".into()));
     }
 }

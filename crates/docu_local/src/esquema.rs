@@ -20,7 +20,11 @@ use sqlx::SqliteConnection;
 use crate::Resultado;
 
 /// Versión del esquema local. Subirla al agregar una migración.
-pub const VERSION_ESQUEMA: i64 = 2;
+/// - 1: esquema base, sincronización, reglas y disparadores de captura.
+/// - 2: permisos locales (solo lectura de revisiones ajenas sin permiso vigente).
+/// - 3: las columnas `character(n)` se leen sin el relleno de espacios de PostgreSQL; las bases ya
+///   hidratadas se limpian al migrar (sin encolar cambios ni disparar reglas).
+pub const VERSION_ESQUEMA: i64 = 3;
 
 pub const SQL_BASE: &str = include_str!("../migraciones/0001_esquema_base.sql");
 pub const SQL_SYNC: &str = include_str!("../migraciones/0002_sync_local.sql");
@@ -52,6 +56,13 @@ pub struct Columna {
     pub tipo: TipoColumna,
     pub tipo_pg: String,
     pub nulo: bool,
+}
+
+impl Columna {
+    /// `true` si PostgreSQL la define como `character(n)` (bpchar, de longitud fija y relleno con espacios).
+    pub fn es_caracter_fijo(&self) -> bool {
+        self.tipo_pg.starts_with("character(")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -229,6 +240,24 @@ pub async fn aplicar_esquema(con: &mut SqliteConnection, dispositivo: &uuid::Uui
         .await?;
     for t in &catalogo().tablas {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql_disparadores(t))).execute(&mut *tx).await?;
+    }
+    if version >= 1 {
+        // Las bases ya hidratadas guardan los `character(n)` con relleno de PostgreSQL. Se limpian aquí
+        // con la captura y las reglas desactivadas: no se encola nada ni se disparan permisos.
+        let previo = estado(&mut *tx, "aplicando_bajada").await?;
+        fijar_estado(&mut *tx, "aplicando_bajada", Some("1")).await?;
+        for t in &catalogo().tablas {
+            let n = q(&t.tabla);
+            for c in t.columnas.iter().filter(|c| c.es_caracter_fijo()) {
+                let col = q(&c.nombre);
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "UPDATE {n} SET {col} = rtrim({col}, ' ') WHERE {col} LIKE '% '"
+                )))
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        fijar_estado(&mut *tx, "aplicando_bajada", previo.as_deref()).await?;
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("PRAGMA user_version = {VERSION_ESQUEMA}"))).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -423,6 +452,42 @@ mod tests {
         sqlx::query("UPDATE reportes_detalles_liquidaciones SET dias_registro_obra = 20 WHERE id = ?")
             .bind(tramo).execute(p).await.unwrap();
         assert_eq!(leer().await.unwrap(), (false, None));
+        base.cerrar().await;
+    }
+
+    #[test]
+    fn detecta_columnas_de_longitud_fija() {
+        let c = catalogo();
+        let t = c.tabla("clientes").unwrap();
+        assert!(t.columna("rfc").unwrap().es_caracter_fijo());
+        assert!(!t.columna("nombre").unwrap().es_caracter_fijo());
+        let total = c.tablas.iter().flat_map(|t| &t.columnas).filter(|c| c.es_caracter_fijo()).count();
+        assert!(total >= 50, "{total} columnas fijas");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn migracion_3_quita_el_relleno_sin_encolar_nada() {
+        let (_d, base) = base_temporal().await;
+        let p = &base.escritura;
+        fijar_estado(p, "aplicando_bajada", Some("1")).await.unwrap();
+        sqlx::query("INSERT INTO clientes (nombre, rfc) VALUES ('X ', 'CPR010101AAA ')").execute(p).await.unwrap();
+        fijar_estado(p, "aplicando_bajada", Some("0")).await.unwrap();
+        sqlx::query("DELETE FROM sync_salida").execute(p).await.unwrap();
+        // Simula una base del esquema 2 ya hidratada.
+        sqlx::query("PRAGMA user_version = 2").execute(p).await.unwrap();
+        let mut con = p.acquire().await.unwrap();
+        aplicar_esquema(&mut con, &uuid::Uuid::now_v7()).await.unwrap();
+        drop(con);
+
+        let (nombre, rfc): (String, String) =
+            sqlx::query_as("SELECT nombre, rfc FROM clientes").fetch_one(p).await.unwrap();
+        assert_eq!(rfc, "CPR010101AAA");
+        assert_eq!(nombre, "X ");
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(p).await.unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(estado(p, "aplicando_bajada").await.unwrap().as_deref(), Some("0"));
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(p).await.unwrap();
+        assert_eq!(version, 3);
         base.cerrar().await;
     }
 

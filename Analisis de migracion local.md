@@ -929,3 +929,30 @@ Probado el 2026-12-08 en contenedores limpios: `instalar-dependencias` instala N
   - Mínimo 12 caracteres.
   - Probado contra PostgreSQL 19 desechable (prueba ignorada `remoto::tests::cambia_la_contrasena_con_scram`).
 - **Alta de analistas y consolidación** (11.3 y 12.1): quedan en `scripts/servidor/nuevo_analista.sh` (alta y `RESTABLECER=1`) y `scripts/servidor/migrar_local_a_servidor.sh`, que corre el administrador. La app no guarda credenciales de administrador.
+
+### 17.11 Fase 8: servidor de prueba, CI y pruebas de punta a punta (2026-12-08)
+
+- **`scripts/servidor/00_esquema_base.sql`** (solo para pruebas y CI): esquema del servidor sin datos, dueños ni permisos, volcado de la copia desechable. 01–05 se aplican encima y mandan las versiones del repositorio.
+- **`scripts/desarrollo/servidor_de_prueba.sh <url_superusuario>`** prepara desde cero un servidor de prueba:
+  1. Borra y recrea `firma_fiscal_acd`. Por eso solo acepta `127.0.0.1` o `localhost`.
+  2. Aplica 01 y 00, y luego 02–05 dos veces, para comprobar que son idempotentes.
+  3. Siembra un cliente y crea `analista_prueba_a` y `analista_prueba_b`.
+  4. Imprime los `export DOCU_PRUEBA_*` de las pruebas ignoradas.
+  - Usa `psql` 16+ o `docker run postgres:19 psql`.
+- **`.github/workflows/pruebas.yml`** (ramas distintas de master, PR y manual):
+  - `compilar`, en Linux, Windows y macOS: check del workspace, clippy de `docu_local` con `-D warnings` y sus pruebas; en Linux, también las del binario.
+  - `punta_a_punta`: PostgreSQL 19 como servicio, `servidor_de_prueba.sh` y las tres pruebas ignoradas (`hidrata_desde_servidor_de_prueba`, `dos_equipos_convergen`, `cambia_la_contrasena_con_scram`).
+  - Aún no se ha ejecutado en GitHub.
+- **Error encontrado por las pruebas de punta a punta y corregido:**
+  - 57 columnas del servidor son `character(n)` (RFC, CURP, NSS, folio, `mes_periodo`, registro patronal…). PostgreSQL las rellena con espacios y los ignora al comparar; SQLite no.
+  - Efecto: un RFC de 12 caracteres llegaba como `'CPR010101AAA '`. Las búsquedas exactas locales no lo encontraban, y la regla de mayúsculas encolaba una "corrección" en cada edición.
+  - Corrección: `valores::desde_pg` quita los espacios finales de esas columnas (como el cast `bpchar → text`). Esquema local versión 3: limpia una sola vez las bases ya hidratadas, sin encolar cambios ni disparar reglas o permisos.
+- **Ajustes de `dos_equipos_convergen`:** valores en mayúsculas, como los manda la interfaz. La fusión de B cuenta 2 filas: su alta y la corrección a mayúsculas de la regla local.
+- **Resultado contra un PostgreSQL 19 nuevo** (contenedor desechable, borrado al terminar): las tres pruebas de punta a punta pasan. `docu_local` 54 ok, app 442 ok.
+
+**Pendiente fuera de este equipo** (no se puede probar aquí):
+- Primera ejecución del flujo de CI en GitHub.
+- Windows real: DPAPI, tarea programada de SYSTEM e instalador.
+- macOS real: LaunchDaemon, llavero y TCC.
+- Rehidratación de punta a punta con datos reales y un RustFS de prueba.
+- Consolidación real con `migrar_local_a_servidor.sh` en el servidor central.
