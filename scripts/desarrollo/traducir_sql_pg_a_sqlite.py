@@ -4,7 +4,7 @@
 Solo toca literales de cadena con aspecto de SQL. Cambia:
   - el prefijo `public.`;
   - las conversiones `::tipo` que no cambian el resultado en SQLite (deja `::text` sobre columnas UUID, `::date`
-    y `::regclass` para revisarlas a mano: el linter `db::local::tests::lint_sql` las marca);
+    y `::regclass` para revisarlas a mano: `scripts/desarrollo/lint_sql.py` las marca);
   - `col = ANY($n)` / `col <> ALL($n)` → `IN`/`NOT IN (SELECT … FROM json_each($n))` (UUID si la columna es id/id_*);
   - `ILIKE` → `LIKE` (el `like` registrado no distingue mayúsculas en Unicode);
   - `NOW()`/`CURRENT_TIMESTAMP` → `now()` (ISO-8601 UTC) y `CURRENT_DATE` → `date('now','localtime')`;

@@ -80,9 +80,7 @@ mod tests {
     use crate::cedulas::employees::{DataEmployee, Employee as CedulaEmployee, RegistroObra};
 
     #[test]
-
     #[ignore]
-
     // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
     fn test_db_ensure_schema_and_save_data() {
         let mut client = match create_client() {

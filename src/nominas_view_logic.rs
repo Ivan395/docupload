@@ -297,10 +297,7 @@ let anio_sel = if state.filter_anio_idx > 0 {
                 }
                 _ => {}
             }
-            if state.only_sin_cedula && r.dias_cedula > 0.0 {
-                return false;
-            }
-            true
+            !(state.only_sin_cedula && r.dias_cedula > 0.0)
         })
         .cloned()
         .collect();

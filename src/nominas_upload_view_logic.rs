@@ -122,7 +122,7 @@ fn add_files_to_session(
 
 /// Construye el contexto desde la selección actual de AppData. None si no hay registro patronal válido.
 fn contexto_desde_app(d: &AppData, con_revision: bool) -> Option<ContextoCargaNominas> {
-    let id_rp = Uuid::parse_str(&d.get_selected_rp_id().to_string()).ok()?;
+    let id_rp = Uuid::parse_str(d.get_selected_rp_id().as_ref()).ok()?;
     Some(contexto_para_rp(d, id_rp, con_revision))
 }
 
@@ -130,7 +130,7 @@ fn contexto_desde_app(d: &AppData, con_revision: bool) -> Option<ContextoCargaNo
 /// (si no es un UUID válido, la carga queda a nivel registro patronal).
 fn contexto_para_rp(d: &AppData, id_registro_patronal: Uuid, con_revision: bool) -> ContextoCargaNominas {
     let (id_revision, revision_nombre) = if con_revision {
-        match Uuid::parse_str(&d.get_selected_revision_id().to_string()) {
+        match Uuid::parse_str(d.get_selected_revision_id().as_ref()) {
             Ok(rev) => {
                 let nombre = d.get_selected_revision_nombre().to_string();
                 let nombre = if nombre.trim().is_empty() { "GENERAL".to_string() } else { nombre };

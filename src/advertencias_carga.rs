@@ -204,6 +204,10 @@ impl CatalogoEmpleados {
         self.empleados.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.empleados.is_empty()
+    }
+
     fn por_nss_o_alterno(&self, nss: &str) -> Option<&EmpleadoCatalogo> {
         self.por_nss.get(nss).or_else(|| self.alternos.get(nss)).map(|&i| &self.empleados[i])
     }
