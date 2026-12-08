@@ -19,6 +19,7 @@ pub mod perfil;
 pub mod permisos;
 pub mod remoto;
 pub mod runtime;
+pub mod scram;
 pub mod sqlite;
 pub mod sync;
 pub mod valores;

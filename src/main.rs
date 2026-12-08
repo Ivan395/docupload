@@ -63,6 +63,7 @@ mod empleados_view_logic;
 // Selector de analista de la sesión (ADD-05, D-6 a)
 mod analista_view_logic;
 mod colaboracion_view_logic;
+mod contrasena_view_logic;
 mod revisiones_lote_logic;
 // Alta masiva de revisiones (ADD-03)
 mod revisiones_lote_view_logic;
@@ -7935,6 +7936,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Selector de analista de la sesión (ADD-05)
     analista_view_logic::wire_analista_callbacks(&main_window, db_pool.clone());
     colaboracion_view_logic::wire_colaboracion_callbacks(&main_window, db_pool.clone());
+    contrasena_view_logic::wire_contrasena_callbacks(&main_window);
     // Errores de formularios y modales (campos en rojo + causa general)
     form_errors::wire_callbacks(&main_window);
     // Revisión de discrepancias antes de cargar cédulas/nóminas
