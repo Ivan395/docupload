@@ -1209,7 +1209,7 @@ fn spawn_nominas_worker(
         let rfc = app_data.get_selected_cliente_rfc().to_string();
         let rev_id_str = app_data.get_selected_revision_id().to_string();
         let rev_id = Uuid::parse_str(&rev_id_str).ok();
-        let rp_id = Uuid::parse_str(&app_data.get_selected_rp_id().to_string()).ok();
+        let rp_id = Uuid::parse_str(app_data.get_selected_rp_id().as_ref()).ok();
         (
             if c.is_empty() || c == "Todos los Clientes" { "GENERAL".to_string() } else { c },
             if rp.is_empty() { "GENERAL".to_string() } else { rp },
@@ -4095,10 +4095,6 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(ref pool) = db_pool {
         update_global_stats(&main_window, pool);
         load_clientes_ui(&main_window, pool);
-        let pool_rustfs = pool.clone();
-        thread::spawn(move || {
-            crate::rustfs::ensure_all_existing_structures_in_rustfs(&pool_rustfs);
-        });
     }
 
     // 1. Select Nominas Files
@@ -5494,13 +5490,6 @@ fn main() -> Result<(), slint::PlatformError> {
 
                     match res {
                         Ok(_) => {
-                            let client_nom = app_data.get_selected_cliente_nombre().to_string();
-                            let rp_reg = app_data.get_selected_rp_registro().to_string();
-                            let rev_nom = item.nombre.trim().to_uppercase();
-                            thread::spawn(move || {
-                                let _ = crate::rustfs::ensure_revision_structure(&client_nom, &rp_reg, &rev_nom);
-                            });
-
                             // Al editar, el universo de reportes depende de las fechas/periodo: resincronizar.
                             if is_edit {
                                 if let Ok(uuid_rev) = Uuid::parse_str(&item.id) {
@@ -7000,11 +6989,6 @@ fn main() -> Result<(), slint::PlatformError> {
                                         app_data.set_rp_form_registro_status("".into());
                                         app_data.set_rp_form_registro_msg("".into());
                                         app_data.set_show_rp_modal(false);
-                                        let client_nom = app_data.get_selected_cliente_nombre().to_string();
-                                        let rp_clean = reg.clone();
-                                        thread::spawn(move || {
-                                            let _ = crate::rustfs::ensure_revision_structure(&client_nom, &rp_clean, "GENERAL");
-                                        });
                                         load_registros_patronales_ui(&ui, pool, id_cliente.as_str());
                                         update_global_stats(&ui, pool);
                                     }

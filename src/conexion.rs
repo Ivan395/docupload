@@ -189,7 +189,7 @@ mod tests {
         assert_eq!(encontrado.file_name().unwrap(), "Conexion_Docu_ana.JSON");
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(d.join("cred-server-remote-ana.json"), "{}").unwrap();
-        let encontrado = buscar_en(&[d.clone()]).unwrap();
+        let encontrado = buscar_en(std::slice::from_ref(&d)).unwrap();
         assert_eq!(encontrado.file_name().unwrap(), "cred-server-remote-ana.json");
         let _ = fs::remove_dir_all(&d);
     }

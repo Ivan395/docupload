@@ -86,6 +86,9 @@ if [ $1 -eq 0 ] ; then
 fi
 
 %changelog
+* Tue Dec 08 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.5-1
+- Base local SQLite cifrada con sincronización de dos vías al servidor central, bóveda cifrada de archivos, permisos y alertas entre analistas, rehidratación y cambio de contraseña.
+
 * Mon Dec 07 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.3-1
 - Credenciales de PostgreSQL y RustFS fuera del código: se leen de db_config.json, rustfs_config.json o variables de entorno.
 

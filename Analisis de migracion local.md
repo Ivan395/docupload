@@ -956,3 +956,22 @@ Probado el 2026-12-08 en contenedores limpios: `instalar-dependencias` instala N
 - macOS real: LaunchDaemon, llavero y TCC.
 - Rehidratación de punta a punta con datos reales y un RustFS de prueba.
 - Consolidación real con `migrar_local_a_servidor.sh` en el servidor central.
+
+### 17.12 Correcciones finales y verificación con el binario (v0.6.5, 2026-12-08)
+
+- **Limpieza:**
+  - clippy de la app sin advertencias (antes 16, todas de estilo).
+  - Fuera las funciones sin efecto `ensure_bucket_exists`, `ensure_revision_structure` y `ensure_all_existing_structures_in_rustfs` y los hilos que las llamaban.
+  - Fuera el `allow(dead_code)` de `entregable_logic`.
+  - El texto de registro de `cedulas.rs` ahora coincide con la consulta real.
+  - `lint_sql.py` ya no cuenta como errores las etiquetas de registro, mensajes y palabras sueltas: 0 errores y 809 sentencias revisadas.
+- **Llavero en Linux (error real):**
+  - El Secret Service rechazaba la DEK guardada como 32 bytes binarios ("invalid UTF-8 … use application/octet-stream"), y `--sync-once` no podía abrir el perfil sin pedir la contraseña.
+  - Ahora se guarda como hexadecimal en texto. Las entradas binarias antiguas (Windows/macOS) se siguen leyendo, y una entrada ilegible se ignora y se reescribe.
+- **Registro de la app:** se descartan los INFO/DEBUG de bibliotecas ruidosas (`zbus`, `tracing`, …). En 30 s eran 195 de 202 líneas.
+- **Verificación con `cargo build`**, perfil portable con PostgreSQL 19 y RustFS desechables:
+  - `--importar-conexion` y `--sync-once` crean `docupload.db` cifrada en disco (sin cabecera `SQLite format 3`) e hidratada.
+  - Un cliente creado en el servidor baja y queda en la SQLite local; el RFC de 12 caracteres llega sin relleno.
+  - Un cliente creado con la capa de la app (`create_cliente`) queda en SQLite y sube al servidor en la siguiente sincronización.
+  - La app gráfica arranca con la base local sin errores.
+  - Un proceso que termina sin cerrar el pool da SIGSEGV (ya documentado en `DbPool::cerrar`). La app cierra el pool global al salir y `--sync-once` termina limpio.

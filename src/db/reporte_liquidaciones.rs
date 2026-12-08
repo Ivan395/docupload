@@ -1544,10 +1544,8 @@ pub fn revertir_reporte_liquidaciones_a_originales(
             let o_num: String = ov.try_get::<_, Option<String>>(2).ok().flatten().unwrap_or_default().trim().to_uppercase();
             let target_oid = if let Some(t_info) = numero_to_obra.get(&o_num) {
                 Some(t_info.0)
-            } else if let Some(oid) = o_id.filter(|id| obras_map.contains_key(id)) {
-                Some(oid)
             } else {
-                None
+                o_id.filter(|id| obras_map.contains_key(id))
             };
             if let Some(toid) = target_oid {
                 target_vincs.push((Some(toid), d_obra));
@@ -7255,9 +7253,7 @@ mod tests {
     }
 
     #[test]
-
     #[ignore]
-
     // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
     fn test_verify_no_duplicate_rows_in_reportes_detalles() {
         let mut client = match crate::db::client::create_client() {

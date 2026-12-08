@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Extrae los literales SQL del código Rust para revisarlos contra el esquema SQLite local (Fase 4).
 
-Salida: JSON con [{archivo, linea, sql, dinamico}] (dinamico = cadena de format!, con {…} sin resolver).
-La prueba `db::local::tests::lint_sql` (ignorada) prepara cada sentencia no dinámica contra una base temporal.
+Salida: JSON con [{archivo, linea, sql, dinamico, contexto}] (dinamico = cadena de format!, con {…} sin resolver;
+contexto = hasta 300 caracteres de código justo antes del literal, para que lint_sql distinga SQL de mensajes).
+`scripts/desarrollo/lint_sql.py` prepara cada sentencia contra una base temporal con el esquema local.
 
 Uso: python3 -I scripts/desarrollo/extraer_sql.py <salida.json> [archivos .rs...]
 """
@@ -35,7 +36,7 @@ def literales(texto):
             ini = i + len(m.group(0))
             j = texto.find(fin, ini)
             j = n if j < 0 else j
-            yield linea, texto[ini:j], texto[max(0, i - 40):i]
+            yield linea, texto[ini:j], texto[max(0, i - 300):i]
             linea += texto.count("\n", i, j)
             i = j + len(fin)
         elif c == "'" :
@@ -62,7 +63,7 @@ def literales(texto):
                         linea += 1
                     buf.append(texto[j])
                     j += 1
-            yield ini_linea, "".join(buf), texto[max(0, i - 40):i]
+            yield ini_linea, "".join(buf), texto[max(0, i - 300):i]
             i = j + 1
         else:
             i += 1
@@ -80,7 +81,7 @@ def main():
             dinamico = bool(re.search(r"format!\s*\(\s*$|format!\(\s*r?#*$|write!\(|concat!\(", antes.rstrip())) or bool(
                 re.search(r"\{[a-z_0-9:.?]*\}", s)
             )
-            res.append({"archivo": a, "linea": linea, "sql": s, "dinamico": dinamico})
+            res.append({"archivo": a, "linea": linea, "sql": s, "dinamico": dinamico, "contexto": antes})
     Path(salida).write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"{len(res)} sentencias ({sum(r['dinamico'] for r in res)} dinámicas) en {salida}")
 

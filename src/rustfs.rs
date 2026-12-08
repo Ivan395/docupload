@@ -21,7 +21,6 @@ use docu_local::boveda::{Boveda, CATEGORIA_CEDULAS, CATEGORIA_ENTREGABLES, CATEG
 
 use crate::cedulas::business::Business;
 use crate::cedulas::view_logic::{inspect_cedula_file, CedulaFileCardInfo};
-use crate::db::client::DbPool;
 use crate::db::local::GenericClient;
 
 #[derive(Debug, Clone)]
@@ -329,16 +328,6 @@ fn almacen_remoto() -> Result<Box<dyn docu_local::remoto::AlmacenObjetos>, Strin
     Ok(Box::new(a))
 }
 
-/// La bóveda no necesita bucket: solo comprueba que esté disponible.
-pub fn ensure_bucket_exists() -> Result<(), String> {
-    crate::db::client::boveda().map(|_| ())
-}
-
-/// En la bóveda no hay carpetas que crear: las claves llevan la jerarquía completa.
-pub fn ensure_revision_structure(_cliente: &str, _rp: &str, _revision: &str) -> Result<(), String> {
-    Ok(())
-}
-
 pub fn upload_file_to_rustfs(
     cliente: &str,
     rp: &str,
@@ -608,9 +597,6 @@ pub fn sync_and_load_cedulas_view_files(
     Ok(cards)
 }
 
-/// Antes creaba la jerarquía de carpetas en RustFS; en la bóveda no hace falta.
-pub fn ensure_all_existing_structures_in_rustfs(_pool: &DbPool) {}
-
 /// Claves de todas las cédulas PDF activas de la bóveda (para las herramientas de reconciliación).
 fn claves_cedulas_activas() -> Result<Vec<String>, String> {
     con_boveda(|c, _| {
@@ -852,7 +838,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             };
             stats.employees_matched += 1;
 
-            let file_name = key.split('/').last().unwrap_or(&key).to_string();
+            let file_name = key.split('/').next_back().unwrap_or(&key).to_string();
             let liq_row = tx
                 .query_opt(
                     r#"
@@ -1702,7 +1688,7 @@ mod tests {
                 };
                 matched_emp_count += 1;
 
-                let file_name = key.split('/').last().unwrap_or(key).to_string();
+                let file_name = key.split('/').next_back().unwrap_or(key).to_string();
                 let liq_row = client
                     .query_opt(
                         r#"

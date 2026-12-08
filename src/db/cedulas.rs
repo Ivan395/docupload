@@ -1583,7 +1583,7 @@ pub fn save_single_cedula_employee_tx(
             crate::app_logger::log_db_error(
                 "SELECT vinculaciones_obras_liquidaciones",
                 &["vinculaciones_obras_liquidaciones"],
-                "SELECT id FROM vinculaciones_obras_liquidaciones WHERE vol.id_liquidacion = $1 AND ro.numero = $2",
+                "SELECT vol.id FROM vinculaciones_obras_liquidaciones vol JOIN registros_obras ro ON ro.id = vol.id_registro_obra WHERE vol.id_liquidacion = $1 AND TRIM(UPPER(ro.numero)) = TRIM(UPPER($2)) LIMIT 1",
                 &err_str,
             );
         })?;

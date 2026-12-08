@@ -1685,10 +1685,7 @@ pub fn sync_and_load_reporte_data(
     revision_id_str: &str,
     sincronizar: bool,
 ) -> Option<usize> {
-    let pool = match pool_opt {
-        Some(p) => p,
-        None => return None,
-    };
+    let pool = pool_opt.as_ref()?;
 
     let rev_uuid = match Uuid::parse_str(revision_id_str) {
         Ok(u) => u,
@@ -5985,7 +5982,7 @@ mod tests {
         let valor_guarderias = total_gps / 0.01;
         assert_eq!(valor_guarderias, 150_000.00);
         // Sin monto (0.0) nunca supera el 18%: no hay base para el cálculo
-        let sin_monto = !(monto_obra > 0.0);
+        let sin_monto = matches!(monto_obra.partial_cmp(&0.0), None | Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal));
         let supera_18 = !sin_monto && valor_guarderias > limite_18;
         assert!(!supera_18);
 
@@ -6565,7 +6562,7 @@ mod tests {
         row_baja.clave = "BAJA".to_string();
         row_baja.dias_obra = 0;
 
-        let mut rows = vec![row1, row_baja];
+        let mut rows = [row1, row_baja];
         let ids_to_modify: HashSet<Uuid> = [row1_id, row2_id].into_iter().collect();
 
         // Ejecutar desvinculación masiva idéntica a reporte_batch_desvincular_obra
@@ -6677,7 +6674,7 @@ mod tests {
         row_baja.sdi = 0.0;
         row_baja.subtotal = 0.0;
 
-        let all_rows = vec![row_activa, row_baja];
+        let all_rows = [row_activa, row_baja];
         assert_eq!(all_rows.len(), 2, "Debe haber 2 filas para el empleado con baja a mitad de mes");
 
         // Al seleccionar ambas filas y abrir el modal masivo, la fila de baja debe filtrarse
@@ -6807,7 +6804,7 @@ mod tests {
         row2.obra_creado_usuario = false;
         row2.subtotal = 672.94;
 
-        let all_rows = vec![row1, row2];
+        let all_rows = [row1, row2];
         let selected_ids: HashSet<Uuid> = [row1_id, row2_id].into_iter().collect();
 
         // Lógica de detección de obras asignadas

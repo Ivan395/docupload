@@ -67,11 +67,14 @@ pub fn init_app_logger() {
     // Registrar como logger para la crate `log`
     struct GlobalLogBridge;
     impl log::Log for GlobalLogBridge {
-        fn enabled(&self, _metadata: &Metadata) -> bool {
-            true
+        fn enabled(&self, metadata: &Metadata) -> bool {
+            registro_permitido(metadata.target(), metadata.level())
         }
 
         fn log(&self, record: &Record) {
+            if !registro_permitido(record.target(), record.level()) {
+                return;
+            }
             let now = Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
             let cat = match record.level() {
                 Level::Error => LogCategory::General(Level::Error),
@@ -96,6 +99,22 @@ pub fn init_app_logger() {
     log::set_max_level(LevelFilter::Info);
 
     log_general_info("Sistema de logging no bloqueante inicializado correctamente");
+}
+
+/// Bibliotecas de terceros cuyos mensajes INFO/DEBUG/TRACE no se registran en el log de la app
+const BIBLIOTECAS_RUIDOSAS: &[&str] = &[
+    "zbus", "tracing", "async_io", "polling", "sqlx::query", "hyper", "reqwest", "rustls", "h2",
+];
+
+/// Indica si un registro debe entrar al log. Warn y Error siempre pasan; Info, Debug y Trace
+/// se descartan cuando el target pertenece a una biblioteca ruidosa (igual al nombre o prefijo "<nombre>::").
+fn registro_permitido(target: &str, nivel: Level) -> bool {
+    if matches!(nivel, Level::Error | Level::Warn) {
+        return true;
+    }
+    !BIBLIOTECAS_RUIDOSAS.iter().any(|lib| {
+        target == *lib || target.strip_prefix(*lib).is_some_and(|resto| resto.starts_with("::"))
+    })
 }
 
 fn get_log_dir() -> PathBuf {
@@ -448,4 +467,21 @@ pub fn log_general_info(msg: &str) {
         target: "APP::CORE".to_string(),
         message: msg.to_string(),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_logger_filtra_info_de_bibliotecas_ruidosas() {
+        assert!(!registro_permitido("zbus", Level::Info));
+        assert!(!registro_permitido("zbus::proxy", Level::Info));
+        assert!(registro_permitido("zbus::proxy", Level::Warn));
+        assert!(!registro_permitido("tracing::span", Level::Info));
+        assert!(!registro_permitido("tracing::span", Level::Debug));
+        assert!(registro_permitido("docu_ffacd", Level::Info));
+        assert!(registro_permitido("docu_local::sync", Level::Debug));
+        assert!(registro_permitido("zbusx", Level::Info));
+    }
 }
