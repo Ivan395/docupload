@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use postgres::{Client, GenericClient};
+use crate::db::local::{Client, GenericClient};
 use uuid::Uuid;
 
 use crate::cedulas::almacen::AlmacenArchivos;
@@ -137,10 +137,10 @@ pub fn clasificar_lote<C: GenericClient>(
 
     let filas_hash = c
         .query(
-            "SELECT LOWER(BTRIM(sha256))::text, id, nombre_original
-               FROM public.archivos_cedulas
+            "SELECT LOWER(BTRIM(sha256)), id, nombre_original
+               FROM archivos_cedulas
               WHERE id_registro_patronal = $1
-                AND LOWER(BTRIM(sha256)) = ANY($2)
+                AND LOWER(BTRIM(sha256)) IN (SELECT value FROM json_each($2))
                 AND estado IN ('STAGED', 'ACTIVO')",
             &[&id_rp, &hashes],
         )
@@ -156,16 +156,16 @@ pub fn clasificar_lote<C: GenericClient>(
 
     let filas_periodo = c
         .query(
-            "SELECT (anio_periodo::int * 100 + mes_periodo_int::int) AS clave,
-                    COUNT(*)::bigint,
+            "SELECT (anio_periodo * 100 + mes_periodo_int) AS clave,
+                    COUNT(*),
                     COALESCE(
-                        array_agg(DISTINCT nombre_archivo::text)
+                        array_agg(DISTINCT nombre_archivo)
                             FILTER (WHERE nombre_archivo IS NOT NULL),
-                        '{}'::text[]
+                        '[]'
                     )
-               FROM public.liquidaciones
+               FROM liquidaciones
               WHERE id_registro_patronal = $1
-                AND (anio_periodo::int * 100 + mes_periodo_int::int) = ANY($2::int[])
+                AND (anio_periodo * 100 + mes_periodo_int) IN (SELECT value FROM json_each($2))
               GROUP BY 1",
             &[&id_rp, &claves_periodo],
         )
@@ -198,17 +198,16 @@ pub fn registrar_archivo_staged<C: GenericClient>(
 ) -> Result<Uuid, String> {
     let fila = c
         .query_one(
-            "INSERT INTO public.archivos_cedulas
+            "INSERT INTO archivos_cedulas
                 (id_registro_patronal, id_revision_carga, sha256, nombre_original,
                  rustfs_key, staging_key, tipo, anio_periodo, mes_periodo_int,
                  paginas, trabajadores, estado, created_by)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'STAGED', $12)
-             ON CONFLICT ON CONSTRAINT uq_archivos_cedulas_rp_sha DO UPDATE SET
-                estado = CASE WHEN public.archivos_cedulas.estado = 'ACTIVO'
+             ON CONFLICT (id_registro_patronal, sha256) DO UPDATE SET estado = CASE WHEN archivos_cedulas.estado = 'ACTIVO'
                               THEN 'ACTIVO' ELSE 'STAGED' END,
-                rustfs_key = COALESCE(public.archivos_cedulas.rustfs_key, EXCLUDED.rustfs_key),
-                staging_key = CASE WHEN public.archivos_cedulas.estado = 'ACTIVO'
-                                   THEN public.archivos_cedulas.staging_key
+                rustfs_key = COALESCE(archivos_cedulas.rustfs_key, EXCLUDED.rustfs_key),
+                staging_key = CASE WHEN archivos_cedulas.estado = 'ACTIVO'
+                                   THEN archivos_cedulas.staging_key
                                    ELSE EXCLUDED.staging_key END,
                 nombre_original = EXCLUDED.nombre_original
              RETURNING id",
@@ -237,7 +236,7 @@ pub fn registrar_archivo_staged<C: GenericClient>(
 pub fn marcar_archivo_activo<C: GenericClient>(c: &mut C, id_archivo: Uuid) -> Result<(), String> {
     let filas = c
         .execute(
-            "UPDATE public.archivos_cedulas
+            "UPDATE archivos_cedulas
                 SET estado = 'ACTIVO', staging_key = NULL
               WHERE id = $1",
             &[&id_archivo],
@@ -260,7 +259,7 @@ pub fn marcar_reemplazados_por_periodo<C: GenericClient>(
     id_nuevo: Uuid,
 ) -> Result<u64, String> {
     c.execute(
-        "UPDATE public.archivos_cedulas
+        "UPDATE archivos_cedulas
             SET estado = 'REEMPLAZADO', reemplazado_por = $4
           WHERE id_registro_patronal = $1
             AND anio_periodo = $2
@@ -284,11 +283,11 @@ pub fn reintentar_promociones_pendientes(
     let pendientes = client
         .query(
             "SELECT id, staging_key, rustfs_key
-               FROM public.archivos_cedulas
+               FROM archivos_cedulas
               WHERE estado = 'STAGED'
                 AND staging_key IS NOT NULL
                 AND rustfs_key IS NOT NULL
-                AND created_at < now() - make_interval(mins => $1)",
+                AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || $1 || ' minutes')",
             &[&antiguedad_min],
         )
         .map_err(|e| format!("Error consultando promociones pendientes: {}", crate::db::schema::format_pg_error(&e)))?;

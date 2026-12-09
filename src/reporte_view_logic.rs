@@ -1685,10 +1685,7 @@ pub fn sync_and_load_reporte_data(
     revision_id_str: &str,
     sincronizar: bool,
 ) -> Option<usize> {
-    let pool = match pool_opt {
-        Some(p) => p,
-        None => return None,
-    };
+    let pool = pool_opt.as_ref()?;
 
     let rev_uuid = match Uuid::parse_str(revision_id_str) {
         Ok(u) => u,
@@ -2044,26 +2041,10 @@ fn revision_activa(state: &ReporteSessionState) -> Option<Uuid> {
     state.current_revision_id.as_deref().and_then(|s| Uuid::parse_str(s).ok())
 }
 
-/// Carpeta de salida de los Excel: `./output`, con respaldo en Documentos o en la carpeta temporal.
+/// Carpeta donde se generan los Excel: los temporales protegidos del perfil (8.4). La copia para entregar se
+/// guarda con "Guardar como" ([`ofrecer_guardar`]); el entregable registrado queda además en la bóveda cifrada.
 fn directorio_salida() -> PathBuf {
-    let default_dir = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("output");
-    if std::fs::create_dir_all(&default_dir).is_ok() {
-        return default_dir;
-    }
-    let user_base = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let fallback_dir = user_base.join("Documents").join("FirmaFiscalACD_Output");
-    let _ = std::fs::create_dir_all(&fallback_dir);
-    if fallback_dir.exists() {
-        return fallback_dir;
-    }
-    let temp_out = std::env::temp_dir().join("FirmaFiscalACD_Output");
-    let _ = std::fs::create_dir_all(&temp_out);
-    temp_out
+    crate::temporales::subdir("entregables")
 }
 
 /// Convierte un texto en fragmento seguro para nombres de archivo; usa `vacio` si no queda nada.
@@ -2151,11 +2132,21 @@ fn modelo_puntos(lista: &ListaVerificacion) -> ModelRc<EntregablePunto> {
     ModelRc::new(VecModel::from(puntos))
 }
 
-/// Abre en el explorador la carpeta que contiene `ruta`.
-fn abrir_carpeta_de(ruta: &Path) {
-    if let Some(carpeta) = ruta.parent() {
-        crate::open_folder_in_os(carpeta);
+/// "Guardar como..." del Excel generado en los temporales; si el usuario lo guarda, abre la carpeta elegida.
+fn ofrecer_guardar(ui: &MainWindow, ruta: &Path, titulo: &str) {
+    match crate::temporales::guardar_como(ruta, titulo, crate::temporales::FILTRO_EXCEL) {
+        Ok(Some(destino)) => {
+            if let Some(carpeta) = destino.parent() {
+                crate::open_folder_in_os(carpeta);
+            }
+        }
+        Ok(None) => crate::show_toast_message(ui, "No se guardó una copia del Excel."),
+        Err(e) => {
+            log::error!("{e}");
+            crate::show_toast_message(ui, &e);
+        }
     }
+    let _ = std::fs::remove_file(ruta);
 }
 
 /// Genera el Excel en `out_file`. El borrador usa todas las filas activas, o solo la vista filtrada
@@ -2195,7 +2186,7 @@ fn generar_excel(
     .map_err(|e| format!("Error exportando Excel: {e}"))
 }
 
-/// Resultado de un entregable generado, subido a RustFS y registrado.
+/// Resultado de un entregable generado, guardado en la bóveda y registrado.
 struct EntregableGenerado {
     ruta: PathBuf,
     version: i32,
@@ -2243,7 +2234,7 @@ fn generar_borrador(
     Ok(ruta)
 }
 
-/// Genera la versión `version_esperada` del entregable con todas las filas activas, la sube a RustFS
+/// Genera la versión `version_esperada` del entregable con todas las filas activas, la guarda en la bóveda
 /// y registra su hash. El registro solo ocurre si la subida fue correcta.
 fn generar_entregable(
     pool: &DbPool,
@@ -2276,7 +2267,6 @@ fn generar_entregable(
     let bytes = std::fs::read(&ruta)
         .map_err(|e| format!("No se pudo leer el archivo generado: {e}"))?;
     let hash = sha256_hex(&bytes);
-    let ubicacion = ruta.display().to_string();
     let clave = upload_file_to_rustfs(
         &ctx.cliente_nombre,
         &ctx.rp_registro,
@@ -2287,7 +2277,7 @@ fn generar_entregable(
     )
     .map_err(|e| {
         format!(
-            "El archivo se generó en {ubicacion}, pero no se pudo guardar en RustFS ({e}); la versión no quedó registrada."
+            "El archivo se generó, pero no se pudo guardar en la bóveda ({e}); la versión no quedó registrada."
         )
     })?;
     registrar_exportacion(
@@ -2301,15 +2291,15 @@ fn generar_entregable(
     )
     .map_err(|e| {
         format!(
-            "El archivo se generó en {ubicacion} y se guardó en RustFS, pero no se pudo registrar la versión: {e}"
+            "El archivo se generó y se guardó en la bóveda, pero no se pudo registrar la versión: {e}"
         )
     })?;
 
     Ok(EntregableGenerado { ruta, version, hash })
 }
 
-/// Descarga una versión desde RustFS, la guarda en la carpeta de salida y compara su hash
-/// con el registrado. Devuelve la ruta y si el hash coincide.
+/// Lee una versión de la bóveda (la baja del servidor si aún no está en este equipo), la escribe en los
+/// temporales y compara su hash con el registrado. Devuelve la ruta y si el hash coincide.
 fn descargar_version(info: &ExportacionInfo) -> Result<(PathBuf, bool), String> {
     let bytes = download_rustfs_file(&info.rustfs_key)?;
     let coincide = sha256_hex(&bytes).eq_ignore_ascii_case(&info.sha256);
@@ -4818,7 +4808,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
                 crate::operacion_ui::ejecutar_con_avance(
                     &ui,
                     "Generando Excel de trabajo…",
-                    &format!("Generando el Excel de trabajo ({alcance}). No se guarda en RustFS ni se registra versión."),
+                    &format!("Generando el Excel de trabajo ({alcance}). No se guarda en la bóveda ni se registra versión."),
                     move || generar_borrador(&pool, &ctx, solo_vista_filtrada),
                     move |ui, resultado| match resultado {
                         Ok(ruta) => {
@@ -4832,7 +4822,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
                                 "Excel de trabajo generado (todas las filas activas)"
                             };
                             crate::show_toast_message(ui, &format!("{etiqueta}: {nombre}"));
-                            abrir_carpeta_de(&ruta);
+                            ofrecer_guardar(ui, &ruta, "Guardar Excel de trabajo");
                         }
                         Err(e) => {
                             log::error!("Error generando borrador de liquidaciones: {}", e);
@@ -4843,7 +4833,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
             });
         }
 
-        // Entregable: todas las filas activas, subida a RustFS y registro de versión
+        // Entregable: todas las filas activas, guardado en la bóveda y registro de versión
         {
             let ui_weak = main_window.as_weak();
             let session_clone = reporte_session.clone();
@@ -4871,7 +4861,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
                 crate::operacion_ui::ejecutar_con_avance(
                     &ui,
                     &format!("Generando entregable IMSS v{version}…"),
-                    "Generando el Excel con todas las filas activas, guardándolo en RustFS y registrando la versión.",
+                    "Generando el Excel con todas las filas activas, guardándolo en la bóveda cifrada y registrando la versión.",
                     move || generar_entregable(&pool, &ctx, version),
                     move |ui, resultado| match resultado {
                         Ok(entregado) => {
@@ -4883,7 +4873,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
                                     hash_corto(&entregado.hash)
                                 ),
                             );
-                            abrir_carpeta_de(&entregado.ruta);
+                            ofrecer_guardar(ui, &entregado.ruta, "Guardar entregable IMSS");
                         }
                         Err(e) => {
                             log::error!("Error generando entregable de liquidaciones: {}", e);
@@ -4986,15 +4976,15 @@ pub fn wire_reporte_liquidaciones_callbacks(
                 crate::operacion_ui::ejecutar_con_avance(
                     &ui,
                     "Descargando entregable…",
-                    "Descargando la versión desde RustFS y verificando su hash registrado.",
+                    "Leyendo la versión de la bóveda y verificando su hash registrado.",
                     move || descargar_version(&info),
                     move |ui, resultado| match resultado {
                         Ok((ruta, true)) => {
                             crate::show_toast_message(
                                 ui,
-                                &format!("Entregable descargado y verificado: {}", ruta.display()),
+                                "Entregable verificado: coincide con el hash registrado.",
                             );
-                            abrir_carpeta_de(&ruta);
+                            ofrecer_guardar(ui, &ruta, "Guardar entregable IMSS");
                         }
                         Ok((ruta, false)) => {
                             crate::show_toast_message(
@@ -5002,7 +4992,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
                                 "⚠ El archivo descargado no coincide con el hash registrado.",
                             );
                             log::error!("Hash distinto al registrado en {}", ruta.display());
-                            abrir_carpeta_de(&ruta);
+                            ofrecer_guardar(ui, &ruta, "Guardar entregable (no coincide con el registro)");
                         }
                         Err(e) => {
                             log::error!("Error descargando entregable de liquidaciones: {}", e);
@@ -5871,8 +5861,8 @@ pub fn wire_reporte_liquidaciones_callbacks(
                     match (Uuid::parse_str(&rev_id), pool_sua.as_ref().and_then(|p| p.get().ok())) {
                         (Ok(rev_uuid), Some(mut client)) => client
                             .query_opt(
-                                "SELECT COALESCE(BTRIM(rp.codigo_postal), '') FROM public.revisiones r \
-                                 JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
+                                "SELECT COALESCE(BTRIM(rp.codigo_postal), '') FROM revisiones r \
+                                 JOIN registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
                                 &[&rev_uuid],
                             )
                             .ok()
@@ -5992,7 +5982,7 @@ mod tests {
         let valor_guarderias = total_gps / 0.01;
         assert_eq!(valor_guarderias, 150_000.00);
         // Sin monto (0.0) nunca supera el 18%: no hay base para el cálculo
-        let sin_monto = !(monto_obra > 0.0);
+        let sin_monto = matches!(monto_obra.partial_cmp(&0.0), None | Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal));
         let supera_18 = !sin_monto && valor_guarderias > limite_18;
         assert!(!supera_18);
 
@@ -6572,7 +6562,7 @@ mod tests {
         row_baja.clave = "BAJA".to_string();
         row_baja.dias_obra = 0;
 
-        let mut rows = vec![row1, row_baja];
+        let mut rows = [row1, row_baja];
         let ids_to_modify: HashSet<Uuid> = [row1_id, row2_id].into_iter().collect();
 
         // Ejecutar desvinculación masiva idéntica a reporte_batch_desvincular_obra
@@ -6684,7 +6674,7 @@ mod tests {
         row_baja.sdi = 0.0;
         row_baja.subtotal = 0.0;
 
-        let all_rows = vec![row_activa, row_baja];
+        let all_rows = [row_activa, row_baja];
         assert_eq!(all_rows.len(), 2, "Debe haber 2 filas para el empleado con baja a mitad de mes");
 
         // Al seleccionar ambas filas y abrir el modal masivo, la fila de baja debe filtrarse
@@ -6814,7 +6804,7 @@ mod tests {
         row2.obra_creado_usuario = false;
         row2.subtotal = 672.94;
 
-        let all_rows = vec![row1, row2];
+        let all_rows = [row1, row2];
         let selected_ids: HashSet<Uuid> = [row1_id, row2_id].into_iter().collect();
 
         // Lógica de detección de obras asignadas

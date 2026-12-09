@@ -37,6 +37,8 @@
 // Comentario
 
 pub mod app_logger;
+pub mod conexion;
+pub mod sync_local;
 pub mod proteccion;
 pub mod archives;
 pub mod calendario_view_logic;
@@ -47,6 +49,7 @@ pub mod nominas;
 pub mod nominas_upload_view_logic;
 pub mod nominas_view_logic;
 pub mod rustfs;
+pub mod temporales;
 pub mod reporte_view_logic;
 pub mod asignacion_view_logic;
 mod asistente_asignacion;
@@ -59,6 +62,8 @@ mod obras_lote_view_logic;
 mod empleados_view_logic;
 // Selector de analista de la sesión (ADD-05, D-6 a)
 mod analista_view_logic;
+mod colaboracion_view_logic;
+mod contrasena_view_logic;
 mod revisiones_lote_logic;
 // Alta masiva de revisiones (ADD-03)
 mod revisiones_lote_view_logic;
@@ -1102,11 +1107,11 @@ fn update_global_stats(ui: &MainWindow, pool: &DbPool) {
         if let Ok(r) = client.query_one(
             r#"
             SELECT 
-                (SELECT COUNT(*) FROM public.clientes)::int,
-                (SELECT COUNT(*) FROM public.registros_patronales)::int,
-                (SELECT COUNT(*) FROM public.empleados WHERE COALESCE(esta_activo, true) = true)::int,
-                (SELECT COUNT(*) FROM public.revisiones)::int,
-                (SELECT COUNT(*) FROM public.registros_obras WHERE COALESCE(creado_usuario, false) = true AND activa = true)::int
+                (SELECT COUNT(*) FROM clientes),
+                (SELECT COUNT(*) FROM registros_patronales),
+                (SELECT COUNT(*) FROM empleados WHERE COALESCE(esta_activo, true) = true),
+                (SELECT COUNT(*) FROM revisiones),
+                (SELECT COUNT(*) FROM registros_obras WHERE COALESCE(creado_usuario, false) = true AND activa = true)
             "#,
             &[],
         ) {
@@ -1204,7 +1209,7 @@ fn spawn_nominas_worker(
         let rfc = app_data.get_selected_cliente_rfc().to_string();
         let rev_id_str = app_data.get_selected_revision_id().to_string();
         let rev_id = Uuid::parse_str(&rev_id_str).ok();
-        let rp_id = Uuid::parse_str(&app_data.get_selected_rp_id().to_string()).ok();
+        let rp_id = Uuid::parse_str(app_data.get_selected_rp_id().as_ref()).ok();
         (
             if c.is_empty() || c == "Todos los Clientes" { "GENERAL".to_string() } else { c },
             if rp.is_empty() { "GENERAL".to_string() } else { rp },
@@ -1236,18 +1241,14 @@ fn spawn_nominas_worker(
             }
         }
 
-        let temp_dir_handle = tempfile::Builder::new()
-            .prefix("docu_ffacd_nom_")
-            .tempdir();
+        let temp_dir_handle = crate::temporales::carpeta("docu_ffacd_nom_");
         let temp_dir = match temp_dir_handle {
             Ok(ref d) => d.path().to_path_buf(),
-            Err(_) => std::env::temp_dir(),
+            Err(_) => crate::temporales::dir(),
         };
 
-        let output_dir = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("output");
-        let _ = fs::create_dir_all(&output_dir);
+        // El Excel queda en los temporales protegidos; "Descargar Excel" guarda la copia donde elija el usuario.
+        let output_dir = crate::temporales::subdir("reportes");
         let nominas_out_path = output_dir.join("reporte_nominas.xlsx");
 
         let ui_for_cb = ui_w.clone();
@@ -1443,18 +1444,14 @@ fn spawn_cedulas_worker(
     let ui_error = ui_weak.clone();
     crate::proteccion::lanzar_hilo("auditoria-cedulas", move || {
         let resultado = crate::proteccion::ejecutar_protegido("auditoría de cédulas", move || {
-        let temp_dir_handle = tempfile::Builder::new()
-            .prefix("docu_ffacd_ced_")
-            .tempdir();
+        let temp_dir_handle = crate::temporales::carpeta("docu_ffacd_ced_");
         let temp_dir = match temp_dir_handle {
             Ok(ref d) => d.path().to_path_buf(),
-            Err(_) => std::env::temp_dir(),
+            Err(_) => crate::temporales::dir(),
         };
 
-        let output_dir = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("output");
-        let _ = fs::create_dir_all(&output_dir);
+        // El Excel queda en los temporales protegidos; "Descargar Excel" guarda la copia donde elija el usuario.
+        let output_dir = crate::temporales::subdir("reportes");
         let cedulas_out_path = output_dir.join("reporte_liquidaciones.xlsx");
 
         let ui_for_cb = ui_w.clone();
@@ -2046,10 +2043,10 @@ fn handle_cedulas_upload_and_inspect(
             }
         }
 
-        let temp_dir_handle = tempfile::Builder::new().prefix("docu_ffacd_upload_").tempdir();
+        let temp_dir_handle = crate::temporales::carpeta("docu_ffacd_upload_");
         let temp_dir = match temp_dir_handle {
             Ok(ref d) => d.path().to_path_buf(),
-            Err(_) => std::env::temp_dir(),
+            Err(_) => crate::temporales::dir(),
         };
 
         let items = match crate::archives::collect_prepared_upload_items(&paths, "pdf", &temp_dir) {
@@ -2087,7 +2084,7 @@ fn handle_cedulas_upload_and_inspect(
         });
 
         let cache_key_dir = if !revision_id.trim().is_empty() { &revision_id } else { &rp_id };
-        let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(cache_key_dir);
+        let cache_dir = crate::temporales::subdir("cache_cedulas").join(cache_key_dir);
 
         // 1. Obtener archivos existentes en RustFS estrictamente para esta revisión
         let existing_cards = crate::rustfs::sync_and_load_cedulas_view_files(
@@ -2331,10 +2328,10 @@ fn handle_cedulas_upload_and_inspect(
                     (Some(client), Some(rev_uuid), Ok(anio_num)) => {
                         let mes_num = crate::cedulas::business::month_to_num(&mes_up) as i16;
                         match client.query_one(
-                            "SELECT COUNT(DISTINCT rl.id)::bigint,
-                                    COUNT(rdl.id) FILTER (WHERE rdl.id_registro_obra IS NOT NULL)::bigint
-                             FROM public.reportes_liquidaciones rl
-                             LEFT JOIN public.reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
+                            "SELECT COUNT(DISTINCT rl.id),
+                                    COUNT(rdl.id) FILTER (WHERE rdl.id_registro_obra IS NOT NULL)
+                             FROM reportes_liquidaciones rl
+                             LEFT JOIN reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
                              WHERE rl.id_revision = $1 AND rl.anio_periodo = $2
                                AND (UPPER(TRIM(rl.mes_periodo)) = $3 OR rl.mes_periodo_int = $4)",
                             &[&rev_uuid, &anio_num, &mes_up, &mes_num],
@@ -2457,7 +2454,7 @@ fn spawn_cedulas_view_worker(
         };
 
         if session.files.is_empty() && !effective_rp.is_empty() && !c_nom.is_empty() {
-            let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(&effective_rp);
+            let cache_dir = crate::temporales::subdir("cache_cedulas").join(&effective_rp);
             let rustfs_cards = crate::rustfs::sync_and_load_cedulas_view_files(
                 &c_nom,
                 &rp,
@@ -2539,12 +2536,10 @@ fn spawn_cedulas_view_worker(
         let resultado = crate::proteccion::ejecutar_protegido("vista de cédulas", move ||{
 
 
-        let temp_dir_handle = tempfile::Builder::new()
-            .prefix("docu_ffacd_cedview_")
-            .tempdir();
+        let temp_dir_handle = crate::temporales::carpeta("docu_ffacd_cedview_");
         let temp_dir = match temp_dir_handle {
             Ok(ref d) => d.path().to_path_buf(),
-            Err(_) => std::env::temp_dir(),
+            Err(_) => crate::temporales::dir(),
         };
 
         let temp_excel = temp_dir.join("cedulas_sua_audit_tmp.xlsx");
@@ -2608,7 +2603,7 @@ fn spawn_cedulas_view_worker(
         }
 
         let cache_key = if !effective_rp_id.is_empty() { effective_rp_id.clone() } else { revision_id.clone() };
-        let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(&cache_key);
+        let cache_dir = crate::temporales::subdir("cache_cedulas").join(&cache_key);
         let files_to_process: Vec<PathBuf> = if !input_paths.is_empty() {
             input_paths.clone()
         } else {
@@ -2936,7 +2931,7 @@ fn spawn_cedulas_view_worker(
                                     let old_local = cache_dir_hook.join("cedulas_de_cuotas").join(old_fname);
                                     let _ = std::fs::remove_file(&old_local);
                                 }
-                                let almacen = crate::cedulas::almacen::AlmacenRustfs;
+                                let almacen = crate::cedulas::almacen::AlmacenBoveda;
                                 let mut fallos: Vec<String> = Vec::new();
                                 for (staging, final_key) in &claves_a_promover {
                                     if let Err(e) = crate::cedulas::almacen::AlmacenArchivos::promover(&almacen, staging, final_key) {
@@ -3231,7 +3226,7 @@ fn spawn_cedulas_view_worker(
                                 if let Ok(mut client) = pool.get() {
                                     if let Ok(uuid_val) = Uuid::parse_str(&selected_cid) {
                                         if let Ok(Some(row)) = client.query_opt(
-                                            "SELECT nombre, rfc FROM public.clientes WHERE id = $1",
+                                            "SELECT nombre, rfc FROM clientes WHERE id = $1",
                                             &[&uuid_val],
                                         ) {
                                             let c_nom: String = row.get(0);
@@ -3444,9 +3439,9 @@ fn sync_and_load_cedulas_view_data(
                 c.nombre AS cliente_nombre,
                 rp.registro AS rp_registro,
                 c.rfc AS cliente_rfc,
-                rp.id::text AS rp_id
-            FROM public.registros_patronales rp
-            JOIN public.clientes c ON rp.id_cliente = c.id
+                rp.id AS rp_id
+            FROM registros_patronales rp
+            JOIN clientes c ON rp.id_cliente = c.id
             WHERE rp.id = $1
             "#,
             &[&target_uuid],
@@ -3472,10 +3467,10 @@ fn sync_and_load_cedulas_view_data(
                     rp.registro AS rp_registro,
                     r.nombre AS revision_nombre,
                     c.rfc AS cliente_rfc,
-                    rp.id::text AS rp_id
-                FROM public.revisiones r
-                JOIN public.registros_patronales rp ON r.id_registro_patronal = rp.id
-                JOIN public.clientes c ON rp.id_cliente = c.id
+                    rp.id AS rp_id
+                FROM revisiones r
+                JOIN registros_patronales rp ON r.id_registro_patronal = rp.id
+                JOIN clientes c ON rp.id_cliente = c.id
                 WHERE r.id = $1
                 "#,
                 &[&target_uuid],
@@ -3500,7 +3495,7 @@ fn sync_and_load_cedulas_view_data(
     }
 
     // 2. Sincronizar y descargar archivos de RustFS
-    let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(&effective_rp_id);
+    let cache_dir = crate::temporales::subdir("cache_cedulas").join(&effective_rp_id);
     let mut rustfs_files = crate::rustfs::sync_and_load_cedulas_view_files(
         &cliente_nombre,
         &rp_registro,
@@ -3681,7 +3676,7 @@ fn handle_confirmar_borrar_todas_cedulas(
         }
 
         // Limpiar caché local
-        let cache_dir = std::env::temp_dir().join("docu_ffacd_rustfs_cache").join(&target_id);
+        let cache_dir = crate::temporales::subdir("cache_cedulas").join(&target_id);
         let _ = std::fs::remove_dir_all(&cache_dir);
 
         let pool_for_ui = pool_to_use.clone();
@@ -3801,6 +3796,23 @@ fn main() -> Result<(), slint::PlatformError> {
         crate::app_logger::registrar_panic(&mensaje);
     }));
     crate::app_logger::init_app_logger();
+    // Temporales en claro de una sesión anterior (p. ej. si la app se cerró de golpe).
+    crate::temporales::limpiar();
+    // `--importar-conexion <archivo>` (lo usa el instalador): configura la conexión y termina sin abrir la ventana.
+    let argumentos: Vec<String> = std::env::args().collect();
+    if let Some(codigo) = crate::conexion::ejecutar_desde_argumentos(&argumentos) {
+        std::process::exit(codigo);
+    }
+    // `--sync-once` (servicio del sistema, cada hora), `--preparar-maquina` (instalador) e `--intervalo-sync <min>`:
+    // sin abrir la ventana.
+    if let Some(codigo) = crate::sync_local::ejecutar_desde_argumentos(&argumentos) {
+        std::process::exit(codigo);
+    }
+    // Perfil sin conexión al servidor: importa el archivo de conexión o pregunta (una vez) si se quiere seleccionar.
+    crate::conexion::preparar_conexion_inicial();
+    // Base local cifrada: se crea con los datos del servidor la primera vez y se sincroniza según el intervalo.
+    crate::sync_local::avisar_si_no_sincroniza();
+    crate::sync_local::iniciar_en_segundo_plano();
     crate::deps_check::verificar_dependencias_sistema();
     let _ = slint::set_xdg_app_id("docu_ffacd");
     let main_window = MainWindow::new()?;
@@ -3933,7 +3945,7 @@ fn main() -> Result<(), slint::PlatformError> {
             (Some(arc_pool), Arc::new(RwLock::new(inhabiles_set)))
         }
         Err(e) => {
-            eprintln!("Advertencia: No se pudo conectar a PostgreSQL: {}", e);
+            eprintln!("Advertencia: No se pudo abrir la base local: {}", e);
             crate::app_logger::log_db_simple_error(
                 "sistema",
                 "create_pool",
@@ -3952,7 +3964,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 match pool_reintento.get() {
                     Ok(mut client) => match crate::db::ingesta::reintentar_promociones_pendientes(
                         &mut client,
-                        &crate::cedulas::almacen::AlmacenRustfs,
+                        &crate::cedulas::almacen::AlmacenBoveda,
                         5,
                     ) {
                         Ok((promovidos, fallidos)) => {
@@ -4083,10 +4095,6 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(ref pool) = db_pool {
         update_global_stats(&main_window, pool);
         load_clientes_ui(&main_window, pool);
-        let pool_rustfs = pool.clone();
-        thread::spawn(move || {
-            crate::rustfs::ensure_all_existing_structures_in_rustfs(&pool_rustfs);
-        });
     }
 
     // 1. Select Nominas Files
@@ -4675,21 +4683,25 @@ fn main() -> Result<(), slint::PlatformError> {
             let dir_opt = last_nom_dir_clone.lock().ok().and_then(|g| g.clone());
             let (target_dir, is_saved_dir) = if let Some(dir) = dir_opt {
                 (dir, true)
-            } else if let Some(src) = last_nom_clone.lock().ok().and_then(|g| g.clone()) {
-                (src.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("output")), false)
             } else {
-                (std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("output"), false)
+                // El reporte generado está en los temporales protegidos: no se abre esa carpeta.
+                if let Some(ui) = ui_weak.upgrade() {
+                    let msg = if last_nom_clone.lock().ok().and_then(|g| g.clone()).is_some() {
+                        "Primero guarda el Excel con «Descargar»; luego podrás abrir la carpeta donde lo guardaste."
+                    } else {
+                        "Aún no hay un reporte generado."
+                    };
+                    show_toast_message(&ui, msg);
+                }
+                return;
             };
 
             let _ = fs::create_dir_all(&target_dir);
             open_folder_in_os(&target_dir);
             if let Some(ui) = ui_weak.upgrade() {
-                let msg = if is_saved_dir {
-                    format!("Abriendo carpeta de descarga: {}", target_dir.display())
-                } else {
-                    format!("Abriendo carpeta del reporte: {}", target_dir.display())
-                };
-                show_toast_message(&ui, &msg);
+                if is_saved_dir {
+                    show_toast_message(&ui, &format!("Abriendo carpeta de descarga: {}", target_dir.display()));
+                }
             }
         });
     }
@@ -4703,21 +4715,25 @@ fn main() -> Result<(), slint::PlatformError> {
             let dir_opt = last_ced_dir_clone.lock().ok().and_then(|g| g.clone());
             let (target_dir, is_saved_dir) = if let Some(dir) = dir_opt {
                 (dir, true)
-            } else if let Some(src) = last_ced_clone.lock().ok().and_then(|g| g.clone()) {
-                (src.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("output")), false)
             } else {
-                (std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("output"), false)
+                // El reporte generado está en los temporales protegidos: no se abre esa carpeta.
+                if let Some(ui) = ui_weak.upgrade() {
+                    let msg = if last_ced_clone.lock().ok().and_then(|g| g.clone()).is_some() {
+                        "Primero guarda el Excel con «Descargar»; luego podrás abrir la carpeta donde lo guardaste."
+                    } else {
+                        "Aún no hay un reporte generado."
+                    };
+                    show_toast_message(&ui, msg);
+                }
+                return;
             };
 
             let _ = fs::create_dir_all(&target_dir);
             open_folder_in_os(&target_dir);
             if let Some(ui) = ui_weak.upgrade() {
-                let msg = if is_saved_dir {
-                    format!("Abriendo carpeta de descarga: {}", target_dir.display())
-                } else {
-                    format!("Abriendo carpeta del reporte: {}", target_dir.display())
-                };
-                show_toast_message(&ui, &msg);
+                if is_saved_dir {
+                    show_toast_message(&ui, &format!("Abriendo carpeta de descarga: {}", target_dir.display()));
+                }
             }
         });
     }
@@ -4726,14 +4742,12 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = main_window.as_weak();
         app_logic.on_open_output_folder(move || {
-            let output_dir = std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("output");
-            let _ = fs::create_dir_all(&output_dir);
-            open_folder_in_os(&output_dir);
-
+            // Ya no hay carpeta fija de resultados en claro (8.4): cada Excel se guarda con "Guardar como".
             if let Some(ui) = ui_weak.upgrade() {
-                show_toast_message(&ui, "Abriendo carpeta de resultados...");
+                show_toast_message(
+                    &ui,
+                    "Los reportes ya no se guardan en una carpeta fija: usa «Descargar Excel» para elegir dónde guardarlos.",
+                );
             }
         });
     }
@@ -5074,6 +5088,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     reset_cedulas_ui_to_state_zero(&ui, &mut sess);
                 }
                 app_data.set_selected_revision_id(rev_id.clone());
+                colaboracion_view_logic::al_abrir_revision(&ui, pool_clone.clone(), rev_id.as_str());
                 app_data.set_selected_revision_nombre(rev_nombre);
                 app_data.set_selected_revision_folio(rev_folio);
                 app_data.set_current_view(4);
@@ -5401,7 +5416,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         && !concepto_val.starts_with("--")
                         && concepto_val != "Sin Concepto Asignado"
                     {
-                        client.query_one("SELECT id FROM public.conceptos WHERE nombre = $1 LIMIT 1", &[&concepto_val.trim()])
+                        client.query_one("SELECT id FROM conceptos WHERE nombre = $1 LIMIT 1", &[&concepto_val.trim()])
                             .map(|r| { let u: uuid::Uuid = r.get(0); u.to_string() }).ok()
                     } else {
                         None
@@ -5415,15 +5430,15 @@ fn main() -> Result<(), slint::PlatformError> {
 
                     let est_id = if !estatus_val.trim().is_empty() && !estatus_val.starts_with("--") {
                         let clean_est = estatus_val.trim();
-                        client.query_one("SELECT id FROM public.estatus WHERE UPPER(TRIM(nombre)) = UPPER(TRIM($1)) OR UPPER(TRIM(REPLACE(nombre, 'Ó', 'O'))) = UPPER(TRIM(REPLACE($1, 'Ó', 'O'))) LIMIT 1", &[&clean_est])
-                            .or_else(|_| client.query_one("SELECT id FROM public.estatus WHERE UPPER(nombre) LIKE '%' || UPPER($1) || '%' LIMIT 1", &[&clean_est]))
+                        client.query_one("SELECT id FROM estatus WHERE UPPER(TRIM(nombre)) = UPPER(TRIM($1)) OR UPPER(TRIM(REPLACE(nombre, 'Ó', 'O'))) = UPPER(TRIM(REPLACE($1, 'Ó', 'O'))) LIMIT 1", &[&clean_est])
+                            .or_else(|_| client.query_one("SELECT id FROM estatus WHERE UPPER(nombre) LIKE '%' || UPPER($1) || '%' LIMIT 1", &[&clean_est]))
                             .map(|r| { let u: uuid::Uuid = r.get(0); u.to_string() }).ok()
                     } else {
                         None
                     };
 
                     let est_imss_id = if !estatus_imss_val.trim().is_empty() && !estatus_imss_val.starts_with("--") {
-                        client.query_one("SELECT id FROM public.estatus WHERE nombre = $1 LIMIT 1", &[&estatus_imss_val.trim()])
+                        client.query_one("SELECT id FROM estatus WHERE nombre = $1 LIMIT 1", &[&estatus_imss_val.trim()])
                             .map(|r| { let u: uuid::Uuid = r.get(0); u.to_string() }).ok()
                     } else {
                         None
@@ -5475,13 +5490,6 @@ fn main() -> Result<(), slint::PlatformError> {
 
                     match res {
                         Ok(_) => {
-                            let client_nom = app_data.get_selected_cliente_nombre().to_string();
-                            let rp_reg = app_data.get_selected_rp_registro().to_string();
-                            let rev_nom = item.nombre.trim().to_uppercase();
-                            thread::spawn(move || {
-                                let _ = crate::rustfs::ensure_revision_structure(&client_nom, &rp_reg, &rev_nom);
-                            });
-
                             // Al editar, el universo de reportes depende de las fechas/periodo: resincronizar.
                             if is_edit {
                                 if let Ok(uuid_rev) = Uuid::parse_str(&item.id) {
@@ -5574,9 +5582,9 @@ fn main() -> Result<(), slint::PlatformError> {
                                 if let Ok(rev_uuid) = Uuid::parse_str(&rev_id_str) {
                                     if let Ok(Some(row)) = client.query_opt(
                                         "SELECT c.nombre, rp.registro, r.nombre
-                                         FROM public.revisiones r
-                                         JOIN public.registros_patronales rp ON r.id_registro_patronal = rp.id
-                                         JOIN public.clientes c ON rp.id_cliente = c.id
+                                         FROM revisiones r
+                                         JOIN registros_patronales rp ON r.id_registro_patronal = rp.id
+                                         JOIN clientes c ON rp.id_cliente = c.id
                                          WHERE r.id = $1",
                                         &[&rev_uuid],
                                     ) {
@@ -5744,7 +5752,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 let mut cliente_nom = String::new();
                                 if let Ok(c_uuid) = Uuid::parse_str(&cliente_id_str) {
                                     if let Ok(Some(row)) = client.query_opt(
-                                        "SELECT nombre FROM public.clientes WHERE id = $1",
+                                        "SELECT nombre FROM clientes WHERE id = $1",
                                         &[&c_uuid],
                                     ) {
                                         cliente_nom = row.get(0);
@@ -5852,8 +5860,8 @@ fn main() -> Result<(), slint::PlatformError> {
                                 if let Ok(rp_uuid) = Uuid::parse_str(&rp_id_str) {
                                     if let Ok(Some(row)) = client.query_opt(
                                         "SELECT c.nombre, rp.registro
-                                         FROM public.registros_patronales rp
-                                         JOIN public.clientes c ON rp.id_cliente = c.id
+                                         FROM registros_patronales rp
+                                         JOIN clientes c ON rp.id_cliente = c.id
                                          WHERE rp.id = $1",
                                         &[&rp_uuid],
                                     ) {
@@ -6483,7 +6491,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let mut id_tp = String::new();
                             let tp_trim = tp_val.trim();
                             if !tp_trim.is_empty() && !tp_trim.starts_with("--") {
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.tipos_personas WHERE TRIM(tipo) ILIKE $1", &[&format!("%{}%", tp_trim)]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM tipos_personas WHERE TRIM(tipo) LIKE $1", &[&format!("%{}%", tp_trim)]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_tp = u.to_string();
@@ -6495,7 +6503,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let reg_trim = reg_val.trim();
                             if !reg_trim.is_empty() && !reg_trim.starts_with("--") {
                                 let clave = reg_trim.split('-').next().unwrap_or("").trim();
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.regimenes_fiscales WHERE TRIM(clave) = $1", &[&clave]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM regimenes_fiscales WHERE TRIM(clave) = $1", &[&clave]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_rf = u.to_string();
@@ -6695,7 +6703,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let mut id_tp = String::new();
                             let tp_trim = tp_val.trim();
                             if !tp_trim.is_empty() && !tp_trim.starts_with("--") {
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.tipos_personas WHERE TRIM(tipo) ILIKE $1", &[&format!("%{}%", tp_trim)]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM tipos_personas WHERE TRIM(tipo) LIKE $1", &[&format!("%{}%", tp_trim)]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_tp = u.to_string();
@@ -6707,7 +6715,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let reg_trim = reg_val.trim();
                             if !reg_trim.is_empty() && !reg_trim.starts_with("--") {
                                 let clave = reg_trim.split('-').next().unwrap_or("").trim();
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.regimenes_fiscales WHERE TRIM(clave) = $1", &[&clave]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM regimenes_fiscales WHERE TRIM(clave) = $1", &[&clave]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_rf = u.to_string();
@@ -6805,7 +6813,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if !roman.is_empty() {
                     if let Some(ref pool) = pool_clone {
                         if let Ok(mut client) = pool.get() {
-                            if let Ok(row) = client.query_opt("SELECT id FROM public.clases WHERE TRIM(nombre) = $1", &[&roman]) {
+                            if let Ok(row) = client.query_opt("SELECT id FROM clases WHERE TRIM(nombre) = $1", &[&roman]) {
                                 if let Some(r) = row {
                                     let clase_uuid: uuid::Uuid = r.get(0);
                                     if let Ok(fracciones) = fetch_fracciones_by_clase(&mut client, &clase_uuid.to_string()) {
@@ -6923,7 +6931,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let mut id_clase_opt: Option<String> = None;
                             let roman = extract_clase_roman(clase_str.as_str());
                             if !roman.is_empty() {
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.clases WHERE TRIM(nombre) = $1", &[&roman]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM clases WHERE TRIM(nombre) = $1", &[&roman]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_clase_opt = Some(u.to_string());
@@ -6935,7 +6943,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let f_trim = fracc_str.trim();
                             if !f_trim.is_empty() && !f_trim.starts_with("--") {
                                 let cod = f_trim.split('-').next().unwrap_or("").trim();
-                                if let Ok(row) = client.query_opt("SELECT id FROM public.fracciones WHERE TRIM(codigo) = $1", &[&cod]) {
+                                if let Ok(row) = client.query_opt("SELECT id FROM fracciones WHERE TRIM(codigo) = $1", &[&cod]) {
                                     if let Some(r) = row {
                                         let u: uuid::Uuid = r.get(0);
                                         id_fracc_opt = Some(u.to_string());
@@ -6981,11 +6989,6 @@ fn main() -> Result<(), slint::PlatformError> {
                                         app_data.set_rp_form_registro_status("".into());
                                         app_data.set_rp_form_registro_msg("".into());
                                         app_data.set_show_rp_modal(false);
-                                        let client_nom = app_data.get_selected_cliente_nombre().to_string();
-                                        let rp_clean = reg.clone();
-                                        thread::spawn(move || {
-                                            let _ = crate::rustfs::ensure_revision_structure(&client_nom, &rp_clean, "GENERAL");
-                                        });
                                         load_registros_patronales_ui(&ui, pool, id_cliente.as_str());
                                         update_global_stats(&ui, pool);
                                     }
@@ -7916,6 +7919,8 @@ fn main() -> Result<(), slint::PlatformError> {
     crate::empleados_view_logic::wire_empleados_callbacks(&main_window, db_pool.clone());
     // Selector de analista de la sesión (ADD-05)
     analista_view_logic::wire_analista_callbacks(&main_window, db_pool.clone());
+    colaboracion_view_logic::wire_colaboracion_callbacks(&main_window, db_pool.clone());
+    contrasena_view_logic::wire_contrasena_callbacks(&main_window);
     // Errores de formularios y modales (campos en rojo + causa general)
     form_errors::wire_callbacks(&main_window);
     // Revisión de discrepancias antes de cargar cédulas/nóminas
@@ -8027,7 +8032,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 .spawn(move || {
                     // Fallo del paso 1 (limpieza): no aborta la reconciliación, pero se informa al usuario
                     let mut aviso_limpieza: Option<String> = None;
-                    let resultado: Result<crate::rustfs::ReconcileStats, String> = match pool_hilo {
+                    let resultado: Result<crate::rustfs::ReconcileStats, String> = crate::sync_local::con_candado_mantenimiento(
+                        crate::sync_local::HERRAMIENTA_REPARACION,
+                        || match pool_hilo {
                         None => Err("No hay conexión a la base de datos disponible".to_string()),
                         Some(pool) => match pool.get() {
                             Err(e) => Err(format!("No se pudo obtener conexión: {}", e)),
@@ -8055,7 +8062,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 }
                             }
                         },
-                    };
+                    });
 
                     let mensaje = match resultado {
                         Ok(stats) => format!(
@@ -8308,7 +8315,11 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    main_window.run()
+    let resultado = main_window.run();
+    // Cerrar la base antes de salir: un hilo de sqlx que la libera durante la salida del proceso puede fallar.
+    crate::db::cerrar_global_pool();
+    crate::temporales::limpiar();
+    resultado
 }
 
 #[cfg(test)]

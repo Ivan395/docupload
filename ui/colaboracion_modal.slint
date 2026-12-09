@@ -1,0 +1,566 @@
+// Permisos y alertas de la colaboración entre analistas (9.3 y 9.5). La lógica vive en
+// src/colaboracion_view_logic.rs. Los textos de tipo ("Temporal") deben coincidir con `tipo_legible`.
+import { ScrollView, Switch, TextEdit, LineEdit } from "std-widgets.slint";
+import { AppData, AppLogic } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+
+// Botón compacto del modal (neutro, primario o peligro).
+component BotonCol inherits Rectangle {
+    in property <string> texto;
+    in property <string> estilo: "neutro"; // neutro | primario | peligro
+    callback clicked();
+
+    height: 30px;
+    min-width: 80px;
+    border-radius: 6px;
+    background: root.estilo == "primario" ? (toque.has-hover ? #1d4ed8 : #1e3a8a)
+        : root.estilo == "peligro" ? (toque.has-hover ? #b91c1c : #dc2626)
+        : (toque.has-hover ? #f1f5f9 : #ffffff);
+    border-width: root.estilo == "neutro" ? 1px : 0px;
+    border-color: #cbd5e1;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.texto;
+            font-size: 11px;
+            font-weight: 700;
+            color: root.estilo == "neutro" ? #334155 : #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    toque := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Pestaña del modal con contador opcional.
+component PestanaCol inherits Rectangle {
+    in property <string> texto;
+    in property <int> contador: 0;
+    in property <bool> activa: false;
+    callback clicked();
+
+    height: 36px;
+    horizontal-stretch: 1;
+    background: root.activa ? #ffffff : (toque.has-hover ? #e2e8f0 : #f1f5f9);
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.texto;
+            font-size: 13px;
+            font-weight: 800;
+            color: root.activa ? #1e3a8a : #64748b;
+            vertical-alignment: center;
+        }
+        if root.contador > 0 : Rectangle {
+            height: 18px;
+            min-width: 18px;
+            border-radius: 9px;
+            background: #dc2626;
+            HorizontalLayout {
+                padding-left: 5px;
+                padding-right: 5px;
+                Text {
+                    text: "" + root.contador;
+                    font-size: 10px;
+                    font-weight: 800;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // Línea inferior de la pestaña activa
+    Rectangle {
+        y: parent.height - self.height;
+        height: 2px;
+        background: root.activa ? #1e3a8a : transparent;
+    }
+
+    toque := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Cuadro de elección (temporal o transferencia) en el modal de solicitud.
+component OpcionSolicitud inherits Rectangle {
+    in property <string> titulo;
+    in property <string> detalle;
+    in property <bool> seleccionada: false;
+    callback clicked();
+
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.seleccionada ? #3b82f6 : #e2e8f0;
+    background: root.seleccionada ? #eff6ff : (toque.has-hover ? #f8fafc : #ffffff);
+
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 10px;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: 2px;
+            border-radius: 8px;
+            border-width: 2px;
+            border-color: root.seleccionada ? #1e3a8a : #94a3b8;
+            background: #ffffff;
+            if root.seleccionada : Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: #1e3a8a;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.titulo; font-size: 12px; font-weight: 800; color: #0f172a; wrap: word-wrap; }
+            Text { text: root.detalle; font-size: 11px; color: #475569; wrap: word-wrap; }
+        }
+    }
+
+    toque := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ColaboracionModal inherits ModalOverlay {
+    ancho-max: 820px;
+    alto-contenido: 680px;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        // Encabezado
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: "Permisos y alertas";
+                    font-size: 17px;
+                    font-weight: 800;
+                    color: #0f172a;
+                }
+                Text {
+                    text: "Avisos sobre tus revisiones y solicitudes de edición entre analistas.";
+                    font-size: 12px;
+                    color: #475569;
+                    wrap: word-wrap;
+                }
+            }
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: cerrar_col.has-hover ? #fee2e2 : #f1f5f9;
+                Text { text: "✕"; font-size: 12px; font-weight: 800; color: cerrar_col.has-hover ? #b91c1c : #64748b; horizontal-alignment: center; vertical-alignment: center; }
+                cerrar_col := TouchArea { mouse-cursor: pointer; clicked => { AppLogic.colaboracion_cerrar(); } }
+            }
+        }
+
+        // Pestañas
+        Rectangle {
+            height: 36px;
+            background: #f1f5f9;
+            border-radius: 8px;
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                PestanaCol {
+                    texto: "Alertas";
+                    contador: AppData.alertas_no_leidas;
+                    activa: AppData.colaboracion_pestana == 0;
+                    clicked => { AppData.colaboracion_pestana = 0; }
+                }
+                PestanaCol {
+                    texto: "Permisos";
+                    contador: AppData.permisos_pendientes_para_mi;
+                    activa: AppData.colaboracion_pestana == 1;
+                    clicked => { AppData.colaboracion_pestana = 1; }
+                }
+            }
+        }
+
+        // ALERTAS
+        if AppData.colaboracion_pestana == 0 : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Switch {
+                        text: "Solo no leídas";
+                        checked <=> AppData.colaboracion_solo_no_leidas;
+                        toggled => { AppLogic.colaboracion_refrescar(); }
+                    }
+                    if AppData.colaboracion_filtro_revision_id != "" : Rectangle {
+                        height: 24px;
+                        border-radius: 12px;
+                        background: chip_rev.has-hover ? #dbeafe : #eff6ff;
+                        border-width: 1px;
+                        border-color: #bfdbfe;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            alignment: center;
+                            Text {
+                                text: "Revisión: " + AppData.colaboracion_filtro_revision_nombre + "  ✕";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: #1d4ed8;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        chip_rev := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.colaboracion_quitar_filtro_revision(); }
+                        }
+                    }
+                }
+                BotonCol {
+                    texto: "Marcar todas como leídas";
+                    clicked => { AppLogic.alertas_marcar_todas(); }
+                }
+            }
+
+            if AppData.colaboracion_cargando : Text {
+                text: "Cargando…";
+                font-size: 12px;
+                color: #2563eb;
+            }
+
+            if !AppData.colaboracion_cargando && AppData.colaboracion_alertas.length == 0 : Rectangle {
+                border-radius: 8px;
+                background: #f0fdf4;
+                border-width: 1px;
+                border-color: #bbf7d0;
+                HorizontalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    Image { source: @image-url("assets/icons/check.svg"); colorize: #15803d; width: 16px; height: 16px; }
+                    Text {
+                        text: AppData.colaboracion_solo_no_leidas ? "No tienes alertas sin leer." : "No tienes alertas.";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #166534;
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                content-width: self.width;
+
+                VerticalLayout {
+                    spacing: 8px;
+                    padding-right: 8px;
+
+                    for alerta in AppData.colaboracion_alertas : Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: alerta.leida ? #e2e8f0 : #93c5fd;
+                        background: alerta.leida ? #ffffff : #f8fbff;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 5px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Rectangle {
+                                    height: 20px;
+                                    border-radius: 4px;
+                                    background: #e0e7ff;
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        Text { text: alerta.tipo; font-size: 10px; font-weight: 800; color: #3730a3; vertical-alignment: center; }
+                                    }
+                                }
+                                if !alerta.leida : Rectangle {
+                                    height: 20px;
+                                    border-radius: 4px;
+                                    background: #dbeafe;
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        Text { text: "Sin leer"; font-size: 10px; font-weight: 800; color: #1d4ed8; vertical-alignment: center; }
+                                    }
+                                }
+                                Text {
+                                    text: alerta.fecha;
+                                    font-size: 11px;
+                                    color: #64748b;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                if !alerta.leida : BotonCol {
+                                    texto: "Marcar leída";
+                                    clicked => { AppLogic.alerta_marcar_leida(alerta.id); }
+                                }
+                            }
+
+                            Text {
+                                text: alerta.resumen;
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: #0f172a;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: (alerta.autor != "" ? "Por " + alerta.autor : "")
+                                    + (alerta.autor != "" && alerta.revision != "" ? " · " : "")
+                                    + (alerta.revision != "" ? "Revisión: " + alerta.revision : "");
+                                font-size: 11px;
+                                color: #475569;
+                                wrap: word-wrap;
+                            }
+                            if alerta.detalle != "" : Text {
+                                text: alerta.detalle;
+                                font-size: 11px;
+                                font-family: "Noto Sans Mono";
+                                color: #334155;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // PERMISOS
+        if AppData.colaboracion_pestana == 1 : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+
+            Text {
+                text: "Permisos que pediste o que te pidieron sobre tus revisiones.";
+                font-size: 12px;
+                color: #475569;
+                wrap: word-wrap;
+            }
+
+            if AppData.colaboracion_permisos.length == 0 : Rectangle {
+                border-radius: 8px;
+                background: #f8fafc;
+                border-width: 1px;
+                border-color: #e2e8f0;
+                HorizontalLayout {
+                    padding: 14px;
+                    Text { text: "No tienes permisos ni solicitudes."; font-size: 12px; font-weight: 700; color: #475569; }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                content-width: self.width;
+
+                VerticalLayout {
+                    spacing: 8px;
+                    padding-right: 8px;
+
+                    for permiso in AppData.colaboracion_permisos : Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+                        background: #ffffff;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 5px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: permiso.revision + "  (" + permiso.cliente + " · RP " + permiso.registro_patronal + ")";
+                                    font-size: 13px;
+                                    font-weight: 800;
+                                    color: #0f172a;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                                Rectangle {
+                                    height: 20px;
+                                    border-radius: 4px;
+                                    background: permiso.estado == "PENDIENTE" ? #fef3c7
+                                        : permiso.estado == "APROBADO" ? #dcfce7
+                                        : (permiso.estado == "RECHAZADO" || permiso.estado == "CANCELADO") ? #fee2e2
+                                        : #f1f5f9;
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        Text {
+                                            text: permiso.estado;
+                                            font-size: 10px;
+                                            font-weight: 800;
+                                            color: permiso.estado == "PENDIENTE" ? #92400e
+                                                : permiso.estado == "APROBADO" ? #166534
+                                                : (permiso.estado == "RECHAZADO" || permiso.estado == "CANCELADO") ? #991b1b
+                                                : #475569;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Los textos coinciden con `tipo_legible` en colaboracion_view_logic.rs
+                            Text {
+                                text: "Tipo: " + permiso.tipo + "   ·   " + permiso.solicitante + " → " + permiso.dueno;
+                                font-size: 11px;
+                                color: #334155;
+                                wrap: word-wrap;
+                            }
+                            if permiso.motivo != "" : Text {
+                                text: "Motivo: " + permiso.motivo;
+                                font-size: 11px;
+                                color: #475569;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: permiso.expira != ""
+                                    ? "Vigencia " + permiso.vigencia + " · expira " + permiso.expira
+                                    : "Solicitado el " + permiso.creado;
+                                font-size: 11px;
+                                color: #64748b;
+                            }
+
+                            // Acciones según quién eres y el estado
+                            if permiso.soy_dueno && permiso.estado == "PENDIENTE" : HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+                                if permiso.tipo == "Temporal" : HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+                                    Text { text: "Horas:"; font-size: 11px; color: #334155; vertical-alignment: center; }
+                                    LineEdit {
+                                        width: 70px;
+                                        font-size: 12px;
+                                        text <=> AppData.aprobacion_horas;
+                                    }
+                                }
+                                BotonCol {
+                                    texto: "Aprobar";
+                                    estilo: "primario";
+                                    clicked => { AppLogic.permiso_aprobar(permiso.id); }
+                                }
+                                BotonCol {
+                                    texto: "Rechazar";
+                                    estilo: "peligro";
+                                    clicked => { AppLogic.permiso_rechazar(permiso.id); }
+                                }
+                            }
+                            if permiso.soy_dueno && permiso.estado == "APROBADO" && permiso.tipo == "Temporal" : HorizontalLayout {
+                                alignment: end;
+                                BotonCol {
+                                    texto: "Revocar";
+                                    estilo: "peligro";
+                                    clicked => { AppLogic.permiso_revocar(permiso.id); }
+                                }
+                            }
+                            if !permiso.soy_dueno && permiso.estado == "PENDIENTE" : HorizontalLayout {
+                                alignment: end;
+                                BotonCol {
+                                    texto: "Cancelar solicitud";
+                                    clicked => { AppLogic.permiso_cancelar(permiso.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            BotonCol { texto: "Cerrar"; clicked => { AppLogic.colaboracion_cerrar(); } }
+        }
+    }
+}
+
+// Solicitud de permiso para editar una revisión ajena (temporal o transferencia permanente).
+export component SolicitarPermisoModal inherits ModalOverlay {
+    ancho-max: 520px;
+    alto-contenido: 460px;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        Text {
+            text: "Solicitar permiso de edición";
+            font-size: 17px;
+            font-weight: 800;
+            color: #0f172a;
+        }
+        Text {
+            text: "Esta revisión es de " + AppData.revision_dueno_nombre + ". Puedes pedir permiso temporal para editarla o pedir que pase a ser tuya. El dueño decide si lo aprueba.";
+            font-size: 12px;
+            color: #475569;
+            wrap: word-wrap;
+        }
+
+        OpcionSolicitud {
+            titulo: "Temporal";
+            detalle: "Puedes editar la revisión por un tiempo; el dueño define cuántas horas.";
+            seleccionada: !AppData.solicitud_transferencia;
+            clicked => { AppData.solicitud_transferencia = false; }
+        }
+        OpcionSolicitud {
+            titulo: "Transferencia permanente (la revisión pasa a ser tuya)";
+            detalle: "Si el dueño la aprueba, la revisión cambia de dueño de forma permanente.";
+            seleccionada: AppData.solicitud_transferencia;
+            clicked => { AppData.solicitud_transferencia = true; }
+        }
+
+        Text {
+            text: "Motivo";
+            font-size: 12px;
+            font-weight: 700;
+            color: #334155;
+        }
+        TextEdit {
+            height: 90px;
+            font-size: 12px;
+            wrap: word-wrap;
+            text <=> AppData.solicitud_motivo;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            BotonCol {
+                texto: "Cancelar";
+                clicked => { AppLogic.permiso_solicitar_cerrar(); }
+            }
+            BotonCol {
+                texto: "Enviar solicitud";
+                estilo: "primario";
+                clicked => { AppLogic.permiso_solicitar_enviar(); }
+            }
+        }
+    }
+}

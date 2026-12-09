@@ -1,5 +1,5 @@
 use chrono::{Datelike, NaiveDate};
-use postgres::Client;
+use crate::db::local::Client;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -127,11 +127,11 @@ pub fn semana_fiscal_iso(fecha: NaiveDate) -> i32 {
 ///
 /// `TO_CHAR(fecha, 'TMMonth')` devuelve el mes en el idioma configurado en
 /// PostgreSQL, que puede no ser español; por eso se traduce con un CASE desde
-/// `EXTRACT(MONTH)`.
+/// el número de mes (`strftime('%m')`).
 fn mes_es_sql(fecha_expr: &str) -> String {
     format!(
         r#"
-        CASE EXTRACT(MONTH FROM {fecha})
+        CASE CAST(strftime('%m', {fecha}) AS INTEGER)
             WHEN 1 THEN 'ENERO'    WHEN 2 THEN 'FEBRERO'  WHEN 3 THEN 'MARZO'
             WHEN 4 THEN 'ABRIL'    WHEN 5 THEN 'MAYO'      WHEN 6 THEN 'JUNIO'
             WHEN 7 THEN 'JULIO'    WHEN 8 THEN 'AGOSTO'    WHEN 9 THEN 'SEPTIEMBRE'
@@ -142,7 +142,7 @@ fn mes_es_sql(fecha_expr: &str) -> String {
     )
 }
 
-fn row_get_f64(r: &postgres::Row, idx: usize) -> f64 {
+fn row_get_f64(r: &crate::db::local::Row, idx: usize) -> f64 {
     if let Ok(Some(v)) = r.try_get::<_, Option<f64>>(idx) {
         return v;
     }
@@ -155,7 +155,7 @@ fn row_get_f64(r: &postgres::Row, idx: usize) -> f64 {
     0.0
 }
 
-fn row_get_i32(r: &postgres::Row, idx: usize) -> i32 {
+fn row_get_i32(r: &crate::db::local::Row, idx: usize) -> i32 {
     if let Ok(Some(v)) = r.try_get::<_, Option<i32>>(idx) {
         return v;
     }
@@ -165,14 +165,14 @@ fn row_get_i32(r: &postgres::Row, idx: usize) -> i32 {
     0
 }
 
-fn row_get_str(r: &postgres::Row, idx: usize) -> String {
+fn row_get_str(r: &crate::db::local::Row, idx: usize) -> String {
     if let Ok(Some(v)) = r.try_get::<_, Option<String>>(idx) {
         return v.trim().to_string();
     }
     String::new()
 }
 
-fn row_get_date(r: &postgres::Row, idx: usize) -> Option<NaiveDate> {
+fn row_get_date(r: &crate::db::local::Row, idx: usize) -> Option<NaiveDate> {
     if let Ok(Some(v)) = r.try_get::<_, Option<NaiveDate>>(idx) {
         return Some(v);
     }
@@ -202,7 +202,7 @@ impl AlcanceNominas {
             AlcanceNominas::Revision(_) => format!("{t}.id_revision = $1"),
             AlcanceNominas::RegistroPatronal(_) => format!("{t}.id_registro_patronal = $1"),
             AlcanceNominas::Cliente(_) => format!("{e}.id_cliente = $1"),
-            AlcanceNominas::Todo => "($1::uuid IS NULL)".to_string(),
+            AlcanceNominas::Todo => "($1 IS NULL)".to_string(),
         }
     }
 
@@ -249,27 +249,27 @@ pub fn fetch_nominas_reporte(
                    SUM(COALESCE(rdn.importe_exento, 0))
                        FILTER (WHERE UPPER(TRIM(t.nombre)) = 'PERCEPCIONES') AS percep_exento,
                    COUNT(*) FILTER (WHERE UPPER(TRIM(t.nombre)) = 'PERCEPCIONES') AS num_percepciones
-            FROM public.reportes_detalles_nominas rdn
-            JOIN public.reportes_nominas rn ON rn.id = rdn.id_reporte_nomina
-            JOIN public.empleados e ON e.id = rn.id_empleado
-            JOIN public.conceptos c ON c.id = rdn.id_concepto
-            JOIN public.tipos_conceptos t ON t.id = c.id_tipo_concepto
+            FROM reportes_detalles_nominas rdn
+            JOIN reportes_nominas rn ON rn.id = rdn.id_reporte_nomina
+            JOIN empleados e ON e.id = rn.id_empleado
+            JOIN conceptos c ON c.id = rdn.id_concepto
+            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
             WHERE {COND_RN_E}
               AND rn.estado = 'ACTIVO'
             GROUP BY rdn.id_reporte_nomina
         ),
         ced AS (
             SELECT rl.id_empleado,
-                   rl.anio_periodo::int AS anio,
+                   rl.anio_periodo AS anio,
                    UPPER(TRIM(rl.mes_periodo)) AS mes,
-                   SUM(COALESCE(rdl.dias_registro_obra, rv.dias_registro_obra, 0))::float8 AS dias_cedula
-            FROM public.reportes_liquidaciones rl
-            JOIN public.empleados e ON e.id = rl.id_empleado
-            LEFT JOIN public.reportes_detalles_liquidaciones rdl
+                   SUM(COALESCE(rdl.dias_registro_obra, rv.dias_registro_obra, 0)) AS dias_cedula
+            FROM reportes_liquidaciones rl
+            JOIN empleados e ON e.id = rl.id_empleado
+            LEFT JOIN reportes_detalles_liquidaciones rdl
                  ON rdl.id_reporte_liquidacion = rl.id
-            LEFT JOIN public.reportes_vinculaciones_obras_liquidaciones rv
+            LEFT JOIN reportes_vinculaciones_obras_liquidaciones rv
                  ON rv.id_reporte_liquidacion = rl.id
-            LEFT JOIN public.registros_obras ro
+            LEFT JOIN registros_obras ro
                  ON ro.id = COALESCE(rdl.id_registro_obra, rv.id_registro_obra)
             WHERE ro.id IS NOT NULL AND ro.activa
               AND {COND_RL_E}
@@ -289,29 +289,29 @@ pub fn fetch_nominas_reporte(
                 rn.fecha_final_pago,
                 rn.fecha_pago,
                 ct.fecha_inicio_relacion_laboral,
-                cf.fecha_emision::date AS fecha_emision_cfdi,
+                date(cf.fecha_emision, 'localtime') AS fecha_emision_cfdi,
                 rn.timbre_fecha,
-                COALESCE(rn.num_dias_pagados, 0)::float8 AS num_dias_pagados,
-                COALESCE(rn.total_sueldos, 0)::float8 AS total_sueldos,
-                COALESCE(rn.total_gravado, 0)::float8 AS total_gravado,
-                COALESCE(rn.total_exento, 0)::float8 AS total_exento,
-                COALESCE(per.total_percepciones, 0)::float8 AS total_percepciones,
-                COALESCE(per.percep_gravado, 0)::float8 AS percep_gravado,
-                COALESCE(per.percep_exento, 0)::float8 AS percep_exento,
-                COALESCE(per.num_percepciones, 0)::int AS num_percepciones,
-                COALESCE(rn.salario_diario_integrado, 0)::float8 AS sdi,
-                COALESCE(rn.salario_diario_calculado, 0)::float8 AS sdi_calc,
+                COALESCE(rn.num_dias_pagados, 0) AS num_dias_pagados,
+                COALESCE(rn.total_sueldos, 0) AS total_sueldos,
+                COALESCE(rn.total_gravado, 0) AS total_gravado,
+                COALESCE(rn.total_exento, 0) AS total_exento,
+                COALESCE(per.total_percepciones, 0) AS total_percepciones,
+                COALESCE(per.percep_gravado, 0) AS percep_gravado,
+                COALESCE(per.percep_exento, 0) AS percep_exento,
+                COALESCE(per.num_percepciones, 0) AS num_percepciones,
+                COALESCE(rn.salario_diario_integrado, 0) AS sdi,
+                COALESCE(rn.salario_diario_calculado, 0) AS sdi_calc,
                 TRIM(COALESCE(rn.tipo_nomina, '')) AS tipo_nomina,
                 TRIM(COALESCE(rn.version_nomina, '')) AS version_nomina,
                 COALESCE(rn.nombre_archivo, '') AS nombre_archivo,
                 TRIM(COALESCE(ct.periodicidad_pago, '')) AS periodicidad
-            FROM public.reportes_nominas rn
-            JOIN public.empleados e ON e.id = rn.id_empleado
-            LEFT JOIN public.nominas n ON n.id = rn.id_nomina
-            LEFT JOIN public.revisiones r ON r.id = rn.id_revision
-            LEFT JOIN public.registros_patronales rp ON rp.id = COALESCE(rn.id_registro_patronal, n.id_registro_patronal, r.id_registro_patronal)
-            LEFT JOIN public.cfdis cf ON cf.id = n.id_cfdi
-            LEFT JOIN public.contratos ct ON ct.id_cfdi = n.id_cfdi
+            FROM reportes_nominas rn
+            JOIN empleados e ON e.id = rn.id_empleado
+            LEFT JOIN nominas n ON n.id = rn.id_nomina
+            LEFT JOIN revisiones r ON r.id = rn.id_revision
+            LEFT JOIN registros_patronales rp ON rp.id = COALESCE(rn.id_registro_patronal, n.id_registro_patronal, r.id_registro_patronal)
+            LEFT JOIN cfdis cf ON cf.id = n.id_cfdi
+            LEFT JOIN contratos ct ON ct.id_cfdi = n.id_cfdi
             LEFT JOIN per ON per.id_nomina = rn.id
             WHERE {COND_RN_E}
               AND rn.estado = 'ACTIVO'
@@ -326,7 +326,7 @@ pub fn fetch_nominas_reporte(
             b.registro_patronal,
             b.fecha_periodo,
             {MES} AS mes_periodo,
-            EXTRACT(YEAR FROM b.fecha_periodo)::int AS anio_periodo,
+            CAST(strftime('%Y', b.fecha_periodo) AS INTEGER) AS anio_periodo,
             b.fecha_inicial_pago,
             b.fecha_final_pago,
             b.fecha_pago,
@@ -334,7 +334,7 @@ pub fn fetch_nominas_reporte(
             b.fecha_emision_cfdi,
             b.timbre_fecha,
             b.num_dias_pagados,
-            COALESCE(ced.dias_cedula, 0)::float8 AS dias_cedula,
+            COALESCE(ced.dias_cedula, 0) AS dias_cedula,
             b.total_sueldos,
             b.total_gravado,
             b.total_exento,
@@ -351,11 +351,11 @@ pub fn fetch_nominas_reporte(
         FROM base b
         LEFT JOIN ced
                ON ced.id_empleado = b.id_empleado
-              AND ced.anio = EXTRACT(YEAR FROM b.fecha_periodo)::int
+              AND ced.anio = CAST(strftime('%Y', b.fecha_periodo) AS INTEGER)
               AND ced.mes = {MES}
         WHERE b.fecha_periodo IS NOT NULL
-        ORDER BY EXTRACT(YEAR FROM b.fecha_periodo) ASC,
-                 EXTRACT(MONTH FROM b.fecha_periodo) ASC,
+        ORDER BY CAST(strftime('%Y', b.fecha_periodo) AS INTEGER) ASC,
+                 CAST(strftime('%m', b.fecha_periodo) AS INTEGER) ASC,
                  b.nss ASC,
                  b.nombre ASC,
                  b.num_dias_pagados ASC
@@ -425,17 +425,17 @@ fn sql_nomina_en_alcance(a: &str) -> String {
     format!(
         r#"EXISTS (
             SELECT 1
-            FROM public.reportes_liquidaciones rl
-            JOIN public.reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id
-            JOIN public.registros_obras ro ON ro.id = d.id_registro_obra
+            FROM reportes_liquidaciones rl
+            JOIN reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id
+            JOIN registros_obras ro ON ro.id = d.id_registro_obra
             WHERE rl.id_revision = $1
               AND rl.id_empleado = {a}.id_empleado
               AND rl.estado = 'ACTIVO'
               AND COALESCE(d.dias_registro_obra, 0) > 0
               AND ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) = true AND ro.activa
-              AND MAKE_DATE(rl.anio_periodo::int, rl.mes_periodo_int::int, 1)
-                  BETWEEN date_trunc('month', COALESCE({a}.fecha_inicial_pago, {a}.fecha_pago))::date
-                      AND date_trunc('month', COALESCE({a}.fecha_final_pago, {a}.fecha_pago))::date
+              AND MAKE_DATE(rl.anio_periodo, rl.mes_periodo_int, 1)
+                  BETWEEN date(COALESCE({a}.fecha_inicial_pago, {a}.fecha_pago), 'start of month')
+                      AND date(COALESCE({a}.fecha_final_pago, {a}.fecha_pago), 'start of month')
               AND COALESCE({a}.fecha_final_pago, {a}.fecha_pago) >= ro.fecha_inicio
               AND COALESCE({a}.fecha_inicial_pago, {a}.fecha_pago) <= ro.fecha_fin
         )"#
@@ -452,7 +452,7 @@ fn sql_reporte_nomina_en_target() -> &'static str {
 fn sql_insert_sync_nominas() -> String {
     format!(
         r#"
-        INSERT INTO public.reportes_nominas (
+        INSERT INTO reportes_nominas (
             id, id_nomina, id_registro_patronal, id_revision, id_empleado, version_nomina,
             tipo_nomina, fecha_pago, fecha_inicial_pago,
             fecha_final_pago, num_dias_pagados, total_sueldos,
@@ -475,7 +475,7 @@ fn sql_insert_sync_nominas() -> String {
             n.fecha_final_pago,
             CASE
                 WHEN n.fecha_inicial_pago IS NOT NULL AND n.fecha_final_pago IS NOT NULL
-                    THEN (n.fecha_final_pago - n.fecha_inicial_pago) + 1
+                    THEN CAST(julianday(n.fecha_final_pago) - julianday(n.fecha_inicial_pago) AS INTEGER) + 1
                 ELSE COALESCE(n.num_dias_pagados, 0)
             END,
             n.total_sueldos,
@@ -488,10 +488,10 @@ fn sql_insert_sync_nominas() -> String {
             n.timbre_version, n.timbre_numero_cert_sat,
             n.timbre_rfc_proveedor_cert, n.timbre_uuid, n.timbre_fecha,
             n.nombre_archivo
-        FROM public.nominas n
+        FROM nominas n
         WHERE (n.id_registro_patronal = $2 OR n.id_revision = $1)
         AND NOT EXISTS (
-            SELECT 1 FROM public.reportes_nominas rn WHERE rn.id_nomina = n.id AND rn.id_revision = $1
+            SELECT 1 FROM reportes_nominas rn WHERE rn.id_nomina = n.id AND rn.id_revision = $1
         )
         AND {alcance}
         ON CONFLICT DO NOTHING
@@ -505,7 +505,7 @@ fn sql_insert_sync_nominas() -> String {
 fn sql_marcar_fuera_alcance() -> String {
     format!(
         r#"
-        UPDATE public.reportes_nominas rn
+        UPDATE reportes_nominas AS rn
         SET estado = 'FUERA_ALCANCE'
         WHERE {target}
           AND rn.estado = 'ACTIVO'
@@ -523,7 +523,7 @@ fn sql_marcar_fuera_alcance() -> String {
 fn sql_marcar_activo() -> String {
     format!(
         r#"
-        UPDATE public.reportes_nominas rn
+        UPDATE reportes_nominas AS rn
         SET estado = 'ACTIVO'
         WHERE {target}
           AND rn.estado = 'FUERA_ALCANCE'
@@ -549,12 +549,12 @@ pub struct SyncNominasResumen {
 /// Incremental y NO destructiva: inserta las que faltan, y las que salen del alcance se marcan
 /// `FUERA_ALCANCE` (o regresan a `ACTIVO`). Nunca toca filas `editado_usuario` ni `sintetica`.
 pub fn sync_reportes_nominas_revision_tx(
-    tx: &mut postgres::Transaction<'_>,
+    tx: &mut crate::db::local::Transaction<'_>,
     id_revision: Uuid,
 ) -> Result<SyncNominasResumen, String> {
     let id_rp: Option<Uuid> = tx
         .query_opt(
-            "SELECT id_registro_patronal FROM public.revisiones WHERE id = $1",
+            "SELECT id_registro_patronal FROM revisiones WHERE id = $1",
             &[&id_revision],
         )
         .map_err(|e| format!("Error consultando la revisión: {}", e))?
@@ -566,17 +566,17 @@ pub fn sync_reportes_nominas_revision_tx(
         .map_err(|e| format!("Error sincronizando nóminas a reportes: {}", e))?;
 
     let sql_detalles = r#"
-        INSERT INTO public.reportes_detalles_nominas (
+        INSERT INTO reportes_detalles_nominas (
             id_reporte_nomina, id_concepto, clave, concepto,
             importe_gravado, importe_exento, importe
         )
         SELECT
             rn.id, dn.id_concepto, dn.clave, dn.concepto,
             dn.importe_gravado, dn.importe_exento, dn.importe
-        FROM public.reportes_nominas rn
-        JOIN public.detalles_nominas dn ON dn.id_nomina = rn.id_nomina
+        FROM reportes_nominas rn
+        JOIN detalles_nominas dn ON dn.id_nomina = rn.id_nomina
         WHERE NOT EXISTS (
-            SELECT 1 FROM public.reportes_detalles_nominas rdn WHERE rdn.id_reporte_nomina = rn.id
+            SELECT 1 FROM reportes_detalles_nominas rdn WHERE rdn.id_reporte_nomina = rn.id
         )
         AND rn.id_nomina IS NOT NULL AND rn.sintetica = false
         AND rn.id_revision = $1
@@ -634,7 +634,7 @@ pub fn sync_reportes_nominas_registro_patronal(
 ) -> Result<SyncNominasResumen, String> {
     let ids: Vec<Uuid> = client
         .query(
-            "SELECT id FROM public.revisiones WHERE id_registro_patronal = $1",
+            "SELECT id FROM revisiones WHERE id_registro_patronal = $1",
             &[&id_registro_patronal],
         )
         .map_err(|e| format!("Error consultando revisiones del registro patronal: {}", e))?
@@ -665,10 +665,10 @@ pub fn fetch_percepcion_conceptos(
         .query(
             r#"
             SELECT DISTINCT TRIM(rdn.concepto) AS nombre
-            FROM public.reportes_detalles_nominas rdn
-            JOIN public.reportes_nominas rn ON rn.id = rdn.id_reporte_nomina
-            JOIN public.conceptos c ON c.id = rdn.id_concepto
-            JOIN public.tipos_conceptos t ON t.id = c.id_tipo_concepto
+            FROM reportes_detalles_nominas rdn
+            JOIN reportes_nominas rn ON rn.id = rdn.id_reporte_nomina
+            JOIN conceptos c ON c.id = rdn.id_concepto
+            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
             WHERE UPPER(TRIM(t.nombre)) = 'PERCEPCIONES'
               AND TRIM(rdn.concepto) <> ''
               AND rn.estado = 'ACTIVO'
@@ -700,11 +700,11 @@ pub fn fetch_percepciones_por_nomina(
         .query(
             r#"
             SELECT rn.id, TRIM(rdn.concepto) AS nombre,
-                   COALESCE(rdn.importe, 0)::float8 AS importe
-            FROM public.reportes_detalles_nominas rdn
-            JOIN public.reportes_nominas rn ON rn.id = rdn.id_reporte_nomina
-            JOIN public.conceptos c ON c.id = rdn.id_concepto
-            JOIN public.tipos_conceptos t ON t.id = c.id_tipo_concepto
+                   COALESCE(rdn.importe, 0) AS importe
+            FROM reportes_detalles_nominas rdn
+            JOIN reportes_nominas rn ON rn.id = rdn.id_reporte_nomina
+            JOIN conceptos c ON c.id = rdn.id_concepto
+            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
             WHERE UPPER(TRIM(t.nombre)) = 'PERCEPCIONES'
               AND TRIM(rdn.concepto) <> ''
               AND rn.estado = 'ACTIVO'
@@ -753,9 +753,9 @@ pub fn fetch_all_nominas_for_stats(
                    SUM(COALESCE(d.importe_exento, 0))
                        FILTER (WHERE UPPER(TRIM(t.nombre)) = 'PERCEPCIONES') AS percep_exento,
                    COUNT(*) FILTER (WHERE UPPER(TRIM(t.nombre)) = 'PERCEPCIONES') AS num_percepciones
-            FROM public.detalles_nominas d
-            JOIN public.conceptos c ON c.id = d.id_concepto
-            JOIN public.tipos_conceptos t ON t.id = c.id_tipo_concepto
+            FROM detalles_nominas d
+            JOIN conceptos c ON c.id = d.id_concepto
+            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
             GROUP BY d.id_nomina
         ),
         base AS (
@@ -772,34 +772,34 @@ pub fn fetch_all_nominas_for_stats(
                 n.fecha_final_pago,
                 n.fecha_pago,
                 ct.fecha_inicio_relacion_laboral,
-                cf.fecha_emision::date AS fecha_emision_cfdi,
+                date(cf.fecha_emision, 'localtime') AS fecha_emision_cfdi,
                 n.timbre_fecha,
-                COALESCE(n.num_dias_pagados, 0)::float8 AS num_dias_pagados,
-                COALESCE(n.total_sueldos, 0)::float8 AS total_sueldos,
-                COALESCE(n.total_gravado, 0)::float8 AS total_gravado,
-                COALESCE(n.total_exento, 0)::float8 AS total_exento,
-                COALESCE(per.total_percepciones, 0)::float8 AS total_percepciones,
-                COALESCE(per.percep_gravado, 0)::float8 AS percep_gravado,
-                COALESCE(per.percep_exento, 0)::float8 AS percep_exento,
-                COALESCE(per.num_percepciones, 0)::int AS num_percepciones,
-                COALESCE(n.salario_diario_integrado, 0)::float8 AS sdi,
-                COALESCE(n.salario_diario_calculado, 0)::float8 AS sdi_calc,
+                COALESCE(n.num_dias_pagados, 0) AS num_dias_pagados,
+                COALESCE(n.total_sueldos, 0) AS total_sueldos,
+                COALESCE(n.total_gravado, 0) AS total_gravado,
+                COALESCE(n.total_exento, 0) AS total_exento,
+                COALESCE(per.total_percepciones, 0) AS total_percepciones,
+                COALESCE(per.percep_gravado, 0) AS percep_gravado,
+                COALESCE(per.percep_exento, 0) AS percep_exento,
+                COALESCE(per.num_percepciones, 0) AS num_percepciones,
+                COALESCE(n.salario_diario_integrado, 0) AS sdi,
+                COALESCE(n.salario_diario_calculado, 0) AS sdi_calc,
                 TRIM(COALESCE(n.tipo_nomina, '')) AS tipo_nomina,
                 TRIM(COALESCE(n.version_nomina, '')) AS version_nomina,
                 COALESCE(n.nombre_archivo, '') AS nombre_archivo,
                 TRIM(COALESCE(ct.periodicidad_pago, '')) AS periodicidad
-            FROM public.nominas n
-            JOIN public.empleados e ON e.id = n.id_empleado
-            LEFT JOIN public.revisiones r ON r.id = n.id_revision
-            LEFT JOIN public.registros_patronales rp ON rp.id = COALESCE(n.id_registro_patronal, r.id_registro_patronal)
-            LEFT JOIN public.cfdis cf ON cf.id = n.id_cfdi
-            LEFT JOIN public.contratos ct ON ct.id_cfdi = n.id_cfdi
+            FROM nominas n
+            JOIN empleados e ON e.id = n.id_empleado
+            LEFT JOIN revisiones r ON r.id = n.id_revision
+            LEFT JOIN registros_patronales rp ON rp.id = COALESCE(n.id_registro_patronal, r.id_registro_patronal)
+            LEFT JOIN cfdis cf ON cf.id = n.id_cfdi
+            LEFT JOIN contratos ct ON ct.id_cfdi = n.id_cfdi
             LEFT JOIN per ON per.id_nomina = n.id
-            WHERE ($1::uuid IS NULL OR e.id_cliente = $1)
+            WHERE ($1 IS NULL OR e.id_cliente = $1)
               AND EXISTS (
                   SELECT 1
-                  FROM public.reportes_liquidaciones rl
-                  JOIN public.reportes_vinculaciones_obras_liquidaciones rv
+                  FROM reportes_liquidaciones rl
+                  JOIN reportes_vinculaciones_obras_liquidaciones rv
                        ON rv.id_reporte_liquidacion = rl.id
                   WHERE rl.id_empleado = n.id_empleado
                     AND rv.id_registro_obra IS NOT NULL
@@ -815,7 +815,7 @@ pub fn fetch_all_nominas_for_stats(
             b.registro_patronal,
             b.fecha_periodo,
             {MES} AS mes_periodo,
-            EXTRACT(YEAR FROM b.fecha_periodo)::int AS anio_periodo,
+            CAST(strftime('%Y', b.fecha_periodo) AS INTEGER) AS anio_periodo,
             b.fecha_inicial_pago,
             b.fecha_final_pago,
             b.fecha_pago,
@@ -823,7 +823,7 @@ pub fn fetch_all_nominas_for_stats(
             b.fecha_emision_cfdi,
             b.timbre_fecha,
             b.num_dias_pagados,
-            0.0::float8 AS dias_cedula,
+            0.0 AS dias_cedula,
             b.total_sueldos,
             b.total_gravado,
             b.total_exento,
@@ -911,12 +911,12 @@ pub fn fetch_percepciones_nomina(
             SELECT TRIM(COALESCE(rdn.clave, '')) AS clave,
                    TRIM(COALESCE(rdn.concepto, '')) AS concepto,
                    TRIM(COALESCE(c.tipo, '')) AS tipo_sat,
-                   COALESCE(rdn.importe_gravado, 0)::float8,
-                   COALESCE(rdn.importe_exento, 0)::float8,
-                   COALESCE(rdn.importe, 0)::float8
-            FROM public.reportes_detalles_nominas rdn
-            JOIN public.conceptos c ON c.id = rdn.id_concepto
-            JOIN public.tipos_conceptos t ON t.id = c.id_tipo_concepto
+                   COALESCE(rdn.importe_gravado, 0),
+                   COALESCE(rdn.importe_exento, 0),
+                   COALESCE(rdn.importe, 0)
+            FROM reportes_detalles_nominas rdn
+            JOIN conceptos c ON c.id = rdn.id_concepto
+            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
             WHERE rdn.id_reporte_nomina = $1
               AND UPPER(TRIM(t.nombre)) = 'PERCEPCIONES'
             ORDER BY rdn.clave ASC, rdn.concepto ASC
@@ -1024,10 +1024,10 @@ pub fn fetch_totales_dias_cedula_por_registro_patronal(
             TRIM(COALESCE(rp.registro, 'SIN REGISTRO')) AS registro_patronal,
             TRIM(COALESCE(ro.numero, 'SIN NÚMERO')) AS obra_numero,
             TRIM(COALESCE(ro.tipo_obra, '')) AS tipo_obra,
-            SUM(COALESCE(rv.dias_registro_obra, 0))::float8 AS total_dias_cedula
-        FROM public.registros_obras ro
-        JOIN public.registros_patronales rp ON rp.id = ro.id_registro_patronal
-        LEFT JOIN public.reportes_vinculaciones_obras_liquidaciones rv ON rv.id_registro_obra = ro.id
+            SUM(COALESCE(rv.dias_registro_obra, 0)) AS total_dias_cedula
+        FROM registros_obras ro
+        JOIN registros_patronales rp ON rp.id = ro.id_registro_patronal
+        LEFT JOIN reportes_vinculaciones_obras_liquidaciones rv ON rv.id_registro_obra = ro.id
         WHERE COALESCE(ro.creado_usuario, false) = true
           AND ro.activa
           AND {COND_RO_RP}
@@ -1064,8 +1064,8 @@ pub fn check_empleado_tiene_baja_periodo(
         .query_opt(
             r#"
             SELECT 1
-            FROM public.reportes_liquidaciones rl
-            JOIN public.reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
+            FROM reportes_liquidaciones rl
+            JOIN reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
             WHERE rl.id_empleado = $1
               AND UPPER(TRIM(rl.mes_periodo)) = UPPER(TRIM($2))
               AND rl.anio_periodo = $3
@@ -1097,10 +1097,10 @@ pub fn fetch_conceptos_nomina_detalle(
         .query(
             r#"
             SELECT rdn.id, rdn.id_concepto, TRIM(COALESCE(rdn.clave, '')),
-                   TRIM(COALESCE(rdn.concepto, '')), COALESCE(rdn.importe, 0)::float8
-            FROM public.reportes_detalles_nominas rdn
-            JOIN public.conceptos c ON c.id = rdn.id_concepto
-            JOIN public.tipos_conceptos t ON t.id = c.id_tipo_concepto
+                   TRIM(COALESCE(rdn.concepto, '')), COALESCE(rdn.importe, 0)
+            FROM reportes_detalles_nominas rdn
+            JOIN conceptos c ON c.id = rdn.id_concepto
+            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
             WHERE rdn.id_reporte_nomina = $1
               AND UPPER(TRIM(t.nombre)) = 'PERCEPCIONES'
             ORDER BY rdn.clave ASC, rdn.concepto ASC
@@ -1137,7 +1137,7 @@ pub fn update_dias_y_conceptos_nomina(
     for (id_det, nuevo_imp) in conceptos {
         total += *nuevo_imp;
         tx.execute(
-            "UPDATE public.reportes_detalles_nominas SET importe = $2 WHERE id = $1",
+            "UPDATE reportes_detalles_nominas SET importe = $2 WHERE id = $1",
             &[id_det, nuevo_imp],
         )
         .map_err(|e| format!("Error actualizando detalle de percepción {}: {}", id_det, e))?;
@@ -1145,7 +1145,7 @@ pub fn update_dias_y_conceptos_nomina(
 
     tx.execute(
         r#"
-        UPDATE public.reportes_nominas
+        UPDATE reportes_nominas
         SET num_dias_pagados = $2,
             total_sueldos = $3,
             total_gravado = $3,
@@ -1195,14 +1195,14 @@ pub fn fetch_nominas_faltantes(
                 TRIM(COALESCE(e.nss, '')) AS nss,
                 TRIM(COALESCE(e.rfc, '')) AS rfc,
                 UPPER(TRIM(rl.mes_periodo)) AS mes_periodo,
-                rl.anio_periodo::int AS anio_periodo,
-                SUM(COALESCE(rv.dias_registro_obra, 0))::float8 AS dias_cedula,
+                rl.anio_periodo AS anio_periodo,
+                SUM(COALESCE(rv.dias_registro_obra, 0)) AS dias_cedula,
                 COALESCE(MAX(TRIM(rdl.clave)), 'NORMAL') AS clave
-            FROM public.reportes_liquidaciones rl
-            JOIN public.empleados e ON e.id = rl.id_empleado
-            JOIN public.reportes_vinculaciones_obras_liquidaciones rv ON rv.id_reporte_liquidacion = rl.id
-            JOIN public.registros_obras ro ON ro.id = rv.id_registro_obra
-            LEFT JOIN public.reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
+            FROM reportes_liquidaciones rl
+            JOIN empleados e ON e.id = rl.id_empleado
+            JOIN reportes_vinculaciones_obras_liquidaciones rv ON rv.id_reporte_liquidacion = rl.id
+            JOIN registros_obras ro ON ro.id = rv.id_registro_obra
+            LEFT JOIN reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
             WHERE COALESCE(ro.creado_usuario, false) = true
               AND {COND_RL_E}
             GROUP BY rl.id_empleado, e.nombre, e.nss, e.rfc, UPPER(TRIM(rl.mes_periodo)), rl.anio_periodo
@@ -1211,14 +1211,14 @@ pub fn fetch_nominas_faltantes(
             SELECT
                 rn.id_empleado,
                 {MES} AS mes_periodo,
-                EXTRACT(YEAR FROM COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago))::int AS anio_periodo,
-                SUM(COALESCE(rn.num_dias_pagados, 0))::float8 AS dias_nomina
-            FROM public.reportes_nominas rn
-            JOIN public.empleados e ON e.id = rn.id_empleado
+                CAST(strftime('%Y', COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago)) AS INTEGER) AS anio_periodo,
+                SUM(COALESCE(rn.num_dias_pagados, 0)) AS dias_nomina
+            FROM reportes_nominas rn
+            JOIN empleados e ON e.id = rn.id_empleado
             WHERE (rn.fecha_final_pago IS NOT NULL OR rn.fecha_pago IS NOT NULL OR rn.fecha_inicial_pago IS NOT NULL)
               AND rn.estado = 'ACTIVO'
               AND {COND_RN_E}
-            GROUP BY rn.id_empleado, {MES}, EXTRACT(YEAR FROM COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago))
+            GROUP BY rn.id_empleado, {MES}, CAST(strftime('%Y', COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago)) AS INTEGER)
         )
         SELECT
             c.id_empleado,
@@ -1228,8 +1228,8 @@ pub fn fetch_nominas_faltantes(
             c.mes_periodo,
             c.anio_periodo,
             c.dias_cedula,
-            COALESCE(n.dias_nomina, 0.0)::float8 AS dias_nomina_actuales,
-            (c.dias_cedula - COALESCE(n.dias_nomina, 0.0))::float8 AS dias_faltantes,
+            COALESCE(n.dias_nomina, 0.0) AS dias_nomina_actuales,
+            (c.dias_cedula - COALESCE(n.dias_nomina, 0.0)) AS dias_faltantes,
             c.clave
         FROM ced_emp c
         LEFT JOIN nom_emp n
@@ -1258,9 +1258,9 @@ pub fn fetch_nominas_faltantes(
         // Buscar plantilla más reciente disponible para este empleado
         let template_row = client.query_opt(
             r#"
-            SELECT rn.id, COALESCE(rn.num_dias_pagados, 0)::float8,
+            SELECT rn.id, COALESCE(rn.num_dias_pagados, 0),
                    COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago)
-            FROM public.reportes_nominas rn
+            FROM reportes_nominas rn
             WHERE rn.id_empleado = $1
               AND rn.estado = 'ACTIVO'
             ORDER BY COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago) DESC NULLS LAST
@@ -1316,13 +1316,13 @@ pub fn create_nomina_from_template(
         .query_opt(
             r#"
             SELECT rn.id_revision, rn.version_nomina, rn.tipo_nomina,
-                   COALESCE(rn.num_dias_pagados, 1.0)::float8,
-                   COALESCE(rn.salario_base_cotizacion_aportacion, 0)::float8,
-                   COALESCE(rn.salario_diario_integrado, 0)::float8,
-                   COALESCE(rn.salario_diario_calculado, 0)::float8,
+                   COALESCE(rn.num_dias_pagados, 1.0),
+                   COALESCE(rn.salario_base_cotizacion_aportacion, 0),
+                   COALESCE(rn.salario_diario_integrado, 0),
+                   COALESCE(rn.salario_diario_calculado, 0),
                    rn.nombre_archivo,
                    rn.id_registro_patronal
-            FROM public.reportes_nominas rn
+            FROM reportes_nominas rn
             WHERE rn.id = $1
             LIMIT 1
             "#,
@@ -1354,10 +1354,10 @@ pub fn create_nomina_from_template(
         .query(
             r#"
             SELECT rdn.id, rdn.id_concepto, rdn.clave, rdn.concepto,
-                   COALESCE(rdn.importe, 0)::float8
-            FROM public.reportes_detalles_nominas rdn
-            JOIN public.conceptos c ON c.id = rdn.id_concepto
-            JOIN public.tipos_conceptos t ON t.id = c.id_tipo_concepto
+                   COALESCE(rdn.importe, 0)
+            FROM reportes_detalles_nominas rdn
+            JOIN conceptos c ON c.id = rdn.id_concepto
+            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
             WHERE rdn.id_reporte_nomina = $1
               AND UPPER(TRIM(t.nombre)) = 'PERCEPCIONES'
             "#,
@@ -1389,7 +1389,7 @@ pub fn create_nomina_from_template(
     client
         .execute(
             r#"
-            INSERT INTO public.reportes_nominas (
+            INSERT INTO reportes_nominas (
                 id, id_registro_patronal, id_revision, id_empleado, version_nomina,
                 tipo_nomina, fecha_pago, fecha_inicial_pago,
                 fecha_final_pago, num_dias_pagados, total_sueldos,
@@ -1425,7 +1425,7 @@ pub fn create_nomina_from_template(
         client
             .execute(
                 r#"
-                INSERT INTO public.reportes_detalles_nominas (
+                INSERT INTO reportes_detalles_nominas (
                     id, id_reporte_nomina, id_concepto, clave, concepto,
                     importe_gravado, importe_exento, importe
                 )
@@ -1478,8 +1478,8 @@ pub fn check_cedulas_exists(
 ) -> Result<bool, String> {
     let row = client.query_opt(
         r#"
-        SELECT 1 FROM public.liquidaciones l
-        JOIN public.revisiones r ON r.id_registro_patronal = l.id_registro_patronal
+        SELECT 1 FROM liquidaciones l
+        JOIN revisiones r ON r.id_registro_patronal = l.id_registro_patronal
         WHERE r.id = $1 LIMIT 1
         "#,
         &[&revision_id],
@@ -1494,15 +1494,15 @@ pub fn check_nominas_exists(
 ) -> Result<bool, String> {
     let row = client.query_opt(
         r#"
-        SELECT 1 FROM public.nominas n
+        SELECT 1 FROM nominas n
         WHERE n.id_registro_patronal = $1
            OR n.id_revision = $1
            OR EXISTS (
-               SELECT 1 FROM public.revisiones r
+               SELECT 1 FROM revisiones r
                WHERE r.id = $1 AND (r.id_registro_patronal = n.id_registro_patronal OR r.id = n.id_revision)
            )
            OR EXISTS (
-               SELECT 1 FROM public.registros_patronales rp
+               SELECT 1 FROM registros_patronales rp
                WHERE rp.id_cliente = $1 AND rp.id = n.id_registro_patronal
            )
         LIMIT 1
@@ -1519,8 +1519,8 @@ pub fn check_reportes_liquidaciones_exists(
 ) -> Result<bool, String> {
     let row = client.query_opt(
         r#"
-        SELECT 1 FROM public.reportes_liquidaciones rl
-        JOIN public.revisiones r ON r.id_registro_patronal = rl.id_registro_patronal
+        SELECT 1 FROM reportes_liquidaciones rl
+        JOIN revisiones r ON r.id_registro_patronal = rl.id_registro_patronal
         WHERE r.id = $1 LIMIT 1
         "#,
         &[&revision_id],
@@ -1534,7 +1534,7 @@ pub fn check_registros_obras_exists(
     revision_id: Uuid,
 ) -> Result<bool, String> {
     let row = client.query_opt(
-        "SELECT 1 FROM public.registros_obras WHERE id_revision = $1 AND activa LIMIT 1",
+        "SELECT 1 FROM registros_obras WHERE id_revision = $1 AND activa LIMIT 1",
         &[&revision_id],
     ).map_err(|e| format!("Error verificando registros de obras: {}", e))?;
     Ok(row.is_some())
@@ -2092,7 +2092,7 @@ mod tests_sync_nominas {
             "rn.id_registro_patronal = $1"
         );
         assert_eq!(AlcanceNominas::Cliente(rev).condicion("rn", "e"), "e.id_cliente = $1");
-        assert_eq!(AlcanceNominas::Todo.condicion("rn", "e"), "($1::uuid IS NULL)");
+        assert_eq!(AlcanceNominas::Todo.condicion("rn", "e"), "($1 IS NULL)");
         assert_eq!(AlcanceNominas::Todo.param(), None);
         assert_eq!(AlcanceNominas::Revision(rev).param(), Some(rev));
     }

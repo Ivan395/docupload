@@ -1,3 +1,4 @@
+pub mod alertas;
 pub mod analistas;
 pub mod asignacion_ops;
 pub mod bitacora_reportes;
@@ -6,17 +7,19 @@ pub mod catalogos;
 pub mod cedulas;
 pub mod client;
 pub mod config;
-pub mod depuracion_fase1;
 pub mod entregables;
 pub mod diagnostico_integridad;
 pub mod equivalencias_nss;
 pub mod duplicados_empleados;
 pub mod historial_empleados;
 pub mod ingesta;
+pub mod local;
 pub mod nominas;
 pub mod nominas_reporte;
 pub mod obras_ops;
+pub mod permisos;
 pub mod prorrateo;
+pub mod recalculo_sync;
 pub mod reporte_liquidaciones;
 pub mod revisiones;
 pub mod schema;
@@ -26,13 +29,10 @@ pub use calendario::*;
 pub use catalogos::*;
 pub use cedulas::{save_cedulas_to_db, CedulasDbStats};
 pub use client::{
-    create_client, create_pool, diagnose_postgres, get_global_pool, is_fallback_active,
+    cerrar_global_pool, create_client, create_pool, diagnose_postgres, get_global_pool, is_fallback_active,
     reload_global_pool, set_global_pool, DbPool, PooledClient, PostgresDiagnosis,
 };
-pub use config::{
-    create_tls_connector, create_tls_connector_with, get_active_config, get_active_config_path, update_active_config,
-    DbConfig, DEFAULT_CONFIG_FILENAME,
-};
+pub use config::{get_active_config_path, DbConfig, DEFAULT_CONFIG_FILENAME};
 pub use nominas::{save_nominas_concurrent, save_nominas_to_db, delete_nominas_de_revision, delete_nominas_de_revision_tx, contar_nominas_de_revision, ConteoNominasRevision, NominasDbStats};
 pub use nominas_reporte::*;
 pub use reporte_liquidaciones::*;
@@ -80,9 +80,7 @@ mod tests {
     use crate::cedulas::employees::{DataEmployee, Employee as CedulaEmployee, RegistroObra};
 
     #[test]
-
     #[ignore]
-
     // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
     fn test_db_ensure_schema_and_save_data() {
         let mut client = match create_client() {
@@ -107,14 +105,14 @@ mod tests {
                 rl.id AS id_rep_liq,
                 rvol.dias_registro_obra AS rvol_dias,
                 ro_rvol.numero AS rvol_obra
-            FROM public.empleados e
-            LEFT JOIN public.liquidaciones l ON l.id_empleado = e.id
-            LEFT JOIN public.vinculaciones_obras_liquidaciones vol ON vol.id_liquidacion = l.id
-            LEFT JOIN public.registros_obras ro_vol ON ro_vol.id = vol.id_registro_obra
-            LEFT JOIN public.reportes_liquidaciones rl ON rl.id_liquidacion = l.id
-            LEFT JOIN public.reportes_vinculaciones_obras_liquidaciones rvol ON rvol.id_reporte_liquidacion = rl.id
-            LEFT JOIN public.registros_obras ro_rvol ON ro_rvol.id = rvol.id_registro_obra
-            WHERE e.nombre ~* 'CRUZ LUNA' OR e.nombre ~* 'JIMENEZ'
+            FROM empleados e
+            LEFT JOIN liquidaciones l ON l.id_empleado = e.id
+            LEFT JOIN vinculaciones_obras_liquidaciones vol ON vol.id_liquidacion = l.id
+            LEFT JOIN registros_obras ro_vol ON ro_vol.id = vol.id_registro_obra
+            LEFT JOIN reportes_liquidaciones rl ON rl.id_liquidacion = l.id
+            LEFT JOIN reportes_vinculaciones_obras_liquidaciones rvol ON rvol.id_reporte_liquidacion = rl.id
+            LEFT JOIN registros_obras ro_rvol ON ro_rvol.id = rvol.id_registro_obra
+            WHERE e.nombre REGEXP '(?i)CRUZ LUNA' OR e.nombre REGEXP '(?i)JIMENEZ'
             ORDER BY e.nombre;
             "#,
             &[],
@@ -199,14 +197,14 @@ mod tests {
             let cliente_id = Uuid::now_v7();
             let cliente_nombre = format!("CLIENTE TEST NOMINA {}", Uuid::now_v7());
             tx.execute(
-                "INSERT INTO public.clientes (id, nombre) VALUES ($1, $2)
+                "INSERT INTO clientes (id, nombre) VALUES ($1, $2)
                  RETURNING id",
                 &[&cliente_id, &cliente_nombre],
             ).expect("Failed to create test cliente");
             
             let rp_id = Uuid::now_v7();
             tx.execute(
-                "INSERT INTO public.registros_patronales (id, id_cliente, registro)
+                "INSERT INTO registros_patronales (id, id_cliente, registro)
                  VALUES ($1, $2, 'Y5512345101')
                  RETURNING id",
                 &[&rp_id, &cliente_id],
@@ -214,8 +212,8 @@ mod tests {
             
             let rev_id = Uuid::now_v7();
             tx.execute(
-                "INSERT INTO public.revisiones (id, id_registro_patronal, nombre, folio, fecha_entrega_revision)
-                 VALUES ($1, $2, 'REV TEST NOMINA', 'REV-TEST-NOM', CURRENT_DATE)
+                "INSERT INTO revisiones (id, id_registro_patronal, nombre, folio, fecha_entrega_revision)
+                 VALUES ($1, $2, 'REV TEST NOMINA', 'REV-TEST-NOM', date('now','localtime'))
                  RETURNING id",
                 &[&rev_id, &rp_id],
             ).expect("Failed to create test revision");
@@ -293,9 +291,9 @@ mod tests {
 
         // Verificar que la obra guardada desde cédula tenga creado_usuario = false
         let obra_row = client.query_one(
-            "SELECT creado_usuario FROM public.registros_obras WHERE numero = 'C1234567' LIMIT 1",
+            "SELECT creado_usuario FROM registros_obras WHERE numero = 'C1234567' LIMIT 1",
             &[],
-        ).expect("Obra debe existir en public.registros_obras");
+        ).expect("Obra debe existir en registros_obras");
         let creado_usuario: bool = obra_row.get(0);
         assert!(!creado_usuario, "La obra creada desde cédula debe tener creado_usuario = false");
 
@@ -344,7 +342,7 @@ mod tests {
         assert_eq!(b_stats.registros_obras_guardados, 0, "No debe guardar registros de obra inválidos");
 
         let bad_count: i64 = client.query_one(
-            "SELECT COUNT(*) FROM public.registros_obras WHERE numero ~* 'jifa981012mclmn'",
+            "SELECT COUNT(*) FROM registros_obras WHERE numero REGEXP '(?i)jifa981012mclmn'",
             &[],
         ).unwrap().get(0);
         assert_eq!(bad_count, 0, "jifa981012mclmn nunca debe existir en registros_obras");

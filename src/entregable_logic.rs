@@ -1,5 +1,3 @@
-#![allow(dead_code)] // se cablea en la UI de Fase 5
-
 //! Lista de verificación previa al entregable IMSS (lógica pura, sin BD ni UI).
 
 use std::collections::{HashMap, HashSet};

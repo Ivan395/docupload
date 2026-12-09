@@ -6,13 +6,11 @@
 //! Nunca se hace COMMIT. Solo se ejecutan explícitamente con `cargo test -- --ignored`.
 
 use chrono::NaiveDate;
-use postgres::Transaction;
+use crate::db::local::Transaction;
 use uuid::Uuid;
 
 use crate::db::catalogos::{estado_empleado_efectivo, fetch_empleados_by_cliente_con};
-use crate::db::client::create_client;
 use crate::db::historial_empleados::{compactar_periodos, fetch_tramos_historial};
-use crate::db::schema::{ensure_schema, format_pg_error};
 
 fn d(anio: i32, mes: u32, dia: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(anio, mes, dia).expect("fecha de prueba inválida")
@@ -26,7 +24,7 @@ fn crear_contexto(tx: &mut Transaction<'_>) -> (Uuid, Uuid, Uuid, Uuid, String) 
 
     let id_cliente: Uuid = tx
         .query_one(
-            "INSERT INTO public.clientes (nombre) VALUES ($1) RETURNING id",
+            "INSERT INTO clientes (nombre) VALUES ($1) RETURNING id",
             &[&nombre_cliente],
         )
         .expect("crear cliente de prueba")
@@ -34,7 +32,7 @@ fn crear_contexto(tx: &mut Transaction<'_>) -> (Uuid, Uuid, Uuid, Uuid, String) 
 
     let id_rp: Uuid = tx
         .query_one(
-            "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
             &[&id_cliente, &registro],
         )
         .expect("crear registro patronal de prueba")
@@ -42,7 +40,7 @@ fn crear_contexto(tx: &mut Transaction<'_>) -> (Uuid, Uuid, Uuid, Uuid, String) 
 
     let id_revision: Uuid = tx
         .query_one(
-            "INSERT INTO public.revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
             &[&id_rp, &format!("ZZ REVISION HISTORIAL {}", uuid.simple())],
         )
         .expect("crear revisión de prueba")
@@ -50,7 +48,7 @@ fn crear_contexto(tx: &mut Transaction<'_>) -> (Uuid, Uuid, Uuid, Uuid, String) 
 
     let id_empleado: Uuid = tx
         .query_one(
-            "INSERT INTO public.empleados (id_cliente, nombre, nss) VALUES ($1, 'PRUEBA HISTORIAL 1', '12345678901') RETURNING id",
+            "INSERT INTO empleados (id_cliente, nombre, nss) VALUES ($1, 'PRUEBA HISTORIAL 1', '12345678901') RETURNING id",
             &[&id_cliente],
         )
         .expect("crear empleado de prueba")
@@ -71,7 +69,7 @@ fn crear_liquidacion(
 ) {
     let id_liq: Uuid = tx
         .query_one(
-            "INSERT INTO public.liquidaciones
+            "INSERT INTO liquidaciones
                 (id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo, nombre_archivo)
              VALUES ($1, $2, $3, $4, $5, 'PRUEBA_HISTORIAL.xlsx') RETURNING id",
             &[&id_rp, &id_empleado, &nombre_mes, &mes, &anio],
@@ -80,13 +78,13 @@ fn crear_liquidacion(
         .get(0);
     let fecha_prueba = d(i32::from(anio), mes as u32, 1);
     tx.execute(
-        "INSERT INTO public.detalles_liquidaciones (id_liquidacion, clave, fecha, dias) VALUES ($1, 'PRUEBA', $2, 30)",
+        "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias) VALUES ($1, 'PRUEBA', $2, 30)",
         &[&id_liq, &fecha_prueba],
     )
     .expect("crear detalle de prueba");
     if let Some((clave, fecha)) = extra {
         tx.execute(
-            "INSERT INTO public.detalles_liquidaciones (id_liquidacion, clave, fecha, dias) VALUES ($1, $2, $3, 0)",
+            "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias) VALUES ($1, $2, $3, 0)",
             &[&id_liq, &clave, &fecha],
         )
         .expect("crear movimiento de cédula de prueba");
@@ -104,7 +102,7 @@ fn crear_reporte(
     nombre_mes: &str,
 ) -> Uuid {
     tx.query_one(
-        "INSERT INTO public.reportes_liquidaciones
+        "INSERT INTO reportes_liquidaciones
             (id_registro_patronal, id_revision, id_empleado, mes_periodo, mes_periodo_int, anio_periodo, nombre_archivo)
          VALUES ($1, $2, $3, $4, $5, $6, 'PRUEBA_HISTORIAL.xlsx') RETURNING id",
         &[&id_rp, &id_revision, &id_empleado, &nombre_mes, &mes, &anio],
@@ -116,7 +114,7 @@ fn crear_reporte(
 /// Detalle del reporte que asigna `dias` a la obra.
 fn asignar_obra(tx: &mut Transaction<'_>, id_reporte: Uuid, id_obra: Uuid, dias: i16, fecha: NaiveDate) {
     tx.execute(
-        "INSERT INTO public.reportes_detalles_liquidaciones
+        "INSERT INTO reportes_detalles_liquidaciones
             (id_reporte_liquidacion, clave, fecha, dias, id_registro_obra, dias_registro_obra)
          VALUES ($1, 'PRUEBA', $2, $3, $4, $3)",
         &[&id_reporte, &fecha, &dias, &id_obra],
@@ -133,7 +131,7 @@ fn crear_obra(
     fin: NaiveDate,
 ) -> Uuid {
     tx.query_one(
-        "INSERT INTO public.registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin)
+        "INSERT INTO registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin)
          VALUES ($1, $2, $3, $4, $5) RETURNING id",
         &[&id_revision, &id_rp, &numero, &inicio, &fin],
     )
@@ -141,12 +139,8 @@ fn crear_obra(
     .get(0)
 }
 
-fn conectar() -> postgres::Client {
-    let mut client = create_client()
-        .unwrap_or_else(|e| panic!("No se pudo conectar a PostgreSQL para pruebas de historial: {e}"));
-    ensure_schema(&mut client)
-        .unwrap_or_else(|e| panic!("ensure_schema falló: {}", format_pg_error(&e)));
-    client
+fn conectar() -> crate::db::local::pruebas::ClientePrueba {
+    crate::db::local::pruebas::conectar()
 }
 
 /// I-9: empleado con enero y febrero 2025, baja el 15/02; dos obras (A todo el año, B desde el 16/01).
@@ -181,7 +175,7 @@ fn i9_historial_empleado_obra_con_baja() {
     let rep_feb = crear_reporte(&mut tx, id_rp, id_revision, id_empleado, 2, 2025, "FEBRERO");
     asignar_obra(&mut tx, rep_feb, obra_a, 15, d(2025, 2, 28));
     tx.execute(
-        "INSERT INTO public.reportes_detalles_liquidaciones (id_reporte_liquidacion, clave, fecha, dias)
+        "INSERT INTO reportes_detalles_liquidaciones (id_reporte_liquidacion, clave, fecha, dias)
          VALUES ($1, 'BAJA', $2, 0)",
         &[&rep_feb, &d(2025, 2, 15)],
     )

@@ -1,0 +1,118 @@
+// Cambio de la contraseña del analista en el servidor central (Fase 7). La lógica vive en
+// src/contrasena_view_logic.rs.
+import { LineEdit } from "std-widgets.slint";
+import { AppData, AppLogic } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+
+// Botón del modal (neutro o primario), deshabilitado mientras hay una operación en curso.
+component BotonContrasena inherits Rectangle {
+    in property <string> texto;
+    in property <bool> primario: false;
+    in property <bool> activo: true;
+    callback clicked();
+
+    height: 36px;
+    min-width: 120px;
+    border-radius: 6px;
+    opacity: root.activo ? 1 : 0.5;
+    background: root.primario
+        ? (toque.has-hover && root.activo ? #1d4ed8 : #1e3a8a)
+        : (toque.has-hover && root.activo ? #e2e8f0 : #ffffff);
+    border-width: 1px;
+    border-color: root.primario ? #1e3a8a : #cbd5e1;
+
+    Text {
+        text: root.texto;
+        font-size: 13px;
+        font-weight: 700;
+        color: root.primario ? #ffffff : #334155;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    toque := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.activo;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ContrasenaModal inherits ModalOverlay {
+    ancho-max: 480px;
+    alto-contenido: contenido.preferred-height;
+
+    contenido := VerticalLayout {
+        padding: 24px;
+        spacing: 10px;
+
+        Text {
+            text: "Contraseña del servidor";
+            font-size: 18px;
+            font-weight: 800;
+            color: #0f172a;
+        }
+
+        Text {
+            text: "Es la contraseña de tu usuario en el servidor central. Si ya la cambiaste desde otro equipo, usa «Solo actualizar este equipo».";
+            font-size: 12px;
+            color: #475569;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "Nueva contraseña (mínimo 12 caracteres)";
+            font-size: 12px;
+            font-weight: 700;
+            color: #334155;
+        }
+
+        LineEdit {
+            input-type: password;
+            placeholder-text: "Nueva contraseña";
+            text <=> AppData.contrasena_nueva;
+            enabled: !AppData.contrasena_en_curso;
+        }
+
+        Text {
+            text: "Repite la nueva contraseña";
+            font-size: 12px;
+            font-weight: 700;
+            color: #334155;
+        }
+
+        LineEdit {
+            input-type: password;
+            placeholder-text: "Repite la contraseña";
+            text <=> AppData.contrasena_confirmar;
+            enabled: !AppData.contrasena_en_curso;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            BotonContrasena {
+                texto: "Solo actualizar este equipo";
+                activo: !AppData.contrasena_en_curso;
+                clicked => { AppLogic.contrasena_solo_este_equipo(); }
+            }
+
+            BotonContrasena {
+                texto: "Cambiar en el servidor";
+                primario: true;
+                activo: !AppData.contrasena_en_curso;
+                clicked => { AppLogic.contrasena_cambiar_en_servidor(); }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+
+            BotonContrasena {
+                texto: "Cerrar";
+                activo: !AppData.contrasena_en_curso;
+                clicked => { AppLogic.contrasena_cerrar(); }
+            }
+        }
+    }
+}

@@ -4,7 +4,7 @@
 //! revisión: borra sus tramos y su reflejo rvol, marca el reporte como no editado y lo reconstruye
 //! desde la cédula con su obra. Todo ocurre en una sola transacción.
 
-use postgres::{Client, Transaction};
+use crate::db::local::{Client, Transaction};
 use uuid::Uuid;
 
 use crate::db::bitacora_reportes::{cerrar_edicion, iniciar_edicion, ACCION_REVERTIR};
@@ -12,17 +12,17 @@ use crate::db::reporte_liquidaciones::sync_reportes_liquidaciones_for_revision_t
 use crate::db::schema::format_pg_error;
 
 const SQL_IDS_EMPLEADO: &str =
-    "SELECT id FROM public.reportes_liquidaciones WHERE id_revision = $1 AND id_empleado = $2";
+    "SELECT id FROM reportes_liquidaciones WHERE id_revision = $1 AND id_empleado = $2";
 
 const SQL_BORRAR_TRAMOS: &str =
-    "DELETE FROM public.reportes_detalles_liquidaciones WHERE id_reporte_liquidacion = ANY($1)";
+    "DELETE FROM reportes_detalles_liquidaciones WHERE id_reporte_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))";
 
-const SQL_BORRAR_RVOL: &str = "DELETE FROM public.reportes_vinculaciones_obras_liquidaciones \
-    WHERE id_reporte_liquidacion = ANY($1)";
+const SQL_BORRAR_RVOL: &str = "DELETE FROM reportes_vinculaciones_obras_liquidaciones \
+    WHERE id_reporte_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))";
 
-const SQL_MARCAR_NO_EDITADO: &str = "UPDATE public.reportes_liquidaciones \
+const SQL_MARCAR_NO_EDITADO: &str = "UPDATE reportes_liquidaciones \
     SET editado_usuario = false, cedula_actualizada = false \
-    WHERE id = ANY($1)";
+    WHERE id IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))";
 
 /// Revierte a la cédula los reportes de un empleado en una revisión, con registro en la bitácora.
 /// Confirma su propia transacción. Devuelve el número de reportes afectados.
@@ -75,7 +75,7 @@ pub fn revertir_reportes_empleado_tx(
 /// (un solo "Deshacer" revierte la acción completa). Los importes se recalculan con la regla canónica
 /// al cerrar el lote. `guardar`: (id_tramo, dias_cedula (no se modifica), dias_obra, obra o None).
 pub fn aplicar_plan_tramos(
-    client: &mut postgres::Client,
+    client: &mut crate::db::local::Client,
     accion: &str,
     borrar: &[Uuid],
     guardar: &[(Uuid, i16, i16, Option<Uuid>)],
@@ -93,7 +93,7 @@ pub fn aplicar_plan_tramos(
     let lote = crate::db::bitacora_reportes::iniciar_edicion(&mut tx, accion, &ids_reportes)?;
     if !borrar.is_empty() {
         tx.execute(
-            "DELETE FROM public.reportes_detalles_liquidaciones WHERE id = ANY($1)",
+            "DELETE FROM reportes_detalles_liquidaciones WHERE id IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&borrar],
         )
         .map_err(|e| format!("aplicar_plan_tramos (borrar): {}", crate::db::schema::format_pg_error(&e)))?;
@@ -101,7 +101,7 @@ pub fn aplicar_plan_tramos(
     for (id_tramo, _dias_cedula, dias_obra, obra) in guardar {
         let dias_obra = (*dias_obra).clamp(0, 31);
         tx.execute(
-            "UPDATE public.reportes_detalles_liquidaciones SET id_registro_obra = $2, dias_registro_obra = $3 WHERE id = $1",
+            "UPDATE reportes_detalles_liquidaciones SET id_registro_obra = $2, dias_registro_obra = $3 WHERE id = $1",
             &[id_tramo, obra, &dias_obra],
         )
         .map_err(|e| format!("aplicar_plan_tramos (guardar): {}", crate::db::schema::format_pg_error(&e)))?;
@@ -119,9 +119,9 @@ mod tests {
     #[test]
     fn revertir_borra_rdl_y_rvol_solo_de_los_reportes_recibidos() {
         assert!(SQL_BORRAR_TRAMOS.contains("reportes_detalles_liquidaciones"));
-        assert!(SQL_BORRAR_TRAMOS.contains("id_reporte_liquidacion = ANY($1)"));
+        assert!(SQL_BORRAR_TRAMOS.contains("id_reporte_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))"));
         assert!(SQL_BORRAR_RVOL.contains("reportes_vinculaciones_obras_liquidaciones"));
-        assert!(SQL_BORRAR_RVOL.contains("id_reporte_liquidacion = ANY($1)"));
+        assert!(SQL_BORRAR_RVOL.contains("id_reporte_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))"));
     }
 
     #[test]
@@ -141,7 +141,7 @@ mod tests {
         };
         let par: Option<(Uuid, Uuid)> = client
             .query(
-                "SELECT id_revision, id_empleado FROM public.reportes_liquidaciones \
+                "SELECT id_revision, id_empleado FROM reportes_liquidaciones \
                  WHERE id_empleado IS NOT NULL LIMIT 1",
                 &[],
             )

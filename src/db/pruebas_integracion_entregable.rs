@@ -39,7 +39,7 @@ fn excel_entregable_con_datos_reales() {
     // Revisión con más reportes activos (la más representativa)
     let rev: uuid::Uuid = client
         .query_one(
-            "SELECT id_revision FROM public.reportes_liquidaciones WHERE estado = 'ACTIVO' \
+            "SELECT id_revision FROM reportes_liquidaciones WHERE estado = 'ACTIVO' \
              GROUP BY id_revision ORDER BY COUNT(*) DESC LIMIT 1",
             &[],
         )
@@ -106,8 +106,8 @@ fn fetch_no_duplica_tramos_bd() {
     };
     let revs: Vec<(uuid::Uuid, i64)> = client
         .query(
-            "SELECT rl.id_revision, COUNT(d.id)::bigint FROM public.reportes_liquidaciones rl \
-             JOIN public.reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id \
+            "SELECT rl.id_revision, COUNT(d.id) FROM reportes_liquidaciones rl \
+             JOIN reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id \
              GROUP BY rl.id_revision",
             &[],
         )

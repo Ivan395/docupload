@@ -1,25 +1,44 @@
-use postgres::Client;
-use tokio_postgres_rustls::MakeRustlsConnect;
-use r2d2::Pool;
-use r2d2_postgres::PostgresConnectionManager;
-#[cfg(target_os = "windows")]
-use std::env;
+//! Pool global de la base local cifrada del perfil (SQLite + SQLCipher, sección 7).
+//!
+//! La app ya no se conecta a PostgreSQL: lee y escribe en la base local y el servicio de sincronización la
+//! cruza con el servidor central (`docu_local::sync`). La llave sale del llavero del sistema sin preguntar
+//! nada (D2); si no está, de la contraseña maestra del archivo de conexión.
+
 use std::sync::{Arc, RwLock};
 
-pub type DbPool = Pool<PostgresConnectionManager<MakeRustlsConnect>>;
-pub type PooledClient = r2d2::PooledConnection<PostgresConnectionManager<MakeRustlsConnect>>;
+use docu_local::perfil::RutasPerfil;
+
+pub use super::local::{Client, DbPool, PooledClient};
 
 static GLOBAL_POOL: RwLock<Option<Arc<DbPool>>> = RwLock::new(None);
-static IS_FALLBACK_ACTIVE: RwLock<bool> = RwLock::new(false);
 
-pub fn is_fallback_active() -> bool {
-    IS_FALLBACK_ACTIVE.read().ok().map(|b| *b).unwrap_or(false)
+/// Bóveda cifrada del perfil (sección 8) con la llave de datos con que se abrió la base.
+pub struct BovedaApp {
+    pub boveda: docu_local::boveda::Boveda,
+    pub dek: docu_local::crypto::Llave,
+    pub rutas: RutasPerfil,
 }
 
-pub fn set_fallback_active(active: bool) {
-    if let Ok(mut lock) = IS_FALLBACK_ACTIVE.write() {
-        *lock = active;
+static BOVEDA: RwLock<Option<Arc<BovedaApp>>> = RwLock::new(None);
+
+/// Bóveda del perfil. Si la base aún no está abierta, la abre (la bóveda usa la misma llave).
+pub fn boveda() -> Result<Arc<BovedaApp>, String> {
+    if let Some(b) = BOVEDA.read().ok().and_then(|g| g.clone()) {
+        return Ok(b);
     }
+    if get_global_pool().is_none() {
+        reload_global_pool(0)?;
+    }
+    BOVEDA
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or_else(|| "La bóveda de archivos de este equipo no está disponible.".to_string())
+}
+
+/// Ya no hay base de respaldo: se conserva por compatibilidad con la interfaz.
+pub fn is_fallback_active() -> bool {
+    false
 }
 
 pub fn set_global_pool(pool: Arc<DbPool>) {
@@ -32,6 +51,14 @@ pub fn get_global_pool() -> Option<Arc<DbPool>> {
     GLOBAL_POOL.read().ok().and_then(|guard| guard.clone())
 }
 
+/// Cierra el pool global (al terminar la app; ver [`DbPool::cerrar`]).
+pub fn cerrar_global_pool() {
+    let pool = GLOBAL_POOL.write().ok().and_then(|mut g| g.take());
+    if let Some(p) = pool {
+        p.cerrar(std::time::Duration::from_secs(10));
+    }
+}
+
 pub fn reload_global_pool(max_size: u32) -> Result<Arc<DbPool>, String> {
     let pool = create_pool(max_size)?;
     let arc_pool = Arc::new(pool);
@@ -39,72 +66,82 @@ pub fn reload_global_pool(max_size: u32) -> Result<Arc<DbPool>, String> {
     Ok(arc_pool)
 }
 
-pub fn get_connection_string() -> String {
-    if is_fallback_active() {
-        crate::db::config::get_local_fallback_config().to_connection_string()
-    } else {
-        crate::db::config::get_active_config().to_connection_string()
-    }
-}
-
-pub fn create_client() -> Result<Client, postgres::Error> {
-    let cfg = crate::db::config::get_active_config();
-    let connector = crate::db::config::create_tls_connector_with(cfg.ssl_verify);
-    let conn_str = cfg.to_connection_string();
-    Client::connect(&conn_str, connector)
-}
-
-/// Calcula el tamaño óptimo del pool de conexiones según los núcleos de CPU disponibles
-pub fn optimal_pool_size() -> u32 {
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get() as u32)
-        .unwrap_or(8);
-    // Doble de hilos disponibles para soportar Rayon y lecturas concurrentes sin bloqueo
-    (threads * 2).clamp(16, 32)
-}
-
-pub fn create_pool_for_config(cfg: &crate::db::config::DbConfig, max_size: u32) -> Result<DbPool, String> {
-    let conn_str = cfg.to_connection_string();
-    let config: postgres::Config = conn_str
-        .parse()
-        .map_err(|e| format!("Error parseando configuración PostgreSQL ({}): {}", cfg.host, e))?;
-    let connector = crate::db::config::create_tls_connector_with(cfg.ssl_verify);
-    let manager = PostgresConnectionManager::new(config, connector);
-    let target_size = if max_size == 0 {
-        optimal_pool_size()
-    } else {
-        max_size.max(optimal_pool_size())
+/// Conexión suelta: la toma del pool global (lo abre si hace falta).
+pub fn create_client() -> Result<PooledClient, super::local::Error> {
+    let pool = match get_global_pool() {
+        Some(p) => p,
+        None => reload_global_pool(0).map_err(super::local::Error::nuevo)?,
     };
-    Pool::builder()
-        .max_size(target_size)
-        .min_idle(Some(2.min(target_size)))
-        .connection_timeout(std::time::Duration::from_secs(30))
-        .build(manager)
-        .map_err(|e| format!("Error creando connection pool ({}): {}", cfg.host, e))
+    pool.get()
 }
 
+/// Conexiones del pool: SQLite admite muchos lectores y un escritor a la vez; los hilos de trabajo retienen su
+/// conexión durante una operación completa, así que hacen falta varias.
+pub fn optimal_pool_size() -> u32 {
+    let hilos = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(8);
+    hilos.clamp(4, 16)
+}
+
+fn rutas() -> RutasPerfil {
+    RutasPerfil::predeterminada()
+}
+
+/// Llave de datos del perfil (DEK): del llavero del sistema o, si no está, con la contraseña maestra del archivo
+/// de conexión. Nunca crea una llave nueva (eso lo hace la sincronización al crear la base).
+fn llave_datos(r: &RutasPerfil) -> Result<docu_local::crypto::Llave, String> {
+    if !r.llave_envuelta().exists() {
+        return Err("Este equipo aún no tiene la llave de sus datos locales.".into());
+    }
+    let mut fuente = |_: &str| crate::sync_local::contrasena_del_archivo();
+    let dek = docu_local::perfil::obtener_o_crear_dek(
+        r,
+        &docu_local::llavero::LlaveroSistema,
+        &mut fuente,
+        docu_local::crypto::ParamsArgon::default(),
+    )
+    .map_err(|e| format!("No se pudo abrir la llave de los datos locales: {e}"))?;
+    Ok(dek)
+}
+
+/// Espera máxima a que otra parte (el hilo de sincronización o el servicio) termine de crear la base local.
+const ESPERA_CREACION: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+
+/// Abre la base local del perfil. Si aún no existe y el perfil tiene archivo de conexión, la crea con los datos
+/// del servidor (D36) antes de abrirla. Si otra parte ya la está creando (`EnCurso`), espera a que termine: la base
+/// aparece de golpe (se hidrata en un archivo aparte y se renombra), así que existir quiere decir completa.
 pub fn create_pool(max_size: u32) -> Result<DbPool, String> {
-    let cfg = crate::db::config::get_active_config();
-    let _ = cfg.ensure_database_exists();
-    let pool = create_pool_for_config(&cfg, max_size)?;
-    if let Ok(mut client) = pool.get() {
-        if client.query_one("SELECT 1", &[]).is_ok() {
-            log::info!(
-                "Conectado exitosamente a la base de datos local: {} ({}:{})",
-                cfg.database,
-                cfg.host,
-                cfg.port
-            );
-            return Ok(pool);
+    let r = rutas();
+    if !r.db().exists() {
+        if !crate::sync_local::configurado() {
+            return Err("Este equipo aún no tiene el archivo de conexión al servidor central.".into());
+        }
+        let limite = std::time::Instant::now() + ESPERA_CREACION;
+        loop {
+            crate::sync_local::sincronizar_ahora()?;
+            if r.db().exists() {
+                break;
+            }
+            if std::time::Instant::now() > limite {
+                return Err("La base local aún no se ha creado: otra parte del programa la está descargando del \
+                            servidor. Intenta de nuevo en unos minutos."
+                    .into());
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
         }
     }
-
-    Err(format!(
-        "No se pudo conectar a la base de datos local '{}' en {}:{}",
-        cfg.database, cfg.host, cfg.port
-    ))
+    let dek = llave_datos(&r)?;
+    let llave = docu_local::sqlite::llave_de_base(&dek);
+    let n = if max_size == 0 { optimal_pool_size() } else { max_size.max(optimal_pool_size()) };
+    let pool = DbPool::abrir(&r.db(), &llave, n).map_err(|e| format!("No se pudo abrir la base local: {e}"))?;
+    log::info!("Base local abierta: {}", r.db().display());
+    let boveda = docu_local::boveda::Boveda::new(r.boveda(), &dek);
+    if let Ok(mut g) = BOVEDA.write() {
+        *g = Some(Arc::new(BovedaApp { boveda, dek, rutas: r }));
+    }
+    Ok(pool)
 }
 
+/// Estado de la base para la barra de estado (el nombre se conserva por la interfaz).
 #[derive(Debug, Clone)]
 pub struct PostgresDiagnosis {
     pub is_connected: bool,
@@ -114,89 +151,30 @@ pub struct PostgresDiagnosis {
 }
 
 pub fn diagnose_postgres() -> PostgresDiagnosis {
-    let cfg = crate::db::config::get_active_config();
-    let host = cfg.host.clone();
-    let port = cfg.port.to_string();
-
-    let connector = crate::db::config::create_tls_connector_with(cfg.ssl_verify);
-    let conn_str = cfg.to_connection_string();
-
-    match Client::connect(&conn_str, connector) {
-        Ok(mut client) => {
-            let ver: Result<String, _> = client.query_one("SELECT version()", &[]).map(|r| r.get(0));
-            let ver_str = ver.unwrap_or_else(|_| "PostgreSQL".to_string());
-            let short_ver = ver_str.split(',').next().unwrap_or("PostgreSQL").trim();
-
-            PostgresDiagnosis {
-                is_connected: true,
-                is_installed: true,
-                status_text: "Base de Datos: Modo Local".to_string(),
-                detail_text: format!("Conectado a {} local ({}:{})", short_ver, host, port),
-            }
+    let configurado = crate::sync_local::configurado();
+    let abierta = get_global_pool()
+        .and_then(|p| p.get().ok())
+        .is_some_and(|mut c| c.query_one("SELECT 1", &[]).is_ok());
+    let ultima = docu_local::motor::ultima_sincronizacion(&rutas())
+        .map(|f| f.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string())
+        .unwrap_or_else(|| "nunca".into());
+    if abierta {
+        PostgresDiagnosis {
+            is_connected: true,
+            is_installed: true,
+            status_text: "Base de datos local (cifrada)".to_string(),
+            detail_text: format!("Datos en este equipo. Última sincronización con el servidor: {ultima}."),
         }
-        Err(err) => {
-            let is_installed = check_if_postgres_installed_on_system();
-            PostgresDiagnosis {
-                is_connected: false,
-                is_installed,
-                status_text: "Base de datos local no disponible".to_string(),
-                detail_text: format!("No se pudo conectar a PostgreSQL local en {}:{}: {}.", host, port, err),
-            }
+    } else {
+        PostgresDiagnosis {
+            is_connected: false,
+            is_installed: configurado,
+            status_text: "Base de datos local no disponible".to_string(),
+            detail_text: if configurado {
+                "La base local aún no está lista. Revisa que NordVPN esté conectado y pulsa Reintentar.".to_string()
+            } else {
+                "Falta el archivo de conexión al servidor central.".to_string()
+            },
         }
     }
-}
-
-fn check_if_postgres_installed_on_system() -> bool {
-    // 1. Probar si el puerto local 5432 responde (cuando corre en Docker o servicio)
-    if std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], 5432)),
-        std::time::Duration::from_millis(300),
-    ).is_ok() {
-        return true;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::path::Path;
-        if Path::new(r"C:\Program Files\PostgreSQL").exists()
-            || Path::new(r"C:\Program Files (x86)\PostgreSQL").exists()
-            || Path::new(r"C:\PostgreSQL").exists()
-        {
-            return true;
-        }
-        if let Ok(path) = env::var("PATH") {
-            for p in path.split(';') {
-                if Path::new(p).join("psql.exe").exists() || Path::new(p).join("pg_ctl.exe").exists() {
-                    return true;
-                }
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        use std::path::Path;
-        if Path::new("/usr/lib/postgresql").exists()
-            || Path::new("/var/lib/pgsql").exists()
-            || Path::new("/etc/postgresql").exists()
-            || Path::new("/usr/bin/psql").exists()
-            || Path::new("/usr/bin/postgres").exists()
-        {
-            return true;
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        use std::path::Path;
-        if Path::new("/Library/PostgreSQL").exists()
-            || Path::new("/opt/homebrew/opt/postgresql@16").exists()
-            || Path::new("/opt/homebrew/opt/postgresql@15").exists()
-            || Path::new("/opt/homebrew/opt/postgresql@14").exists()
-            || Path::new("/usr/local/var/postgres").exists()
-        {
-            return true;
-        }
-    }
-
-    false
 }

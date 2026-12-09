@@ -8,7 +8,7 @@
 
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
-use postgres::Client;
+use crate::db::local::Client;
 use uuid::Uuid;
 
 use crate::asignacion_view_logic::{planear_cambio_dias_seguro, planear_quitar};
@@ -58,7 +58,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 
     let id_cliente: Uuid = tx
         .query_one(
-            "INSERT INTO public.clientes (nombre) VALUES ($1) RETURNING id",
+            "INSERT INTO clientes (nombre) VALUES ($1) RETURNING id",
             &[&nombre_cliente],
         )
         .map_err(|e| format!("Error creando cliente temporal: {e}"))?
@@ -66,7 +66,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 
     let id_rp: Uuid = tx
         .query_one(
-            "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
             &[&id_cliente, &registro],
         )
         .map_err(|e| format!("Error creando registro patronal temporal: {e}"))?
@@ -74,7 +74,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 
     let id_revision: Uuid = tx
         .query_one(
-            "INSERT INTO public.revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
             &[&id_rp, &nombre_revision],
         )
         .map_err(|e| format!("Error creando revisión temporal: {e}"))?
@@ -94,7 +94,7 @@ fn crear_datos_temporales(client: &mut Client) -> Result<DatosTemporales, String
 /// Borra el cliente temporal; la cascada elimina RP, revisiones, obras, reportes y archivos.
 fn borrar_datos_temporales(client: &mut Client, id_cliente: Uuid) -> Result<u64, String> {
     client
-        .execute("DELETE FROM public.clientes WHERE id = $1", &[&id_cliente])
+        .execute("DELETE FROM clientes WHERE id = $1", &[&id_cliente])
         .map_err(|e| format!("Error borrando cliente temporal {id_cliente}: {e}"))
 }
 
@@ -102,9 +102,9 @@ fn borrar_datos_temporales(client: &mut Client, id_cliente: Uuid) -> Result<u64,
 fn crear_obra(client: &mut Client, d: &DatosTemporales, numero: &str) -> Result<Uuid, String> {
     client
         .query_one(
-            "INSERT INTO public.registros_obras \
+            "INSERT INTO registros_obras \
              (id_revision, id_registro_patronal, numero, clase, tipo_obra, fecha_inicio, fecha_fin, monto, creado_usuario) \
-             VALUES ($1, $2, $3, 'PRUEBA', 'OBRA DE PRUEBA', '2026-03-01'::date, '2026-03-31'::date, 1000.0, true) \
+             VALUES ($1, $2, $3, 'PRUEBA', 'OBRA DE PRUEBA', '2026-03-01', '2026-03-31', 1000.0, true) \
              RETURNING id",
             &[&d.id_revision, &d.id_rp, &numero],
         )
@@ -210,7 +210,7 @@ fn guardar_cedula(pool: &DbPool, d: &DatosTemporales) -> Result<(), String> {
 fn reportes_de(client: &mut Client, d: &DatosTemporales) -> Result<Vec<(Uuid, Uuid)>, String> {
     client
         .query(
-            "SELECT id, id_empleado FROM public.reportes_liquidaciones WHERE id_revision = $1 ORDER BY id",
+            "SELECT id, id_empleado FROM reportes_liquidaciones WHERE id_revision = $1 ORDER BY id",
             &[&d.id_revision],
         )
         .map(|filas| filas.iter().map(|f| (f.get(0), f.get(1))).collect())
@@ -265,7 +265,7 @@ fn obras_en(tramos: &[ReporteLiquidacionRowDb]) -> Vec<Option<Uuid>> {
 fn editado_usuario(client: &mut Client, reporte: Uuid) -> Result<bool, String> {
     client
         .query_one(
-            "SELECT editado_usuario FROM public.reportes_liquidaciones WHERE id = $1",
+            "SELECT editado_usuario FROM reportes_liquidaciones WHERE id = $1",
             &[&reporte],
         )
         .map(|fila| fila.get::<_, bool>(0))
@@ -278,13 +278,13 @@ fn editado_usuario(client: &mut Client, reporte: Uuid) -> Result<bool, String> {
 fn movimientos_duplicados(client: &mut Client, id_revision: Uuid) -> Result<i64, String> {
     client
         .query_one(
-            "SELECT COUNT(*)::bigint FROM (
+            "SELECT COUNT(*) FROM (
                  SELECT rl.id, UPPER(TRIM(rdl.clave)), rdl.fecha
-                   FROM public.reportes_detalles_liquidaciones rdl
-                   JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+                   FROM reportes_detalles_liquidaciones rdl
+                   JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
                    JOIN (
                         SELECT id_liquidacion, UPPER(TRIM(clave)) AS clave_norm, fecha, MAX(subtotal) AS subtotal
-                          FROM public.detalles_liquidaciones
+                          FROM detalles_liquidaciones
                          GROUP BY id_liquidacion, UPPER(TRIM(clave)), fecha
                    ) dl ON dl.id_liquidacion = rl.id_liquidacion
                        AND dl.clave_norm = UPPER(TRIM(rdl.clave))

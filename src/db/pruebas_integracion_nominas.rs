@@ -5,25 +5,19 @@
 //! Nunca se hace COMMIT. Solo se ejecutan explícitamente con `cargo test -- --ignored`.
 
 use chrono::NaiveDate;
-use postgres::{Client, Transaction};
+use crate::db::local::Transaction;
 use uuid::Uuid;
 
-use crate::db::client::create_client;
 use crate::db::delete_nominas_de_revision_tx;
 use crate::db::nominas_reporte::{sync_reportes_nominas_revision_tx, SyncNominasResumen};
 use crate::db::reporte_liquidaciones::sync_reportes_liquidaciones_for_revision_tx;
-use crate::db::schema::{ensure_schema, format_pg_error};
 
 fn d(anio: i32, mes: u32, dia: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(anio, mes, dia).expect("fecha de prueba inválida")
 }
 
-fn conectar() -> Client {
-    let mut client = create_client()
-        .unwrap_or_else(|e| panic!("No se pudo conectar a PostgreSQL para pruebas de nóminas: {e}"));
-    ensure_schema(&mut client)
-        .unwrap_or_else(|e| panic!("ensure_schema falló: {}", format_pg_error(&e)));
-    client
+fn conectar() -> crate::db::local::pruebas::ClientePrueba {
+    crate::db::local::pruebas::conectar()
 }
 
 /// Crea cliente, registro patronal, revisión y un empleado temporales dentro de la transacción.
@@ -34,7 +28,7 @@ fn crear_contexto(tx: &mut Transaction<'_>, sufijo: &str) -> (Uuid, Uuid, Uuid, 
 
     let id_cliente: Uuid = tx
         .query_one(
-            "INSERT INTO public.clientes (nombre) VALUES ($1) RETURNING id",
+            "INSERT INTO clientes (nombre) VALUES ($1) RETURNING id",
             &[&nombre_cliente],
         )
         .expect("crear cliente de prueba")
@@ -42,7 +36,7 @@ fn crear_contexto(tx: &mut Transaction<'_>, sufijo: &str) -> (Uuid, Uuid, Uuid, 
 
     let id_rp: Uuid = tx
         .query_one(
-            "INSERT INTO public.registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, $2) RETURNING id",
             &[&id_cliente, &registro],
         )
         .expect("crear registro patronal de prueba")
@@ -50,7 +44,7 @@ fn crear_contexto(tx: &mut Transaction<'_>, sufijo: &str) -> (Uuid, Uuid, Uuid, 
 
     let id_revision: Uuid = tx
         .query_one(
-            "INSERT INTO public.revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
+            "INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, $2) RETURNING id",
             &[&id_rp, &format!("ZZ REVISION NOMINAS {}", uuid.simple())],
         )
         .expect("crear revisión de prueba")
@@ -58,7 +52,7 @@ fn crear_contexto(tx: &mut Transaction<'_>, sufijo: &str) -> (Uuid, Uuid, Uuid, 
 
     let id_empleado: Uuid = tx
         .query_one(
-            "INSERT INTO public.empleados (id_cliente, nombre, nss) VALUES ($1, 'PRUEBA NOMINAS', '12345678901') RETURNING id",
+            "INSERT INTO empleados (id_cliente, nombre, nss) VALUES ($1, 'PRUEBA NOMINAS', '12345678901') RETURNING id",
             &[&id_cliente],
         )
         .expect("crear empleado de prueba")
@@ -78,14 +72,14 @@ fn crear_nomina(
 ) -> Uuid {
     // nominas.id_cfdi es NOT NULL; cfdis solo requiere fecha_emision (con default).
     let id_cfdi: Uuid = tx
-        .query_one("INSERT INTO public.cfdis DEFAULT VALUES RETURNING id", &[])
+        .query_one("INSERT INTO cfdis DEFAULT VALUES RETURNING id", &[])
         .expect("crear cfdi de prueba")
         .get(0);
 
     let dias: f64 = ((fin - inicio).num_days() + 1) as f64;
     let id_nomina: Uuid = tx
         .query_one(
-            "INSERT INTO public.nominas
+            "INSERT INTO nominas
                 (id_cfdi, id_registro_patronal, id_revision, id_empleado,
                  fecha_pago, fecha_inicial_pago, fecha_final_pago, num_dias_pagados, total_sueldos)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1000.0)
@@ -96,13 +90,13 @@ fn crear_nomina(
         .get(0);
 
     let concepto: Option<Uuid> = tx
-        .query("SELECT id FROM public.conceptos LIMIT 1", &[])
+        .query("SELECT id FROM conceptos LIMIT 1", &[])
         .expect("consultar conceptos")
         .first()
         .map(|r| r.get(0));
     if let Some(id_concepto) = concepto {
         tx.execute(
-            "INSERT INTO public.detalles_nominas (id_nomina, id_concepto, clave, concepto, importe)
+            "INSERT INTO detalles_nominas (id_nomina, id_concepto, clave, concepto, importe)
              VALUES ($1, $2, '001', 'SUELDO PRUEBA', 1000.0)",
             &[&id_nomina, &id_concepto],
         )
@@ -121,7 +115,7 @@ fn crear_obra(
     fin: NaiveDate,
 ) -> Uuid {
     tx.query_one(
-        "INSERT INTO public.registros_obras
+        "INSERT INTO registros_obras
             (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin, creado_usuario)
          VALUES ($1, $2, $3, $4, $5, true)
          RETURNING id",
@@ -133,7 +127,7 @@ fn crear_obra(
 
 fn mover_obra(tx: &mut Transaction<'_>, id_obra: Uuid, inicio: NaiveDate, fin: NaiveDate) {
     tx.execute(
-        "UPDATE public.registros_obras SET fecha_inicio = $2, fecha_fin = $3 WHERE id = $1",
+        "UPDATE registros_obras SET fecha_inicio = $2, fecha_fin = $3 WHERE id = $1",
         &[&id_obra, &inicio, &fin],
     )
     .expect("mover obra de prueba");
@@ -141,7 +135,7 @@ fn mover_obra(tx: &mut Transaction<'_>, id_obra: Uuid, inicio: NaiveDate, fin: N
 
 fn estado(tx: &mut Transaction<'_>, id_nomina: Uuid) -> Option<String> {
     tx.query(
-        "SELECT estado FROM public.reportes_nominas WHERE id_nomina = $1",
+        "SELECT estado FROM reportes_nominas WHERE id_nomina = $1",
         &[&id_nomina],
     )
     .expect("consultar estado del reporte")
@@ -172,7 +166,7 @@ fn asignar_cedula(
 ) {
     let id_liquidacion: Uuid = tx
         .query_one(
-            "INSERT INTO public.liquidaciones
+            "INSERT INTO liquidaciones
                 (id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo, nombre_archivo)
              VALUES ($1, $2, $3, $4, $5, 'PRUEBA_NOMINAS.xlsx')
              RETURNING id",
@@ -182,7 +176,7 @@ fn asignar_cedula(
         .get(0);
 
     tx.execute(
-        "INSERT INTO public.detalles_liquidaciones (id_liquidacion, clave, fecha, dias, sdi, cf, patronal, obrera, subtotal)
+        "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias, sdi, cf, patronal, obrera, subtotal)
          VALUES ($1, 'PRUEBA', $2, $3, 300.0, 10.0, 15.0, 5.0, 15.0)",
         &[&id_liquidacion, &d(anio as i32, mes as u32, 15), &dias],
     )
@@ -191,9 +185,9 @@ fn asignar_cedula(
     sync_reportes_liquidaciones_for_revision_tx(tx, rev).expect("sync de reportes de liquidaciones");
 
     tx.execute(
-        "UPDATE public.reportes_detalles_liquidaciones SET id_registro_obra = $1, dias_registro_obra = $2
+        "UPDATE reportes_detalles_liquidaciones SET id_registro_obra = $1, dias_registro_obra = $2
          WHERE id_reporte_liquidacion IN (
-             SELECT id FROM public.reportes_liquidaciones WHERE id_revision = $3 AND id_empleado = $4
+             SELECT id FROM reportes_liquidaciones WHERE id_revision = $3 AND id_empleado = $4
          )",
         &[&obra, &dias, &rev, &emp],
     )
@@ -218,14 +212,14 @@ fn i2_sync_es_idempotente_y_respeta_ediciones() {
     assert_ne!(estado(&mut tx, b).as_deref(), Some("ACTIVO"), "nómina fuera de la obra no debe quedar ACTIVO");
     let filas_primera: i64 = tx
         .query_one(
-            "SELECT COUNT(*) FROM public.reportes_nominas WHERE id_revision = $1",
+            "SELECT COUNT(*) FROM reportes_nominas WHERE id_revision = $1",
             &[&rev],
         )
         .unwrap()
         .get(0);
 
     tx.execute(
-        "UPDATE public.reportes_nominas SET num_dias_pagados = 7, editado_usuario = true WHERE id_nomina = $1",
+        "UPDATE reportes_nominas SET num_dias_pagados = 7, editado_usuario = true WHERE id_nomina = $1",
         &[&a],
     )
     .unwrap();
@@ -235,7 +229,7 @@ fn i2_sync_es_idempotente_y_respeta_ediciones() {
 
     let dias: f64 = tx
         .query_one(
-            "SELECT num_dias_pagados FROM public.reportes_nominas WHERE id_nomina = $1",
+            "SELECT num_dias_pagados FROM reportes_nominas WHERE id_nomina = $1",
             &[&a],
         )
         .unwrap()
@@ -245,7 +239,7 @@ fn i2_sync_es_idempotente_y_respeta_ediciones() {
 
     let filas_segunda: i64 = tx
         .query_one(
-            "SELECT COUNT(*) FROM public.reportes_nominas WHERE id_revision = $1",
+            "SELECT COUNT(*) FROM reportes_nominas WHERE id_revision = $1",
             &[&rev],
         )
         .unwrap()
@@ -272,7 +266,7 @@ fn alcance_se_marca_y_se_revierte_sin_borrar() {
     // Sintética editada por el usuario, con fechas en junio (sin nómina asociada).
     let sintetica: Uuid = tx
         .query_one(
-            "INSERT INTO public.reportes_nominas
+            "INSERT INTO reportes_nominas
                 (id_nomina, id_registro_patronal, id_revision, id_empleado,
                  fecha_inicial_pago, fecha_final_pago, fecha_pago, sintetica, editado_usuario)
              VALUES (NULL, $1, $2, $3, $4, $5, $5, true, true)
@@ -288,14 +282,14 @@ fn alcance_se_marca_y_se_revierte_sin_borrar() {
     assert!(fuera.a_fuera_alcance >= 1, "debe marcar al menos una nómina fuera de alcance: {fuera:?}");
     assert_eq!(estado(&mut tx, a).as_deref(), Some("FUERA_ALCANCE"));
     assert_eq!(
-        contar(&mut tx, "SELECT COUNT(*) FROM public.reportes_nominas WHERE id_nomina = $1", a),
+        contar(&mut tx, "SELECT COUNT(*) FROM reportes_nominas WHERE id_nomina = $1", a),
         1,
         "la fila fuera de alcance no debe borrarse"
     );
 
     let estado_sintetica: String = tx
         .query_one(
-            "SELECT estado FROM public.reportes_nominas WHERE id = $1",
+            "SELECT estado FROM reportes_nominas WHERE id = $1",
             &[&sintetica],
         )
         .unwrap()
@@ -333,9 +327,9 @@ fn i3_borrar_nominas_de_una_revision_no_toca_otra() {
     let borradas = delete_nominas_de_revision_tx(&mut tx, rev_a).expect("borrado transaccional");
     assert!(borradas > 0, "el borrado debe eliminar filas de la revisión A");
 
-    let nominas_a = contar(&mut tx, "SELECT COUNT(*) FROM public.nominas WHERE id_revision = $1", rev_a);
-    let nominas_b = contar(&mut tx, "SELECT COUNT(*) FROM public.nominas WHERE id_revision = $1", rev_b);
-    let reportes_b = contar(&mut tx, "SELECT COUNT(*) FROM public.reportes_nominas WHERE id_revision = $1", rev_b);
+    let nominas_a = contar(&mut tx, "SELECT COUNT(*) FROM nominas WHERE id_revision = $1", rev_a);
+    let nominas_b = contar(&mut tx, "SELECT COUNT(*) FROM nominas WHERE id_revision = $1", rev_b);
+    let reportes_b = contar(&mut tx, "SELECT COUNT(*) FROM reportes_nominas WHERE id_revision = $1", rev_b);
     assert_eq!(nominas_a, 0, "no deben quedar nóminas de la revisión A");
     assert_eq!(nominas_b, 1, "las nóminas de la revisión B no deben tocarse");
     assert_eq!(reportes_b, 1, "los reportes de la revisión B no deben tocarse");
@@ -356,7 +350,7 @@ fn revision_sin_obras_de_usuario_no_inserta_nominas() {
     let resumen = sync(&mut tx, rev);
     assert_eq!(resumen.insertadas, 0, "sin obras de usuario no debe insertarse ninguna nómina: {resumen:?}");
     assert_eq!(
-        contar(&mut tx, "SELECT COUNT(*) FROM public.reportes_nominas WHERE id_revision = $1", rev),
+        contar(&mut tx, "SELECT COUNT(*) FROM reportes_nominas WHERE id_revision = $1", rev),
         0,
         "el reporte de la revisión debe quedar vacío"
     );
@@ -374,15 +368,15 @@ fn i1_liquidaciones_no_tocan_nominas() {
     for (nombre, src) in liquidaciones {
         assert!(!src.contains("nominas_reporte::"), "{nombre} no debe usar nominas_reporte::");
         assert!(
-            !src.contains("DELETE FROM public.reportes_nominas"),
-            "{nombre} no debe borrar public.reportes_nominas"
+            !src.contains("DELETE FROM reportes_nominas"),
+            "{nombre} no debe borrar reportes_nominas"
         );
     }
 
     let nominas = include_str!("nominas.rs");
-    assert!(!nominas.contains("DELETE FROM public.nominas\""), "nominas.rs no debe borrar todas las nóminas");
+    assert!(!nominas.contains("DELETE FROM nominas\""), "nominas.rs no debe borrar todas las nóminas");
     assert!(
-        !nominas.contains(".execute(\"DELETE FROM public.nominas\", &[])"),
-        "nominas.rs no debe ejecutar un DELETE sin filtro sobre public.nominas"
+        !nominas.contains(".execute(\"DELETE FROM nominas\", &[])"),
+        "nominas.rs no debe ejecutar un DELETE sin filtro sobre nominas"
     );
 }

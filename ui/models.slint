@@ -770,6 +770,10 @@ export struct ObraLoteFilaUi { renglon: int, numero: string, inicio: string, fin
 // Alta masiva de revisiones (ADD-03)
 export struct RevisionLoteFilaUi { renglon: int, nombre: string, folio: string, periodo: string, aprobacion: string, estado: string, es_error: bool, errores: string, incluir: bool, puede_incluir: bool }
 
+// Permisos de edición por revisión (9.3) y alertas (9.5) para el modal de colaboración
+export struct PermisoUi { id: string, revision: string, registro_patronal: string, cliente: string, dueno: string, solicitante: string, tipo: string, estado: string, vigencia: string, expira: string, motivo: string, creado: string, soy_dueno: bool }
+export struct AlertaUi { id: string, tipo: string, resumen: string, detalle: string, autor: string, revision: string, fecha: string, leida: bool }
+
 export global AppData {
     // Asignación por empleado (pestañas de Reporte)
     in-out property <int> reporte_tab_idx: 0; // 0 Detalle de cuotas, 1 Asignación por empleado, 2 Asignación por obra
@@ -1133,6 +1137,11 @@ export global AppData {
     // Analista en sesión (ADD-05)
     in-out property <string> analista_actual_nombre: "";
     in-out property <bool> show_analista_modal: false;
+    // Contraseña del analista en el servidor central (Fase 7)
+    in-out property <bool> show_contrasena_modal: false;
+    in-out property <string> contrasena_nueva: "";
+    in-out property <string> contrasena_confirmar: "";
+    in-out property <bool> contrasena_en_curso: false;
     in-out property <[string]> analistas_lista: [];
     in-out property <string> analista_nuevo_nombre: "";
 
@@ -1722,6 +1731,30 @@ export global AppData {
     in-out property <int> duplicados_pendientes: 0;
     in-out property <bool> duplicados_aviso_visible: false;
 
+    // Modal de permisos y alertas (9.3 y 9.5)
+    in-out property <bool> show_colaboracion_modal: false;
+    // 0: alertas, 1: permisos
+    in-out property <int> colaboracion_pestana: 0;
+    in-out property <[AlertaUi]> colaboracion_alertas: [];
+    in-out property <[PermisoUi]> colaboracion_permisos: [];
+    in-out property <bool> colaboracion_cargando: false;
+    in-out property <bool> colaboracion_solo_no_leidas: true;
+    in-out property <string> colaboracion_filtro_revision_id: "";
+    in-out property <string> colaboracion_filtro_revision_nombre: "";
+    // Insignias de la barra superior
+    in-out property <int> alertas_no_leidas: 0;
+    in-out property <int> permisos_pendientes_para_mi: 0;
+    // Estado de la revisión abierta
+    in-out property <bool> revision_solo_lectura: false;
+    in-out property <string> revision_dueno_nombre: "";
+    in-out property <string> revision_permiso_vence: "";
+    in-out property <bool> revision_solicitud_pendiente: false;
+    // Solicitud de permiso
+    in-out property <bool> show_solicitar_permiso: false;
+    in-out property <bool> solicitud_transferencia: false;
+    in-out property <string> solicitud_motivo: "";
+    in-out property <string> aprobacion_horas: "8";
+
     in-out property <bool> show_system_error_modal: false;
     in-out property <string> system_error_modal_title: "Error al Guardar la Información";
     in-out property <string> system_error_modal_detail: "";
@@ -2140,4 +2173,25 @@ callback recargar_cedulas_view();
     callback analista_abrir_selector();
     callback analista_elegir(string);
     callback analista_cerrar_selector();
+
+    // Contraseña del analista en el servidor central (Fase 7)
+    callback contrasena_abrir();
+    callback contrasena_cerrar();
+    callback contrasena_cambiar_en_servidor();
+    callback contrasena_solo_este_equipo();
+
+    // Permisos y alertas (9.3 y 9.5)
+    callback colaboracion_abrir();
+    callback colaboracion_cerrar();
+    callback colaboracion_refrescar();
+    callback colaboracion_quitar_filtro_revision();
+    callback alerta_marcar_leida(string);
+    callback alertas_marcar_todas();
+    callback permiso_solicitar_abrir();
+    callback permiso_solicitar_cerrar();
+    callback permiso_solicitar_enviar();
+    callback permiso_aprobar(string);
+    callback permiso_rechazar(string);
+    callback permiso_revocar(string);
+    callback permiso_cancelar(string);
 }

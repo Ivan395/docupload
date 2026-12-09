@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- DocUpload: sincronización cada hora con el servidor central, como root y sin sesión iniciada (análisis 5.2).
+     Lo instala el .pkg en /Library/LaunchDaemons. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.docuffacd.sync</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Applications/DocUpload.app/Contents/MacOS/docu_ffacd</string>
+        <string>--sync-once</string>
+        <string>--todos-los-perfiles</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>3600</integer>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>LowPriorityIO</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Library/Logs/DocUpload/sync.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Library/Logs/DocUpload/sync.err.log</string>
+</dict>
+</plist>

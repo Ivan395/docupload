@@ -1,0 +1,11 @@
+[Unit]
+Description=DocUpload: sincronización cada hora con el servidor central
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+# Si el equipo estaba apagado a la hora, se sincroniza al encender.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

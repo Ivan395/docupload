@@ -1,0 +1,17 @@
+# Arch: carpetas de máquina, temporizador de sincronización e instalación de NordVPN (AUR) en segundo plano.
+post_install() {
+    /usr/lib/docu_ffacd/postinstalar
+}
+
+post_upgrade() {
+    /usr/lib/docu_ffacd/postinstalar
+}
+
+pre_remove() {
+    /usr/lib/docu_ffacd/prequitar
+}
+
+post_remove() {
+    [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1
+    true
+}
