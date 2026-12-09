@@ -139,9 +139,23 @@ pub fn preparar_base_local() -> Result<BasePreparada, String> {
 
 /// Prepara la base local (ver [`preparar_base_local`]) y abre el pool global. Bloquea: solo desde un hilo de trabajo.
 pub fn preparar_y_abrir_global_pool(max_size: u32) -> Result<(Arc<DbPool>, BasePreparada), String> {
-    let preparada = preparar_base_local()?;
-    let pool = reload_global_pool(max_size)?;
-    Ok((pool, preparada))
+    let resultado = preparar_base_local().and_then(|preparada| Ok((reload_global_pool(max_size)?, preparada)));
+    registrar_error_preparacion(resultado.as_ref().err().cloned());
+    resultado
+}
+
+/// Último error al preparar o abrir la base local (vacío si la última vez fue bien). Lo muestra el diagnóstico.
+static ULTIMO_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Guarda el resultado de la última preparación de la base local (`None` si salió bien).
+pub fn registrar_error_preparacion(e: Option<String>) {
+    if let Ok(mut g) = ULTIMO_ERROR.lock() {
+        *g = e;
+    }
+}
+
+fn ultimo_error_preparacion() -> Option<String> {
+    ULTIMO_ERROR.lock().ok().and_then(|g| g.clone())
 }
 
 /// ¿La base del pool global está en modo local (creada sin servidor central y aún no unida al servidor)?
@@ -184,9 +198,6 @@ fn rutas() -> RutasPerfil {
 /// Llave de datos del perfil (DEK): del llavero del sistema o, si no está, con la contraseña maestra del archivo
 /// de conexión. Nunca crea una llave nueva (eso lo hace la sincronización al crear la base).
 fn llave_datos(r: &RutasPerfil) -> Result<docu_local::crypto::Llave, String> {
-    if !r.llave_envuelta().exists() {
-        return Err("Este equipo aún no tiene la llave de sus datos locales.".into());
-    }
     let mut fuente = |_: &str| crate::sync_local::contrasena_del_archivo();
     let dek = docu_local::perfil::obtener_o_crear_dek(
         r,
@@ -194,7 +205,13 @@ fn llave_datos(r: &RutasPerfil) -> Result<docu_local::crypto::Llave, String> {
         &mut fuente,
         docu_local::crypto::ParamsArgon::default(),
     )
-    .map_err(|e| format!("No se pudo abrir la llave de los datos locales: {e}"))?;
+    .map_err(|e| match e {
+        docu_local::Error::Cancelado => {
+            "Este equipo aún no tiene la llave de sus datos locales: importa el archivo de conexión que te dio el administrador."
+                .to_string()
+        }
+        otro => format!("No se pudo abrir la llave de los datos locales: {otro}"),
+    })?;
     Ok(dek)
 }
 
@@ -260,11 +277,15 @@ pub fn diagnose_postgres() -> PostgresDiagnosis {
                 .to_string(),
         }
     } else {
+        let detalle = match ultimo_error_preparacion() {
+            Some(e) => format!("No se pudo preparar la base local: {e}. Pulsa Reintentar."),
+            None => "La base de datos de este equipo todavía no está lista. Pulsa Reintentar.".to_string(),
+        };
         PostgresDiagnosis {
             is_connected: false,
             is_installed: configurado,
             status_text: "Base local no disponible".to_string(),
-            detail_text: "La base de datos de este equipo todavía no está lista. Pulsa Reintentar.".to_string(),
+            detail_text: detalle,
         }
     }
 }
