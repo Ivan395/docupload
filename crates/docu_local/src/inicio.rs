@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sqlx::postgres::PgPool;
+use sqlx::ConnectOptions;
 
 use crate::crypto::{Llave, ETIQUETA_SQLITE};
 use crate::hidratacion::{Avance, ResumenHidratacion};
@@ -235,6 +236,7 @@ pub fn opciones_semilla(host: &str, puerto: u16, base: &str, usuario: &str, cont
         .password(contrasena)
         .ssl_mode(sqlx::postgres::PgSslMode::Prefer)
         .application_name("docupload-semilla")
+        .log_slow_statements(log::LevelFilter::Debug, std::time::Duration::from_secs(5))
 }
 
 /// Crea la base local sin el servidor central (D36 sin conexión): esquema vacío, o sembrado desde la base
