@@ -86,6 +86,9 @@ if [ $1 -eq 0 ] ; then
 fi
 
 %changelog
+* Wed Dec 09 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.7-1
+- La base creada sin servidor se abre aunque todavía no haya archivo de conexión; el aviso muestra el error real; el registro va a la carpeta de datos del usuario (o /var/log/docu_ffacd en el servicio).
+
 * Wed Dec 09 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.6-1
 - Funciona sin el servidor central: crea la base local en el equipo y la integra al servidor cuando vuelve; la ventana ya no se congela al preparar la base; límites de tiempo en la red; una sola ventana por usuario.
 

@@ -187,6 +187,30 @@ pub fn obtener_o_crear_dek(
     Ok(dek)
 }
 
+/// DEK para trabajar sin servidor cuando aún no hay contraseña maestra (sin archivo de conexión): si el llavero
+/// ya tiene una la usa; si no existe ni en el llavero ni en `llave.enc`, crea una nueva y la guarda SOLO en el
+/// llavero del sistema. Al importar el archivo de conexión, `obtener_o_crear_dek` escribe `llave.enc` con la
+/// contraseña maestra (rama "el llavero tiene la DEK pero falta llave.enc").
+pub fn obtener_o_crear_dek_sin_contrasena(
+    rutas: &RutasPerfil,
+    llavero: &dyn AlmacenLlaves,
+    fuente: &mut dyn FuenteContrasena,
+    params: ParamsArgon,
+) -> Resultado<Llave> {
+    match obtener_o_crear_dek(rutas, llavero, fuente, params) {
+        Err(Error::Cancelado) if !rutas.llave_envuelta().exists() => {
+            let dek = Llave::aleatoria();
+            // Nunca se usa una llave que no quedó guardada en ningún sitio.
+            llavero.guardar(&rutas.id_llavero(), &dek)?;
+            log::warn!(
+                "Llave de datos creada solo en el llavero del sistema (sin contraseña maestra todavía): importa el archivo de conexión para respaldarla."
+            );
+            Ok(dek)
+        }
+        otro => otro,
+    }
+}
+
 /// Reenvuelve la DEK con una contraseña maestra nueva (5.6): no recifra la base ni la bóveda.
 pub fn cambiar_contrasena_maestra(rutas: &RutasPerfil, dek: &Llave, nueva: &str, params: ParamsArgon) -> Resultado<()> {
     let sobre = crypto::envolver_dek(nueva, params, dek)?;
@@ -233,6 +257,32 @@ mod tests {
         cambiar_contrasena_maestra(&rutas, &dek, "nueva", ParamsArgon::pruebas()).unwrap();
         let mut f = |_: &str| Some("nueva".to_string());
         assert_eq!(obtener_o_crear_dek(&rutas, &LlaveroMemoria::default(), &mut f, ParamsArgon::pruebas()).unwrap(), dek);
+    }
+
+    #[test]
+    fn dek_sin_contrasena_luego_se_respalda_al_importar() {
+        let dir = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(dir.path().join("perfil"));
+        rutas.preparar().unwrap();
+        let llavero = LlaveroMemoria::default();
+        // (a) Sin contraseña: se crea y queda solo en el llavero.
+        let dek = obtener_o_crear_dek_sin_contrasena(&rutas, &llavero, &mut |_: &str| None, ParamsArgon::pruebas())
+            .unwrap();
+        assert!(!rutas.llave_envuelta().exists());
+        assert_eq!(llavero.leer(&rutas.id_llavero()).unwrap(), Some(dek.clone()));
+        let otra = obtener_o_crear_dek_sin_contrasena(&rutas, &llavero, &mut |_: &str| None, ParamsArgon::pruebas())
+            .unwrap();
+        assert_eq!(dek, otra);
+        // (b) Al tener contraseña, se escribe llave.enc con la misma DEK.
+        let mut f = |_: &str| Some("contraseña de prueba 123".to_string());
+        let con_clave = obtener_o_crear_dek(&rutas, &llavero, &mut f, ParamsArgon::pruebas()).unwrap();
+        assert_eq!(con_clave, dek);
+        assert!(rutas.llave_envuelta().exists());
+        // (c) Con llave.enc existente y llavero vacío, sin contraseña: no se crea una llave nueva.
+        let vacio = LlaveroMemoria::default();
+        let r = obtener_o_crear_dek_sin_contrasena(&rutas, &vacio, &mut |_: &str| None, ParamsArgon::pruebas());
+        assert!(matches!(r, Err(Error::Cancelado)));
+        assert_eq!(vacio.leer(&rutas.id_llavero()).unwrap(), None);
     }
 
     #[test]

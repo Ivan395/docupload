@@ -322,7 +322,7 @@ pub fn crear_base_sin_servidor(
     fuente: &mut dyn FuenteContrasena,
     semilla: Option<sqlx::postgres::PgConnectOptions>,
 ) -> Resultado<u64> {
-    let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
+    let dek = perfil::obtener_o_crear_dek_sin_contrasena(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
     let (base, filas) = crate::runtime::bloquear(inicio::crear_base_sin_servidor(rutas, &dek, semilla, &|_| {}))?;
     crate::runtime::bloquear(base.cerrar());
     if configurado(rutas) {
