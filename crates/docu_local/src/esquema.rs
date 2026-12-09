@@ -24,7 +24,8 @@ use crate::Resultado;
 /// - 2: permisos locales (solo lectura de revisiones ajenas sin permiso vigente).
 /// - 3: las columnas `character(n)` se leen sin el relleno de espacios de PostgreSQL; las bases ya
 ///   hidratadas se limpian al migrar (sin encolar cambios ni disparar reglas).
-pub const VERSION_ESQUEMA: i64 = 3;
+/// - 4: las revisiones nuevas sin dueño quedan a nombre del analista en sesión (disparador `dueno_revision_nueva`).
+pub const VERSION_ESQUEMA: i64 = 4;
 
 pub const SQL_BASE: &str = include_str!("../migraciones/0001_esquema_base.sql");
 pub const SQL_SYNC: &str = include_str!("../migraciones/0002_sync_local.sql");
@@ -492,7 +493,45 @@ mod tests {
         assert_eq!(n, 0);
         assert_eq!(estado(p, "aplicando_bajada").await.unwrap().as_deref(), Some("0"));
         let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(p).await.unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
+        base.cerrar().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn revision_nueva_queda_a_nombre_del_analista_en_sesion() {
+        let (_d, base) = base_temporal().await;
+        let p = &base.escritura;
+        let ana: uuid::Uuid = sqlx::query_scalar("INSERT INTO analistas (nombre) VALUES ('Ana') RETURNING id").fetch_one(p).await.unwrap();
+        sqlx::query("INSERT INTO sync_estado (clave, valor) VALUES ('analista_actual', ?) ON CONFLICT (clave) DO UPDATE SET valor = excluded.valor")
+            .bind(ana.simple().to_string())
+            .execute(p)
+            .await
+            .unwrap();
+        let cliente: uuid::Uuid = sqlx::query_scalar("INSERT INTO clientes (nombre) VALUES ('C') RETURNING id").fetch_one(p).await.unwrap();
+        let rp: uuid::Uuid = sqlx::query_scalar("INSERT INTO registros_patronales (id_cliente, registro) VALUES (?, 'R1') RETURNING id")
+            .bind(cliente)
+            .fetch_one(p)
+            .await
+            .unwrap();
+        let rev: uuid::Uuid = sqlx::query_scalar("INSERT INTO revisiones (id_registro_patronal, nombre) VALUES (?, 'REV') RETURNING id")
+            .bind(rp)
+            .fetch_one(p)
+            .await
+            .unwrap();
+        let (dueno, autora): (Option<uuid::Uuid>, Option<uuid::Uuid>) =
+            sqlx::query_as("SELECT id_analista_responsable, created_by FROM revisiones WHERE id = ?").bind(rev).fetch_one(p).await.unwrap();
+        assert_eq!((dueno, autora), (Some(ana), Some(ana)));
+
+        // Una bajada del servidor no cambia el dueño que llega.
+        fijar_estado(p, "aplicando_bajada", Some("1")).await.unwrap();
+        let bajada: uuid::Uuid = sqlx::query_scalar("INSERT INTO revisiones (id_registro_patronal, nombre) VALUES (?, 'BAJADA') RETURNING id")
+            .bind(rp)
+            .fetch_one(p)
+            .await
+            .unwrap();
+        fijar_estado(p, "aplicando_bajada", None).await.unwrap();
+        let dueno: Option<uuid::Uuid> = sqlx::query_scalar("SELECT id_analista_responsable FROM revisiones WHERE id = ?").bind(bajada).fetch_one(p).await.unwrap();
+        assert_eq!(dueno, None);
         base.cerrar().await;
     }
 

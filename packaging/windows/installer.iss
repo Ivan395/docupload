@@ -42,6 +42,8 @@ Name: "nordvpn"; Description: "Instalar NordVPN (necesario para conectarse al se
 ; Se conservan al desinstalar: sin las llaves no se podrían abrir las bases cifradas.
 Name: "{commonappdata}\DocUpload"; Flags: uninsneveruninstall
 Name: "{commonappdata}\DocUpload\perfiles"; Permissions: users-modify; Flags: uninsneveruninstall
+; Analista asignado a la computadora (equipo\asignacion.json): la crea la primera cuenta (CREATOR OWNER) o el instalador.
+Name: "{commonappdata}\DocUpload\equipo"; Flags: uninsneveruninstall
 Name: "{commonappdata}\DocUpload\llaves"; Flags: uninsneveruninstall
 
 [Files]
@@ -61,6 +63,8 @@ Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\DocUpload\llaves"" 
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--preparar-maquina"; StatusMsg: "Preparando la llave del equipo..."; Flags: runhidden waituntilterminated
 ; Sincronización cada hora como SYSTEM, también sin sesión iniciada; si el equipo estaba apagado, al encender (StartWhenAvailable).
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$a = New-ScheduledTaskAction -Execute '{app}\{#MyAppExeName}' -Argument '--sync-once --todos-los-perfiles'; $t = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 1); $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 50); $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; Register-ScheduledTask -TaskPath '\DocUpload\' -TaskName 'Sincronizacion' -Description 'DocUpload: sincronizacion con el servidor central' -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null"""; StatusMsg: "Programando la sincronización..."; Flags: runhidden waituntilterminated
+; Asigna la computadora al analista del archivo (como administrador; también reasigna al reinstalar con otro archivo).
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--asignar-equipo ""{code:ArchivoConexion}"""; StatusMsg: "Asignando la computadora al analista..."; Flags: runhidden waituntilterminated; Check: HayArchivoConexion
 ; Archivo de conexión del analista (cred-server-remote-*.json o conexion_docu_*.json) junto al instalador: se importa como el usuario
 ; que instala (no como administrador), para que quede en su %APPDATA%\DocUpload.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--importar-conexion ""{code:ArchivoConexion}"""; StatusMsg: "Configurando la conexión al servidor..."; Flags: runasoriginaluser runhidden waituntilterminated; Check: HayArchivoConexion

@@ -25,11 +25,10 @@ import { UploadCard } from "upload_card.slint";
 import { ActionPanel } from "action_panel.slint";
 import { ResultsPanel } from "results_panel.slint";
 import { UpdateModal } from "update_modal.slint";
-import { AnalistaModal } from "analista_modal.slint";
 import { ContrasenaModal } from "contrasena_modal.slint";
 import { CargaAdvertenciasModal } from "carga_advertencias_modal.slint";
 import { DuplicadosModal, AvisoDuplicados } from "duplicados_modal.slint";
-import { ColaboracionModal, SolicitarPermisoModal } from "colaboracion_modal.slint";
+import { ColaboracionModal, SolicitarPermisoModal, CompartirRevisionModal } from "colaboracion_modal.slint";
 export { AppData, AppLogic, DateHelper, DateDmy, FileItemData, UnprocessedItemData, MismatchDetailItem, ProcessingSummary, ClienteCardData, RegistroPatronalData, EmpleadoData, RevisionData, RegistroObraData, CedulaFileItem, CedulaDetalleRow, CedulaSumatoriaRow, ReporteObraItem, ReporteLiquidacionRow, CalendarDayCell, CalendarHolidayItem, CalendarRevisionItem } from "models.slint";
 import { AppData, AppLogic } from "models.slint";
 import { OperacionEnCursoOverlay } from "operacion_overlay.slint";
@@ -152,6 +151,78 @@ export component MainWindow inherits Window {
                         color: #1e40af;
                         vertical-alignment: center;
                         overflow: elide;
+                    }
+                }
+            }
+            if AppData.selected_revision_id != "" && AppData.revision_soy_dueno : Rectangle {
+                height: 34px;
+                background: #ecfdf5;
+                border-width: 0px;
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "Esta revisión es tuya. Los demás analistas la ven en solo lectura.";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #065f46;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        height: 24px;
+                        border-radius: 6px;
+                        background: compartir_perm_touch.has-hover ? #d1fae5 : #ffffff;
+                        border-width: 1px;
+                        border-color: #059669;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text { text: "Compartir edición"; font-size: 11px; font-weight: 800; color: #065f46; vertical-alignment: center; }
+                        }
+                        compartir_perm_touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.permiso_compartir_abrir(); }
+                        }
+                    }
+                }
+            }
+            if AppData.selected_revision_id != "" && AppData.revision_sin_dueno : Rectangle {
+                height: 34px;
+                background: #f1f5f9;
+                border-width: 0px;
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "Esta revisión no tiene dueño: cualquier analista puede editarla.";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #334155;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        height: 24px;
+                        border-radius: 6px;
+                        background: asignarme_touch.has-hover ? #e2e8f0 : #ffffff;
+                        border-width: 1px;
+                        border-color: #64748b;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text { text: "Asignármela"; font-size: 11px; font-weight: 800; color: #334155; vertical-alignment: center; }
+                        }
+                        asignarme_touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.revision_asignarme(); }
+                        }
                     }
                 }
             }
@@ -468,9 +539,6 @@ export component MainWindow inherits Window {
     // MODAL DE ACTUALIZACIÓN DE SOFTWARE
     if AppData.show_update_modal : UpdateModal {}
 
-    // SELECTOR DE ANALISTA DE LA SESIÓN (ADD-05)
-    if AppData.show_analista_modal : AnalistaModal {}
-
     // CONTRASEÑA DEL ANALISTA EN EL SERVIDOR (Fase 7)
     if AppData.show_contrasena_modal : ContrasenaModal {}
 
@@ -483,6 +551,13 @@ export component MainWindow inherits Window {
         z: 9300;
     }
     if AppData.show_solicitar_permiso : SolicitarPermisoModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 9450;
+    }
+    if AppData.show_compartir_revision : CompartirRevisionModal {
         x: 0px;
         y: 0px;
         width: parent.width;

@@ -830,6 +830,140 @@ mod tests {
         }
     }
 
+    /// El dueño de una revisión concede permiso sin solicitud (A -> B). El servidor lo acepta y B lo recibe.
+    /// Después B se autoaprueba una TRANSFERENCIA sin que A la conceda: el servidor debe rechazarla.
+    ///  DOCU_PRUEBA_PG_URL_A=postgres://analista_prueba_a:…@127.0.0.1:55441/firma_fiscal_acd \
+    ///  DOCU_PRUEBA_PG_URL_B=postgres://analista_prueba_b:…@127.0.0.1:55441/firma_fiscal_acd \
+    ///  cargo test -p docu_local -- --ignored dueno_concede_permiso_sin_solicitud --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_PG_URL_A y DOCU_PRUEBA_PG_URL_B"]
+    async fn dueno_concede_permiso_sin_solicitud() {
+        let (Ok(url_a), Ok(url_b)) = (std::env::var("DOCU_PRUEBA_PG_URL_A"), std::env::var("DOCU_PRUEBA_PG_URL_B")) else { return };
+        let d = tempfile::tempdir().unwrap();
+        let (a, pg_a, bov_a) = equipo(url_a, &d.path().join("a")).await;
+        let (b, pg_b, bov_b) = equipo(url_b, &d.path().join("b")).await;
+        let almacen: Arc<dyn AlmacenObjetos> = Arc::new(AlmacenMemoria::default());
+
+        let analista = |base: &BaseLocal, usuario: &'static str| {
+            let base = base.lectura.clone();
+            async move {
+                let id: Uuid = sqlx::query_scalar("SELECT id FROM analistas WHERE usuario_pg = ?")
+                    .bind(usuario)
+                    .fetch_one(&base)
+                    .await
+                    .unwrap();
+                id
+            }
+        };
+        let id_a = analista(&a, "analista_prueba_a").await;
+        let id_b = analista(&b, "analista_prueba_b").await;
+        let id_b_en_a = analista(&a, "analista_prueba_b").await;
+
+        // A es el analista en sesión: crea la revisión que será suya.
+        let poner_sesion = |base: &BaseLocal, id: Uuid| {
+            let escritura = base.escritura.clone();
+            async move {
+                sqlx::query("INSERT INTO sync_estado (clave, valor) VALUES ('analista_actual', ?) ON CONFLICT (clave) DO UPDATE SET valor = excluded.valor")
+                    .bind(id.simple().to_string())
+                    .execute(&escritura)
+                    .await
+                    .unwrap();
+            }
+        };
+        poner_sesion(&a, id_a).await;
+        let sufijo = Uuid::now_v7().simple().to_string().to_uppercase();
+        let id_cliente = Uuid::now_v7();
+        sqlx::query("INSERT INTO clientes (id, nombre) VALUES (?, ?)")
+            .bind(id_cliente)
+            .bind(format!("PRUEBA PERMISO {sufijo}"))
+            .execute(&a.escritura)
+            .await
+            .unwrap();
+        let id_rp = Uuid::now_v7();
+        sqlx::query("INSERT INTO registros_patronales (id, id_cliente, registro) VALUES (?, ?, ?)")
+            .bind(id_rp)
+            .bind(id_cliente)
+            .bind(format!("R{}", &sufijo[sufijo.len() - 10..]))
+            .execute(&a.escritura)
+            .await
+            .unwrap();
+        let id_rev = Uuid::now_v7();
+        sqlx::query("INSERT INTO revisiones (id, id_registro_patronal, nombre, id_analista_responsable) VALUES (?, ?, ?, ?)")
+            .bind(id_rev)
+            .bind(id_rp)
+            .bind(format!("REV PERMISO {sufijo}"))
+            .bind(id_a)
+            .execute(&a.escritura)
+            .await
+            .unwrap();
+        let ra = sincronizar(&a, &pg_a, almacen.clone(), &bov_a).await.unwrap();
+        println!("A (revision): {}", ra.texto());
+        let errores: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT tabla, op, ultimo_error FROM sync_salida WHERE ultimo_error IS NOT NULL")
+            .fetch_all(&a.lectura)
+            .await
+            .unwrap();
+        assert_eq!(ra.con_error, 0, "errores A: {errores:?}");
+
+        // A concede a B un permiso TEMPORAL de 8 horas, sin solicitud previa.
+        let id_permiso = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO revisiones_permisos (id, id_revision, id_analista_dueno, id_analista_solicitante, tipo, estado, vigencia_horas, aprobado_at, expira_at, motivo) \
+             VALUES (?, ?, ?, ?, 'TEMPORAL', 'APROBADO', 8, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now','+8 hours'), 'Compartida por el dueño')",
+        )
+        .bind(id_permiso)
+        .bind(id_rev)
+        .bind(id_a)
+        .bind(id_b_en_a)
+        .execute(&a.escritura)
+        .await
+        .unwrap();
+        let ra = sincronizar(&a, &pg_a, almacen.clone(), &bov_a).await.unwrap();
+        println!("A (permiso): {}", ra.texto());
+        let errores: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT tabla, op, ultimo_error FROM sync_salida WHERE ultimo_error IS NOT NULL")
+            .fetch_all(&a.lectura)
+            .await
+            .unwrap();
+        println!("errores A: {errores:?}");
+        assert_eq!(ra.con_error, 0, "el servidor debe aceptar el permiso que concede el dueño");
+
+        // B recibe el permiso aprobado.
+        let rb = sincronizar(&b, &pg_b, almacen.clone(), &bov_b).await.unwrap();
+        println!("B: {}", rb.texto());
+        let estado: Option<String> = sqlx::query_scalar("SELECT estado FROM revisiones_permisos WHERE id = ?")
+            .bind(id_permiso)
+            .fetch_optional(&b.lectura)
+            .await
+            .unwrap();
+        assert_eq!(estado.as_deref(), Some("APROBADO"), "B recibe el permiso concedido");
+
+        // B, en su equipo, se autoaprueba una transferencia de la que A no sabe nada: el servidor debe rechazarla.
+        poner_sesion(&b, id_b).await;
+        let id_auto = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO revisiones_permisos (id, id_revision, id_analista_dueno, id_analista_solicitante, tipo, estado, aprobado_at, motivo) \
+             VALUES (?, ?, ?, ?, 'TRANSFERENCIA_PERMANENTE', 'APROBADO', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'autoaprobada')",
+        )
+        .bind(id_auto)
+        .bind(id_rev)
+        .bind(id_a)
+        .bind(id_b)
+        .execute(&b.escritura)
+        .await
+        .unwrap();
+        let rb2 = sincronizar(&b, &pg_b, almacen.clone(), &bov_b).await.unwrap();
+        println!("B (autoaprobada): {}", rb2.texto());
+        let errores: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT tabla, op, ultimo_error FROM sync_salida WHERE ultimo_error IS NOT NULL")
+            .fetch_all(&b.lectura)
+            .await
+            .unwrap();
+        println!("errores B: {errores:?}");
+        assert_eq!(rb2.rechazados, 1, "el servidor debe rechazar la autoaprobación de B: {}", rb2.texto());
+
+        for base in [a, b] {
+            base.cerrar().await;
+        }
+    }
+
     /// `rp_de_cambio`: el RP de una liquidación y de su detalle por la fila, y de un detalle ya borrado por sus campos.
     #[tokio::test(flavor = "multi_thread")]
     async fn rp_de_cambio_por_fila_y_por_campos() {

@@ -9,10 +9,13 @@ set -u
 #   /var/lib/docu_ffacd/llaves        llaves de cada perfil para el servicio de sincronización: solo root
 #   /var/lib/docu_ffacd/perfiles      cada cuenta registra aquí su perfil (<uid>.json). 1733: cualquiera crea su
 #                                     archivo, nadie lista ni borra los de otros
+#   /var/lib/docu_ffacd/equipo        analista asignado a la computadora; 1777: la primera cuenta crea asignacion.json
+#                                     y las demás no pueden cambiarlo
 install -d -m 0755 /etc/docu_ffacd
 install -d -m 0755 /var/lib/docu_ffacd
 install -d -m 0700 /var/lib/docu_ffacd/llaves
 install -d -m 1733 /var/lib/docu_ffacd/perfiles
+install -d -m 1777 /var/lib/docu_ffacd/equipo
 
 # Llave de máquina (5.2): la privada en llaves/ (con systemd-creds si se puede), la pública en maquina.pub. Con ella
 # cada cuenta sella la llave de su perfil al abrir la app y el servicio lo sincroniza sin sesión iniciada.
