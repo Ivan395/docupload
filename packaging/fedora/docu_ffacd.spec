@@ -86,6 +86,9 @@ if [ $1 -eq 0 ] ; then
 fi
 
 %changelog
+* Wed Dec 09 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.8-1
+- El AppImage registra un temporizador de systemd del usuario para sincronizar con la app cerrada; menos avisos de consultas lentas en el registro.
+
 * Wed Dec 09 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.7-1
 - La base creada sin servidor se abre aunque todavía no haya archivo de conexión; el aviso muestra el error real; el registro va a la carpeta de datos del usuario (o /var/log/docu_ffacd en el servicio).
 
