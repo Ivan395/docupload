@@ -86,6 +86,9 @@ if [ $1 -eq 0 ] ; then
 fi
 
 %changelog
+* Wed Dec 09 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.6-1
+- Funciona sin el servidor central: crea la base local en el equipo y la integra al servidor cuando vuelve; la ventana ya no se congela al preparar la base; límites de tiempo en la red; una sola ventana por usuario.
+
 * Tue Dec 08 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.5-1
 - Base local SQLite cifrada con sincronización de dos vías al servidor central, bóveda cifrada de archivos, permisos y alertas entre analistas, rehidratación y cambio de contraseña.
 

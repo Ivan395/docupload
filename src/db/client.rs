@@ -4,7 +4,9 @@
 //! cruza con el servidor central (`docu_local::sync`). La llave sale del llavero del sistema sin preguntar
 //! nada (D2); si no está, de la contraseña maestra del archivo de conexión.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use docu_local::perfil::RutasPerfil;
 
@@ -59,6 +61,99 @@ pub fn cerrar_global_pool() {
     }
 }
 
+/// Cómo quedó lista la base local.
+pub enum BasePreparada {
+    /// Ya existía en este equipo.
+    Existente,
+    /// Se descargó del servidor central.
+    DelServidor,
+    /// Se creó en este equipo sin servidor central, con `filas_sembradas` filas de la base anterior.
+    SinServidor { filas_sembradas: u64 },
+}
+
+/// Hay una preparación de la base local en curso (descarga o creación).
+static PREPARANDO: AtomicBool = AtomicBool::new(false);
+
+/// ¿Otra parte de la app está preparando ahora la base local de este equipo?
+pub fn preparando_base() -> bool {
+    PREPARANDO.load(Ordering::SeqCst)
+}
+
+/// Baja la marca de preparación al salir de [`preparar_base_local`], también si falla.
+struct MarcaPreparando;
+
+impl Drop for MarcaPreparando {
+    fn drop(&mut self) {
+        PREPARANDO.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Espera máxima para que otra parte termine de crear o descargar la base local.
+const ESPERA_PREPARACION: Duration = Duration::from_secs(10 * 60);
+/// Pausa entre reintentos mientras otra parte prepara la base.
+const PAUSA_PREPARACION: Duration = Duration::from_secs(3);
+
+/// Prepara la base local si falta (descarga del servidor central; sin servidor, la crea en este equipo). Bloquea:
+/// llamarla solo desde un hilo de trabajo, nunca desde el hilo de la interfaz.
+pub fn preparar_base_local() -> Result<BasePreparada, String> {
+    let r = rutas();
+    if r.db().exists() {
+        return Ok(BasePreparada::Existente);
+    }
+    PREPARANDO.store(true, Ordering::SeqCst);
+    let _marca = MarcaPreparando;
+
+    if crate::sync_local::configurado() {
+        let limite = Instant::now() + ESPERA_PREPARACION;
+        loop {
+            match crate::sync_local::sincronizar_ahora() {
+                Ok(_) if r.db().exists() => return Ok(BasePreparada::DelServidor),
+                Ok(_) if Instant::now() < limite => std::thread::sleep(PAUSA_PREPARACION),
+                Ok(_) => {
+                    log::warn!("La base local no apareció tras esperar a la descarga del servidor; se crea en este equipo.");
+                    break;
+                }
+                Err(e) => {
+                    log::warn!("No se pudo descargar la base del servidor central: {e}. Se crea en este equipo.");
+                    break;
+                }
+            }
+        }
+    }
+
+    let limite = Instant::now() + ESPERA_PREPARACION;
+    loop {
+        if r.db().exists() {
+            return Ok(BasePreparada::Existente);
+        }
+        match crate::sync_local::crear_base_sin_servidor() {
+            Ok(filas_sembradas) => return Ok(BasePreparada::SinServidor { filas_sembradas }),
+            // Otra parte del programa ya la está creando: se espera a que aparezca.
+            Err(e) if e == docu_local::Error::EnCurso.to_string() && Instant::now() < limite => {
+                std::thread::sleep(PAUSA_PREPARACION);
+            }
+            Err(e) => return Err(format!("No se pudo crear la base local: {e}")),
+        }
+    }
+}
+
+/// Prepara la base local (ver [`preparar_base_local`]) y abre el pool global. Bloquea: solo desde un hilo de trabajo.
+pub fn preparar_y_abrir_global_pool(max_size: u32) -> Result<(Arc<DbPool>, BasePreparada), String> {
+    let preparada = preparar_base_local()?;
+    let pool = reload_global_pool(max_size)?;
+    Ok((pool, preparada))
+}
+
+/// ¿La base del pool global está en modo local (creada sin servidor central y aún no unida al servidor)?
+pub fn base_en_modo_local() -> bool {
+    let Some(pool) = get_global_pool() else { return false };
+    let Ok(mut c) = pool.get() else { return false };
+    c.query_one("SELECT valor FROM sync_estado WHERE clave = 'hidratacion'", &[])
+        .ok()
+        .and_then(|fila| fila.try_get::<_, String>(0).ok())
+        .is_some_and(|valor| valor == "LOCAL")
+}
+
 pub fn reload_global_pool(max_size: u32) -> Result<Arc<DbPool>, String> {
     let pool = create_pool(max_size)?;
     let arc_pool = Arc::new(pool);
@@ -103,31 +198,12 @@ fn llave_datos(r: &RutasPerfil) -> Result<docu_local::crypto::Llave, String> {
     Ok(dek)
 }
 
-/// Espera máxima a que otra parte (el hilo de sincronización o el servicio) termine de crear la base local.
-const ESPERA_CREACION: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
-
-/// Abre la base local del perfil. Si aún no existe y el perfil tiene archivo de conexión, la crea con los datos
-/// del servidor (D36) antes de abrirla. Si otra parte ya la está creando (`EnCurso`), espera a que termine: la base
-/// aparece de golpe (se hidrata en un archivo aparte y se renombra), así que existir quiere decir completa.
+/// Abre la base local del perfil. Nunca toca la red: si la base aún no existe, devuelve error (la preparan
+/// [`preparar_base_local`] y la sincronización en un hilo de trabajo).
 pub fn create_pool(max_size: u32) -> Result<DbPool, String> {
     let r = rutas();
     if !r.db().exists() {
-        if !crate::sync_local::configurado() {
-            return Err("Este equipo aún no tiene el archivo de conexión al servidor central.".into());
-        }
-        let limite = std::time::Instant::now() + ESPERA_CREACION;
-        loop {
-            crate::sync_local::sincronizar_ahora()?;
-            if r.db().exists() {
-                break;
-            }
-            if std::time::Instant::now() > limite {
-                return Err("La base local aún no se ha creado: otra parte del programa la está descargando del \
-                            servidor. Intenta de nuevo en unos minutos."
-                    .into());
-            }
-            std::thread::sleep(std::time::Duration::from_secs(3));
-        }
+        return Err("La base local de este equipo todavía no está lista.".into());
     }
     let dek = llave_datos(&r)?;
     let llave = docu_local::sqlite::llave_de_base(&dek);
@@ -158,23 +234,37 @@ pub fn diagnose_postgres() -> PostgresDiagnosis {
     let ultima = docu_local::motor::ultima_sincronizacion(&rutas())
         .map(|f| f.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string())
         .unwrap_or_else(|| "nunca".into());
-    if abierta {
+    if abierta && base_en_modo_local() {
+        PostgresDiagnosis {
+            is_connected: true,
+            is_installed: true,
+            status_text: "Base local (sin servidor)".to_string(),
+            detail_text: "Trabajando solo en este equipo. Cuando el servidor central esté disponible, se subirá lo \
+                          hecho aquí y se descargarán sus datos."
+                .to_string(),
+        }
+    } else if abierta {
         PostgresDiagnosis {
             is_connected: true,
             is_installed: true,
             status_text: "Base de datos local (cifrada)".to_string(),
             detail_text: format!("Datos en este equipo. Última sincronización con el servidor: {ultima}."),
         }
+    } else if preparando_base() {
+        PostgresDiagnosis {
+            is_connected: false,
+            is_installed: configurado,
+            status_text: "Preparando base local".to_string(),
+            detail_text: "Creando la base de datos de este equipo. Si el servidor central no responde, se crea solo \
+                          con los datos de este equipo. Puede tardar unos minutos."
+                .to_string(),
+        }
     } else {
         PostgresDiagnosis {
             is_connected: false,
             is_installed: configurado,
-            status_text: "Base de datos local no disponible".to_string(),
-            detail_text: if configurado {
-                "La base local aún no está lista. Revisa que NordVPN esté conectado y pulsa Reintentar.".to_string()
-            } else {
-                "Falta el archivo de conexión al servidor central.".to_string()
-            },
+            status_text: "Base local no disponible".to_string(),
+            detail_text: "La base de datos de este equipo todavía no está lista. Pulsa Reintentar.".to_string(),
         }
     }
 }
