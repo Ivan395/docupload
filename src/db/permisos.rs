@@ -40,6 +40,10 @@ pub struct EstadoEdicion {
     pub vence: Option<String>,
     /// El analista ya tiene una solicitud PENDIENTE para esta revisión.
     pub solicitud_pendiente: bool,
+    /// El analista en sesión es el dueño de la revisión.
+    pub soy_dueno: bool,
+    /// La revisión existe pero no tiene dueño (datos anteriores).
+    pub sin_dueno: bool,
 }
 
 /// Permiso con datos legibles para mostrarlo en pantalla.
@@ -77,6 +81,7 @@ pub fn estado_edicion<C: GenericClient>(
         )
         .map_err(|e| format!("estado_edicion: {}", format_pg_error(&e)))?;
     // Sin revisión o sin dueño: cualquiera puede editarla.
+    let existe = fila.is_some();
     let (id_dueno, dueno): (Option<Uuid>, Option<String>) = match fila {
         Some(r) => (r.get(0), r.get(1)),
         None => (None, None),
@@ -87,6 +92,8 @@ pub fn estado_edicion<C: GenericClient>(
         dueno,
         vence: None,
         solicitud_pendiente: false,
+        soy_dueno: analista.is_some() && id_dueno == analista,
+        sin_dueno: existe && id_dueno.is_none(),
     };
     let (Some(yo), Some(dueno_id)) = (analista, id_dueno) else {
         return Ok(estado);
@@ -248,6 +255,108 @@ pub fn responder(
         .map_err(map)?;
     }
     tx.commit().map_err(map)
+}
+
+/// El dueño concede un permiso sin solicitud previa: TEMPORAL por `vigencia_horas` (1..=720) o TRANSFERENCIA_PERMANENTE.
+/// Si el beneficiario ya tenía una solicitud PENDIENTE de esa revisión, se aprueba esa misma (con `responder`).
+/// En la transferencia, el permiso se inserta ANTES de cambiar el dueño de la revisión (el servidor exige que quien
+/// concede siga siendo el dueño cuando recibe el permiso). Devuelve el id del permiso.
+pub fn conceder(
+    c: &mut Client,
+    id_revision: Uuid,
+    dueno: Uuid,
+    beneficiario: Uuid,
+    tipo: &str,
+    vigencia_horas: i32,
+) -> Result<Uuid, String> {
+    if tipo != TIPO_TEMPORAL && tipo != TIPO_TRANSFERENCIA {
+        return Err(format!("Tipo de permiso no válido: {tipo}."));
+    }
+    let map = |e: crate::db::local::Error| format!("conceder: {}", format_pg_error(&e));
+    let mut tx = c.transaction().map_err(map)?;
+    let fila = tx
+        .query_opt("SELECT id_analista_responsable FROM revisiones WHERE id = $1", &[&id_revision])
+        .map_err(map)?;
+    let Some(fila) = fila else {
+        return Err("La revisión no existe.".to_string());
+    };
+    let dueno_actual: Option<Uuid> = fila.get(0);
+    if dueno_actual != Some(dueno) {
+        return Err("Solo el dueño de la revisión puede compartirla.".to_string());
+    }
+    if beneficiario == dueno {
+        return Err("Ya eres el dueño de esta revisión.".to_string());
+    }
+
+    let pendiente = tx
+        .query_opt(
+            "SELECT id, tipo FROM revisiones_permisos \
+              WHERE id_revision = $1 AND id_analista_solicitante = $2 AND estado = 'PENDIENTE' \
+              ORDER BY inserted_at DESC LIMIT 1",
+            &[&id_revision, &beneficiario],
+        )
+        .map_err(map)?;
+    if let Some(p) = pendiente {
+        let id: Uuid = p.get(0);
+        let tipo_actual: String = p.get(1);
+        if tipo_actual != tipo {
+            tx.execute(
+                "UPDATE revisiones_permisos SET tipo = $2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = $1",
+                &[&id, &tipo],
+            )
+            .map_err(map)?;
+        }
+        tx.commit().map_err(map)?;
+        responder(c, id, dueno, true, vigencia_horas)?;
+        return Ok(id);
+    }
+
+    let id = Uuid::now_v7();
+    let horas: Option<i32> = (tipo == TIPO_TEMPORAL).then(|| vigencia_horas.clamp(HORAS_MIN, HORAS_MAX));
+    tx.execute(
+        "INSERT INTO revisiones_permisos \
+           (id, id_revision, id_analista_dueno, id_analista_solicitante, tipo, estado, motivo, aprobado_at, vigencia_horas, expira_at) \
+         VALUES ($1, $2, $3, $4, $5, 'APROBADO', 'Compartida por el dueño', strftime('%Y-%m-%dT%H:%M:%fZ','now'), $6, \
+           CASE WHEN $6 IS NULL THEN NULL \
+                ELSE strftime('%Y-%m-%dT%H:%M:%fZ','now', '+' || CAST($6 AS TEXT) || ' hours') END)",
+        &[&id, &id_revision, &dueno, &beneficiario, &tipo, &horas],
+    )
+    .map_err(map)?;
+    if tipo == TIPO_TRANSFERENCIA {
+        // La transferencia la hace el dueño actual, así que el disparador de solo lectura la permite.
+        tx.execute(
+            "UPDATE revisiones SET id_analista_responsable = $1 WHERE id = $2",
+            &[&beneficiario, &id_revision],
+        )
+        .map_err(map)?;
+    }
+    tx.commit().map_err(map)?;
+    Ok(id)
+}
+
+/// El analista se queda con una revisión que no tiene dueño. Error si ya tiene dueño.
+pub fn asignarme<C: GenericClient>(c: &mut C, id_revision: Uuid, analista: Uuid) -> Result<(), String> {
+    let n = c
+        .execute(
+            "UPDATE revisiones SET id_analista_responsable = $1 WHERE id = $2 AND id_analista_responsable IS NULL",
+            &[&analista, &id_revision],
+        )
+        .map_err(|e| format!("asignarme: {}", format_pg_error(&e)))?;
+    if n == 0 {
+        return Err("La revisión ya tiene dueño o no existe.".to_string());
+    }
+    Ok(())
+}
+
+/// Analistas activos distintos de `yo`, ordenados por nombre.
+pub fn otros_analistas<C: GenericClient>(c: &mut C, yo: Uuid) -> Result<Vec<(Uuid, String)>, String> {
+    let filas = c
+        .query(
+            "SELECT id, nombre FROM analistas WHERE activo AND id <> $1 ORDER BY nombre",
+            &[&yo],
+        )
+        .map_err(|e| format!("otros_analistas: {}", format_pg_error(&e)))?;
+    Ok(filas.iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
 /// El dueño revoca un permiso TEMPORAL aprobado de su revisión.
@@ -559,5 +668,106 @@ mod tests {
         assert_eq!(de_b2[0].estado, "EXPIRADO");
         assert_eq!(revisiones_editables(&mut *c, &[rev2], Some(b2)).unwrap(), Vec::<Uuid>::new());
         assert_eq!(revisiones_editables(&mut *c, &[rev2], None).unwrap(), vec![rev2]);
+    }
+
+    #[test]
+    fn conceder_temporal_sin_solicitud() {
+        let mut c = conectar();
+        let (a, b, rev) = preparar(&mut c, "cnt");
+        sesion(&mut c, Some(b));
+        assert!(escribir_liquidacion(&mut c, rev).is_err());
+
+        sesion(&mut c, Some(a));
+        conceder(&mut c, rev, a, b, TIPO_TEMPORAL, 4).unwrap();
+        sesion(&mut c, Some(b));
+        let eb = estado_edicion(&mut *c, rev, Some(b)).unwrap();
+        assert!(eb.editable);
+        assert!(eb.vence.is_some());
+        assert!(!eb.soy_dueno);
+        escribir_liquidacion(&mut c, rev).expect("con permiso concedido se puede escribir");
+    }
+
+    #[test]
+    fn conceder_transferencia_cambia_el_dueno() {
+        let mut c = conectar();
+        let (a, b, rev) = preparar(&mut c, "cnt_trf");
+        sesion(&mut c, Some(a));
+        conceder(&mut c, rev, a, b, TIPO_TRANSFERENCIA, 8).unwrap();
+        let resp: Uuid = c
+            .query_one("SELECT id_analista_responsable FROM revisiones WHERE id = $1", &[&rev])
+            .unwrap()
+            .get(0);
+        assert_eq!(resp, b);
+        sesion(&mut c, Some(b));
+        let eb = estado_edicion(&mut *c, rev, Some(b)).unwrap();
+        assert!(eb.soy_dueno);
+        assert!(eb.editable);
+    }
+
+    #[test]
+    fn conceder_solo_por_el_dueno_y_no_a_si_mismo() {
+        let mut c = conectar();
+        let (a, b, rev) = preparar(&mut c, "cnt_err");
+        sesion(&mut c, Some(b));
+        assert!(conceder(&mut c, rev, b, b, TIPO_TEMPORAL, 2).is_err(), "no es el dueño");
+        sesion(&mut c, Some(a));
+        assert!(conceder(&mut c, rev, a, a, TIPO_TEMPORAL, 2).is_err(), "no a sí mismo");
+        assert!(conceder(&mut c, rev, a, b, "OTRO", 2).is_err(), "tipo no válido");
+    }
+
+    #[test]
+    fn conceder_aprueba_la_solicitud_pendiente_del_beneficiario() {
+        let mut c = conectar();
+        let (a, b, rev) = preparar(&mut c, "cnt_pen");
+        let id = solicitar(&mut *c, rev, b, TIPO_TEMPORAL, "").unwrap();
+        sesion(&mut c, Some(a));
+        let otro = conceder(&mut c, rev, a, b, TIPO_TRANSFERENCIA, 8).unwrap();
+        assert_eq!(otro, id, "se aprueba la misma solicitud");
+        let fila = c
+            .query_one("SELECT estado, tipo FROM revisiones_permisos WHERE id = $1", &[&id])
+            .unwrap();
+        assert_eq!(fila.get::<_, String>(0), "APROBADO");
+        assert_eq!(fila.get::<_, String>(1), TIPO_TRANSFERENCIA);
+        let n: i64 = c
+            .query_one(
+                "SELECT COUNT(*) FROM revisiones_permisos WHERE id_revision = $1 AND id_analista_solicitante = $2",
+                &[&rev, &b],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(n, 1);
+        let resp: Uuid = c
+            .query_one("SELECT id_analista_responsable FROM revisiones WHERE id = $1", &[&rev])
+            .unwrap()
+            .get(0);
+        assert_eq!(resp, b);
+    }
+
+    #[test]
+    fn asignarme_solo_si_no_hay_dueno() {
+        let mut c = conectar();
+        let (a, b, rev) = preparar(&mut c, "asg");
+        // Sin analista en sesión, la revisión se queda sin dueño.
+        sesion(&mut c, None);
+        c.execute("UPDATE revisiones SET id_analista_responsable = NULL WHERE id = $1", &[&rev])
+            .unwrap();
+        sesion(&mut c, Some(b));
+        assert!(estado_edicion(&mut *c, rev, Some(b)).unwrap().sin_dueno);
+
+        asignarme(&mut *c, rev, b).unwrap();
+        let eb = estado_edicion(&mut *c, rev, Some(b)).unwrap();
+        assert!(!eb.sin_dueno);
+        assert!(eb.soy_dueno);
+        assert!(asignarme(&mut *c, rev, a).is_err(), "ya tiene dueño");
+        assert!(asignarme(&mut *c, Uuid::now_v7(), a).is_err(), "la revisión no existe");
+    }
+
+    #[test]
+    fn otros_analistas_excluye_al_que_pregunta() {
+        let mut c = conectar();
+        let (a, b, _rev) = preparar(&mut c, "otr");
+        let lista = otros_analistas(&mut *c, a).unwrap();
+        assert!(lista.iter().any(|(id, _)| *id == b));
+        assert!(lista.iter().all(|(id, _)| *id != a));
     }
 }

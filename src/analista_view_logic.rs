@@ -1,23 +1,25 @@
-//! Selector de analista de la sesión (ADD-05, D-6 a). Callbacks del modal `AnalistaModal` y del
-//! indicador de la barra superior. Las consultas a BD se hacen en hilos; las actualizaciones de
-//! UI vuelven al hilo de la interfaz con `invoke_from_event_loop`.
+//! Analista de la sesión: el asignado a la computadora. Su identidad sale del archivo de conexión (usuario de
+//! PostgreSQL y nombre del analista) y no hay selector: cada equipo es de un solo analista. El indicador de la
+//! barra superior solo informa quién es. Las consultas a BD se hacen en hilos; las actualizaciones de UI vuelven
+//! al hilo de la interfaz con `invoke_from_event_loop`.
 
 use std::sync::Arc;
 use std::thread;
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::ComponentHandle;
 
 use crate::db::analistas::{
-    analista_actual, crear_o_obtener_analista, fijar_analista_actual, guardar_preferencia,
-    leer_preferencia, listar_analistas, olvidar_versiones, Analista,
+    analista_actual, buscar_por_usuario_pg, crear_o_obtener_analista, fijar_analista_actual,
+    id_analista_actual, listar_analistas, olvidar_versiones, Analista,
 };
+use crate::db::local::GenericClient;
 use crate::db::DbPool;
 use crate::{show_toast_message, AppData, AppLogic, MainWindow};
 
-/// Pura: devuelve el analista de `lista` cuyo nombre coincide con la preferencia guardada,
-/// ignorando espacios sobrantes y mayúsculas/minúsculas.
-pub fn coincide_preferencia(preferencia: &str, lista: &[Analista]) -> Option<Analista> {
-    let buscado = preferencia.trim().to_lowercase();
+/// Pura: devuelve el analista de `lista` cuyo nombre coincide con `nombre`, ignorando espacios sobrantes
+/// y mayúsculas/minúsculas.
+pub fn coincide_nombre(nombre: &str, lista: &[Analista]) -> Option<Analista> {
+    let buscado = nombre.trim().to_lowercase();
     if buscado.is_empty() {
         return None;
     }
@@ -27,133 +29,87 @@ pub fn coincide_preferencia(preferencia: &str, lista: &[Analista]) -> Option<Ana
         .cloned()
 }
 
-/// Copia los nombres de la lista a `AppData.analistas_lista` (debe llamarse en el hilo de UI).
-fn set_lista(app: &AppData, lista: &[Analista]) {
-    let nombres: Vec<SharedString> = lista.iter().map(|a| a.nombre.as_str().into()).collect();
-    app.set_analistas_lista(ModelRc::new(VecModel::from(nombres)));
+/// Identifica al analista de la computadora: primero por usuario de PostgreSQL, luego por nombre y, si no existe,
+/// lo crea con ese nombre.
+fn resolver<C: GenericClient>(client: &mut C, usuario: &str, nombre: &str) -> Result<Analista, String> {
+    if let Some(a) = buscar_por_usuario_pg(client, usuario)? {
+        return Ok(a);
+    }
+    if let Some(a) = coincide_nombre(nombre, &listar_analistas(client)?) {
+        return Ok(a);
+    }
+    crear_o_obtener_analista(client, nombre)
 }
 
-/// Lista los analistas en un hilo y entrega el resultado al hilo de UI.
-fn listar_en_hilo<F>(pool: Arc<DbPool>, ui_weak: slint::Weak<MainWindow>, al_terminar: F)
-where
-    F: FnOnce(&MainWindow, Result<Vec<Analista>, String>) + Send + 'static,
-{
-    thread::spawn(move || {
-        let res = pool
-            .get()
-            .map_err(|e| format!("Error de conexión: {e}"))
-            .and_then(|mut client| listar_analistas(&mut *client));
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                al_terminar(&ui, res);
+/// Vuelve a identificar al analista de la computadora tras una sincronización. Se llama desde el hilo de
+/// sincronización: no toca la interfaz.
+pub fn refrescar_analista_del_equipo() {
+    let Some(pool) = crate::db::client::get_global_pool() else { return };
+    let cred = match crate::sync_local::credenciales_del_equipo() {
+        Ok(c) => c,
+        Err(e) => {
+            log::warn!("No se pudo leer el analista de la computadora: {e}");
+            return;
+        }
+    };
+    let res = pool
+        .get()
+        .map_err(|e| format!("Error de conexión: {e}"))
+        .and_then(|mut client| resolver(&mut *client, &cred.usuario, &cred.analista));
+    match res {
+        Ok(a) => {
+            if id_analista_actual() != Some(a.id) {
+                fijar_analista_actual(Some(a));
+                // Las versiones vistas eran de otro analista.
+                olvidar_versiones();
             }
-        });
-    });
+        }
+        Err(e) => log::warn!("No se pudo identificar al analista de la computadora: {e}"),
+    }
 }
 
 pub fn wire_analista_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPool>>) {
     let app_logic = main_window.global::<AppLogic>();
 
-    // Arranque: restaura el último analista recordado o abre el selector.
-    if let Some(pool) = db_pool.clone() {
-        listar_en_hilo(pool, main_window.as_weak(), |ui, res| match res {
-            Ok(lista) => {
-                let app = ui.global::<AppData>();
-                let preferido = leer_preferencia().and_then(|p| coincide_preferencia(&p, &lista));
-                match preferido {
-                    Some(a) => {
-                        app.set_analista_actual_nombre(a.nombre.as_str().into());
+    // Arranque: identifica al analista asignado a esta computadora.
+    if let Some(pool) = db_pool {
+        let ui_weak = main_window.as_weak();
+        thread::spawn(move || {
+            let res = crate::sync_local::credenciales_del_equipo().and_then(|cred| {
+                pool.get()
+                    .map_err(|e| format!("Error de conexión: {e}"))
+                    .and_then(|mut client| resolver(&mut *client, &cred.usuario, &cred.analista))
+            });
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                match res {
+                    Ok(a) => {
+                        ui.global::<AppData>().set_analista_actual_nombre(a.nombre.as_str().into());
                         fijar_analista_actual(Some(a));
                     }
-                    None => {
-                        set_lista(&app, &lista);
-                        app.set_show_analista_modal(true);
+                    Err(e) => {
+                        log::error!("Analista de la computadora: {e}");
+                        show_toast_message(&ui, &format!("No se pudo identificar al analista de esta computadora: {e}"));
                     }
                 }
-            }
-            Err(e) => log::error!("Analistas al arrancar: {}", e),
-        });
-    }
-
-    // Abrir el selector: recarga la lista y muestra el modal.
-    {
-        let ui_weak = main_window.as_weak();
-        let pool = db_pool.clone();
-        app_logic.on_analista_abrir_selector(move || {
-            let Some(ui) = ui_weak.upgrade() else { return };
-            let Some(pool) = pool.clone() else {
-                show_toast_message(&ui, "Sin conexión a la base de datos.");
-                return;
-            };
-            listar_en_hilo(pool, ui_weak.clone(), |ui, res| match res {
-                Ok(lista) => {
-                    let app = ui.global::<AppData>();
-                    set_lista(&app, &lista);
-                    app.set_show_analista_modal(true);
-                }
-                Err(e) => show_toast_message(ui, &e),
             });
         });
     }
 
-    // Elegir (o crear) el analista de la sesión.
+    // Indicador de la barra superior: informa el analista asignado; no se cambia desde la app.
     {
         let ui_weak = main_window.as_weak();
-        let pool = db_pool.clone();
-        app_logic.on_analista_elegir(move |nombre| {
-            let nombre = nombre.to_string();
+        app_logic.on_analista_info(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if nombre.trim().is_empty() {
-                let mut errores = crate::form_errors::ErroresFormulario::new();
-                errores.agregar("nombre_analista", "Escribe el nombre del analista para agregarlo.");
-                crate::form_errors::mostrar_errores(&ui, &errores);
-                return;
-            }
-            let Some(pool) = pool.clone() else {
-                crate::form_errors::mostrar_error_general(&ui, "Sin conexión con la base de datos", "Sin conexión a la base de datos.");
-                return;
-            };
-            let ui_weak = ui_weak.clone();
-            thread::spawn(move || {
-                let res = pool
-                    .get()
-                    .map_err(|e| format!("Error de conexión: {e}"))
-                    .and_then(|mut client| crear_o_obtener_analista(&mut *client, &nombre));
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = ui_weak.upgrade() else { return };
-                    match res {
-                        Ok(a) => {
-                            fijar_analista_actual(Some(a.clone()));
-                            // Las versiones vistas eran de la sesión anterior.
-                            olvidar_versiones();
-                            if let Err(e) = guardar_preferencia(&a.nombre) {
-                                log::error!("Preferencia de analista: {}", e);
-                            }
-                            let app = ui.global::<AppData>();
-                            app.set_analista_actual_nombre(a.nombre.as_str().into());
-                            app.set_analista_nuevo_nombre("".into());
-                            app.set_show_analista_modal(false);
-                            show_toast_message(&ui, &format!("Analista en sesión: {}", a.nombre));
-                        }
-                        Err(e) => crate::form_errors::mostrar_error_general(&ui, "No se pudo registrar al analista", &e),
-                    }
-                });
-            });
-        });
-    }
-
-    // Cerrar el selector: solo si ya hay analista en sesión.
-    {
-        let ui_weak = main_window.as_weak();
-        app_logic.on_analista_cerrar_selector(move || {
-            let Some(ui) = ui_weak.upgrade() else { return };
-            if analista_actual().is_some() {
-                ui.global::<AppData>().set_show_analista_modal(false);
-            } else {
-                show_toast_message(
+            match analista_actual() {
+                Some(a) => show_toast_message(
                     &ui,
-                    "Elige o captura tu nombre para registrar la autoría de tus cambios.",
-                );
+                    &format!(
+                        "Esta computadora está asignada a {}. Para reasignarla, un administrador debe ejecutar: docu_ffacd --asignar-equipo <archivo>",
+                        a.nombre
+                    ),
+                ),
+                None => show_toast_message(&ui, "Esta computadora aún no identifica a su analista."),
             }
         });
     }
@@ -172,21 +128,18 @@ mod tests {
     }
 
     #[test]
-    fn analista_coincide_preferencia_ignora_mayusculas_y_espacios() {
+    fn analista_coincide_nombre_ignora_mayusculas_y_espacios() {
         let lista = vec![analista(1, "ANA LOPEZ"), analista(2, "Luis Pérez")];
-        let hallado = coincide_preferencia("  ana lopez \n", &lista);
+        let hallado = coincide_nombre("  ana lopez \n", &lista);
         assert_eq!(hallado, Some(analista(1, "ANA LOPEZ")));
-        assert_eq!(
-            coincide_preferencia("LUIS PÉREZ", &lista),
-            Some(analista(2, "Luis Pérez"))
-        );
+        assert_eq!(coincide_nombre("LUIS PÉREZ", &lista), Some(analista(2, "Luis Pérez")));
     }
 
     #[test]
-    fn analista_sin_coincidencia_o_preferencia_vacia_es_none() {
+    fn analista_sin_coincidencia_o_nombre_vacio_es_none() {
         let lista = vec![analista(1, "ANA LOPEZ")];
-        assert_eq!(coincide_preferencia("OTRO", &lista), None);
-        assert_eq!(coincide_preferencia("   ", &lista), None);
-        assert_eq!(coincide_preferencia("ANA", &[]), None);
+        assert_eq!(coincide_nombre("OTRO", &lista), None);
+        assert_eq!(coincide_nombre("   ", &lista), None);
+        assert_eq!(coincide_nombre("ANA", &[]), None);
     }
 }

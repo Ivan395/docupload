@@ -188,6 +188,8 @@ fn aplicar_estado(app: &AppData, estado: &EstadoEdicion) {
     app.set_revision_dueno_nombre(estado.dueno.clone().unwrap_or_default().into());
     app.set_revision_permiso_vence(estado.vence.as_deref().map(fecha_legible).unwrap_or_default().into());
     app.set_revision_solicitud_pendiente(estado.solicitud_pendiente);
+    app.set_revision_soy_dueno(estado.soy_dueno);
+    app.set_revision_sin_dueno(estado.sin_dueno);
 }
 
 /// Pone el estado de la revisión abierta como si no tuviera restricciones ni permisos.
@@ -196,7 +198,12 @@ fn limpiar_estado_revision(app: &AppData) {
     app.set_revision_dueno_nombre("".into());
     app.set_revision_permiso_vence("".into());
     app.set_revision_solicitud_pendiente(false);
+    app.set_revision_soy_dueno(false);
+    app.set_revision_sin_dueno(false);
 }
+
+/// Ids de los analistas que muestra el desplegable de "Compartir edición", en el mismo orden que `compartir_analistas`.
+static COMPARTIR_IDS: std::sync::Mutex<Vec<Uuid>> = std::sync::Mutex::new(Vec::new());
 
 /// Calcula el estado de edición de `rev` para el analista en sesión. Con `con_avisos`, si hay
 /// alertas sin leer de esa revisión, avisa y abre el modal filtrado a ella.
@@ -436,6 +443,108 @@ pub fn wire_colaboracion_callbacks(main_window: &MainWindow, db_pool: Option<Arc
             mutar_permiso(&ui, pool, move |c| {
                 permisos::solicitar(c, rev, analista, tipo, &motivo)
                     .map(|_| "Solicitud enviada al dueño de la revisión.".to_string())
+            });
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let pool = db_pool.clone();
+        app_logic.on_permiso_compartir_abrir(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Some(analista) = analista_o_aviso(&ui) else { return };
+            let Some(pool) = pool_o_aviso(&ui, &pool) else { return };
+            if uuid_de(ui.global::<AppData>().get_selected_revision_id().as_str()).is_none() {
+                show_toast_message(&ui, "Abre primero la revisión que quieres compartir.");
+                return;
+            }
+            en_hilo(
+                &ui,
+                pool,
+                move |c| permisos::otros_analistas(c, analista),
+                move |ui, resultado| match resultado {
+                    Ok(lista) if lista.is_empty() => {
+                        show_toast_message(ui, "No hay otros analistas con quien compartirla.");
+                    }
+                    Ok(lista) => {
+                        let (ids, nombres): (Vec<Uuid>, Vec<String>) = lista.into_iter().unzip();
+                        *COMPARTIR_IDS.lock().unwrap_or_else(|e| e.into_inner()) = ids;
+                        let nombres_ui: Vec<slint::SharedString> =
+                            nombres.iter().map(|n| slint::SharedString::from(n.as_str())).collect();
+                        let app = ui.global::<AppData>();
+                        app.set_compartir_analistas(ModelRc::new(VecModel::from(nombres_ui)));
+                        app.set_compartir_indice(0);
+                        app.set_compartir_transferencia(false);
+                        app.set_compartir_horas("8".into());
+                        app.set_show_compartir_revision(true);
+                    }
+                    Err(e) => show_toast_message(ui, &e),
+                },
+            );
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        app_logic.on_permiso_compartir_cerrar(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.global::<AppData>().set_show_compartir_revision(false);
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let pool = db_pool.clone();
+        app_logic.on_permiso_compartir_enviar(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Some(analista) = analista_o_aviso(&ui) else { return };
+            let Some(pool) = pool_o_aviso(&ui, &pool) else { return };
+            let app = ui.global::<AppData>();
+            let Some(rev) = uuid_de(app.get_selected_revision_id().as_str()) else {
+                show_toast_message(&ui, "Abre primero la revisión que quieres compartir.");
+                return;
+            };
+            let beneficiario = usize::try_from(app.get_compartir_indice()).ok().and_then(|i| {
+                COMPARTIR_IDS.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied()
+            });
+            let Some(beneficiario) = beneficiario else {
+                show_toast_message(&ui, "Elige a qué analista le compartes la revisión.");
+                return;
+            };
+            let transferencia = app.get_compartir_transferencia();
+            let (tipo, horas, mensaje) = if transferencia {
+                (TIPO_TRANSFERENCIA, HORAS_POR_DEFECTO, "Revisión transferida.")
+            } else {
+                match horas_desde_texto(app.get_compartir_horas().as_str()) {
+                    Ok(h) => (TIPO_TEMPORAL, h, "Permiso de edición concedido."),
+                    Err(e) => {
+                        show_toast_message(&ui, &e);
+                        return;
+                    }
+                }
+            };
+            app.set_show_compartir_revision(false);
+            mutar_permiso(&ui, pool, move |c| {
+                permisos::conceder(c, rev, analista, beneficiario, tipo, horas)?;
+                Ok(mensaje.to_string())
+            });
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let pool = db_pool.clone();
+        app_logic.on_revision_asignarme(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Some(analista) = analista_o_aviso(&ui) else { return };
+            let Some(pool) = pool_o_aviso(&ui, &pool) else { return };
+            let Some(rev) = uuid_de(ui.global::<AppData>().get_selected_revision_id().as_str()) else {
+                show_toast_message(&ui, "Abre primero la revisión que quieres asignarte.");
+                return;
+            };
+            mutar_permiso(&ui, pool, move |c| {
+                permisos::asignarme(c, rev, analista)?;
+                Ok("La revisión ahora es tuya.".to_string())
             });
         });
     }

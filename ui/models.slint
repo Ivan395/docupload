@@ -1136,14 +1136,11 @@ export global AppData {
 
     // Analista en sesión (ADD-05)
     in-out property <string> analista_actual_nombre: "";
-    in-out property <bool> show_analista_modal: false;
     // Contraseña del analista en el servidor central (Fase 7)
     in-out property <bool> show_contrasena_modal: false;
     in-out property <string> contrasena_nueva: "";
     in-out property <string> contrasena_confirmar: "";
     in-out property <bool> contrasena_en_curso: false;
-    in-out property <[string]> analistas_lista: [];
-    in-out property <string> analista_nuevo_nombre: "";
 
     // ==========================================
     // SISTEMA DE ACTUALIZACIÓN AUTOMÁTICA
@@ -1749,6 +1746,14 @@ export global AppData {
     in-out property <string> revision_dueno_nombre: "";
     in-out property <string> revision_permiso_vence: "";
     in-out property <bool> revision_solicitud_pendiente: false;
+    in-out property <bool> revision_soy_dueno: false;
+    in-out property <bool> revision_sin_dueno: false;
+    // Compartir la revisión propia (el dueño concede sin solicitud)
+    in-out property <bool> show_compartir_revision: false;
+    in-out property <[string]> compartir_analistas: [];
+    in-out property <int> compartir_indice: -1;
+    in-out property <bool> compartir_transferencia: false;
+    in-out property <string> compartir_horas: "8";
     // Solicitud de permiso
     in-out property <bool> show_solicitar_permiso: false;
     in-out property <bool> solicitud_transferencia: false;
@@ -2169,10 +2174,8 @@ callback recargar_cedulas_view();
     callback start_update_download();
     callback install_update_now();
 
-    // Analista en sesión (ADD-05)
-    callback analista_abrir_selector();
-    callback analista_elegir(string);
-    callback analista_cerrar_selector();
+    // Analista asignado a la computadora (solo informa)
+    callback analista_info();
 
     // Contraseña del analista en el servidor central (Fase 7)
     callback contrasena_abrir();
@@ -2190,6 +2193,10 @@ callback recargar_cedulas_view();
     callback permiso_solicitar_abrir();
     callback permiso_solicitar_cerrar();
     callback permiso_solicitar_enviar();
+    callback permiso_compartir_abrir();
+    callback permiso_compartir_cerrar();
+    callback permiso_compartir_enviar();
+    callback revision_asignarme();
     callback permiso_aprobar(string);
     callback permiso_rechazar(string);
     callback permiso_revocar(string);
