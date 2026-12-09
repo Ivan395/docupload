@@ -223,3 +223,17 @@ WHEN (SELECT valor FROM sync_estado WHERE clave = 'aplicando_bajada') IS NOT '1'
 BEGIN
     SELECT RAISE(ABORT, 'SOLO_LECTURA: la revisión es de otro analista y no tienes permiso vigente para editarla. Solicita permiso a su dueño.');
 END;
+
+-- Dueño de las revisiones nuevas (2026-12-09): una revisión creada en este equipo sin dueño queda a nombre del
+-- analista asignado a la computadora (y como su autora si no la tiene). No aplica a las bajadas del servidor.
+DROP TRIGGER IF EXISTS dueno_revision_nueva;
+CREATE TRIGGER dueno_revision_nueva AFTER INSERT ON revisiones
+WHEN NEW.id_analista_responsable IS NULL
+ AND (SELECT valor FROM sync_estado WHERE clave = 'aplicando_bajada') IS NOT '1'
+ AND EXISTS (SELECT 1 FROM sync_estado WHERE clave = 'analista_actual' AND valor IS NOT NULL AND valor <> '')
+BEGIN
+    UPDATE revisiones
+       SET id_analista_responsable = (SELECT unhex(valor) FROM sync_estado WHERE clave = 'analista_actual'),
+           created_by = COALESCE(created_by, (SELECT unhex(valor) FROM sync_estado WHERE clave = 'analista_actual'))
+     WHERE id = NEW.id;
+END;

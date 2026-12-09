@@ -7,6 +7,7 @@ pub mod aplicar;
 pub mod boveda;
 pub mod config;
 pub mod crypto;
+pub mod equipo;
 pub mod esquema;
 pub mod funciones;
 pub mod hidratacion;

@@ -3920,8 +3920,10 @@ fn main() -> Result<(), slint::PlatformError> {
             .show();
         std::process::exit(0);
     }
-    // Perfil sin conexión al servidor: importa el archivo de conexión o pregunta (una vez) si se quiere seleccionar.
-    crate::conexion::preparar_conexion_inicial();
+    // Cada computadora es de un solo analista (el del archivo de conexión): sin él, o si el equipo es de otro, no se abre.
+    if !crate::conexion::exigir_equipo_asignado() {
+        std::process::exit(0);
+    }
     // Base local cifrada: se crea con los datos del servidor la primera vez y se sincroniza según el intervalo.
     crate::sync_local::avisar_si_no_sincroniza();
     crate::sync_local::iniciar_en_segundo_plano();

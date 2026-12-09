@@ -1,6 +1,6 @@
 // Permisos y alertas de la colaboración entre analistas (9.3 y 9.5). La lógica vive en
 // src/colaboracion_view_logic.rs. Los textos de tipo ("Temporal") deben coincidir con `tipo_legible`.
-import { ScrollView, Switch, TextEdit, LineEdit } from "std-widgets.slint";
+import { ScrollView, Switch, TextEdit, LineEdit, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 
@@ -560,6 +560,85 @@ export component SolicitarPermisoModal inherits ModalOverlay {
                 texto: "Enviar solicitud";
                 estilo: "primario";
                 clicked => { AppLogic.permiso_solicitar_enviar(); }
+            }
+        }
+    }
+}
+
+// Compartir la edición de una revisión propia: el dueño concede permiso sin solicitud previa.
+export component CompartirRevisionModal inherits ModalOverlay {
+    ancho-max: 520px;
+    alto-contenido: 470px;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        Text {
+            text: "Compartir edición de la revisión";
+            font-size: 17px;
+            font-weight: 800;
+            color: #0f172a;
+        }
+        Text {
+            text: "Elige a quién le das permiso para editar " + AppData.selected_revision_nombre + ". Los demás analistas pueden verla en solo lectura.";
+            font-size: 12px;
+            color: #475569;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "Analista";
+            font-size: 12px;
+            font-weight: 700;
+            color: #334155;
+        }
+        ComboBox {
+            model: AppData.compartir_analistas;
+            current-index <=> AppData.compartir_indice;
+        }
+
+        OpcionSolicitud {
+            titulo: "Temporal";
+            detalle: "Puede editarla durante las horas que indiques; después vuelve a ser de solo lectura.";
+            seleccionada: !AppData.compartir_transferencia;
+            clicked => { AppData.compartir_transferencia = false; }
+        }
+        OpcionSolicitud {
+            titulo: "Transferencia permanente (la revisión pasa a ser suya)";
+            detalle: "Dejas de ser el dueño: para volver a editarla tendrás que pedirle permiso.";
+            seleccionada: AppData.compartir_transferencia;
+            clicked => { AppData.compartir_transferencia = true; }
+        }
+
+        if !AppData.compartir_transferencia : HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Horas (1 a 720)";
+                font-size: 12px;
+                font-weight: 700;
+                color: #334155;
+                vertical-alignment: center;
+            }
+            LineEdit {
+                width: 90px;
+                font-size: 12px;
+                text <=> AppData.compartir_horas;
+            }
+            Rectangle { }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            BotonCol {
+                texto: "Cancelar";
+                clicked => { AppLogic.permiso_compartir_cerrar(); }
+            }
+            BotonCol {
+                texto: "Compartir";
+                estilo: "primario";
+                clicked => { AppLogic.permiso_compartir_enviar(); }
             }
         }
     }

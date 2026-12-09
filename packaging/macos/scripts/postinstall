@@ -9,6 +9,7 @@ SOPORTE="/Library/Application Support/DocUpload"
 install -d -m 0755 "$SOPORTE"
 install -d -m 0700 "$SOPORTE/llaves"
 install -d -m 1733 "$SOPORTE/perfiles"
+install -d -m 1777 "$SOPORTE/equipo"
 install -d -m 0755 /Library/Logs/DocUpload
 install -m 0755 "$AQUI/instalar-dependencias.sh" "$SOPORTE/instalar-dependencias"
 

@@ -424,8 +424,18 @@ BEGIN
                 v_rev := NULL;   -- revisión nueva: la crea quien la sube
             END IF;
             IF v_tabla = 'revisiones_permisos' THEN
-                IF v_actual IS NULL AND (v_campos ->> 'id_analista_solicitante')::uuid IS DISTINCT FROM v_analista THEN
-                    RAISE EXCEPTION 'insufficient_privilege: solo el solicitante crea su solicitud';
+                -- Alta: el solicitante crea su solicitud PENDIENTE, o el dueño de la revisión concede un permiso ya
+                -- APROBADO sin solicitud previa (2026-12-09). Nadie más da de alta permisos.
+                IF v_actual IS NULL AND (v_campos ->> 'id_analista_solicitante')::uuid = v_analista
+                   AND v_analista IS DISTINCT FROM (v_campos ->> 'id_analista_dueno')::uuid
+                   AND COALESCE(v_campos ->> 'estado', 'PENDIENTE') <> 'PENDIENTE' THEN
+                    RAISE EXCEPTION 'insufficient_privilege: una solicitud nueva debe quedar pendiente';
+                ELSIF v_actual IS NULL AND (v_campos ->> 'id_analista_solicitante')::uuid IS DISTINCT FROM v_analista
+                      AND NOT ((v_campos ->> 'id_analista_dueno')::uuid = v_analista
+                               AND EXISTS (SELECT 1 FROM public.revisiones r
+                                            WHERE r.id = (v_campos ->> 'id_revision')::uuid
+                                              AND r.id_analista_responsable = v_analista)) THEN
+                    RAISE EXCEPTION 'insufficient_privilege: solo el solicitante pide permiso y solo el dueño lo concede';
                 ELSIF v_actual IS NOT NULL AND v_analista NOT IN ((v_actual ->> 'id_analista_dueno')::uuid,
                                                                   (v_actual ->> 'id_analista_solicitante')::uuid) THEN
                     RAISE EXCEPTION 'insufficient_privilege: permiso ajeno';

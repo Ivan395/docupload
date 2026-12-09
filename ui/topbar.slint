@@ -187,7 +187,7 @@ export component TopBar inherits Rectangle {
         // Derecha: Quick Info, DB Status, Usuario
         // Modos compactos según root.ancho_barra:
         //   < 1500px: botón Actualizaciones solo icono; pill de BD solo punto + "BD"
-        //   < 1250px: "Elegir analista" solo icono; bloque nombre/rol del auditor oculto
+        //   < 1250px: nombre del analista solo icono; bloque nombre/rol del auditor oculto
         HorizontalLayout {
             spacing: 12px;
             alignment: center;
@@ -265,7 +265,7 @@ export component TopBar inherits Rectangle {
                 }
             }
 
-            // Analista en sesión (ADD-05): clic para elegir o cambiar
+            // Analista asignado a esta computadora (no se puede cambiar)
             // En modo compacto (< 1250px) solo se muestra el icono
             Rectangle {
                 height: 30px;
@@ -286,7 +286,7 @@ export component TopBar inherits Rectangle {
                     Image { source: @image-url("assets/icons/user.svg"); colorize: #1e3a8a; width: 14px; height: 14px; }
 
                     if root.ancho_barra >= 1250px : Text {
-                        text: (AppData.analista_actual_nombre != "" ? AppData.analista_actual_nombre : "Elegir analista");
+                        text: (AppData.analista_actual_nombre != "" ? AppData.analista_actual_nombre : "Sin analista");
                         font-size: 12px;
                         font-weight: 700;
                         color: #1e3a8a;
@@ -296,8 +296,8 @@ export component TopBar inherits Rectangle {
                 }
 
                 analista_touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { AppLogic.analista_abrir_selector(); }
+                    mouse-cursor: default;
+                    clicked => { AppLogic.analista_info(); }
                 }
             }
 

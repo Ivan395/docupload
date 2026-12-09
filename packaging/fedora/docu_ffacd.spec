@@ -86,6 +86,9 @@ if [ $1 -eq 0 ] ; then
 fi
 
 %changelog
+* Wed Dec 09 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.9-1
+- Cada computadora queda asignada al analista de su archivo de conexión (sin selector de analista); las revisiones nuevas son de quien las crea; el dueño comparte la edición sin solicitud y las revisiones sin dueño se pueden asignar.
+
 * Wed Dec 09 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.8-1
 - El AppImage registra un temporizador de systemd del usuario para sincronizar con la app cerrada; menos avisos de consultas lentas en el registro.
 
