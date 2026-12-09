@@ -44,7 +44,7 @@ static LOGGER_CHANNEL: OnceLock<AppLoggerChannel> = OnceLock::new();
 static IS_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Inicializa el sistema de logs global asíncrono y no bloqueante.
-/// Crea el hilo de fondo y el archivo de log en `./logs/docu_ffacd.log`.
+/// Crea el hilo de fondo y el archivo de log `docu_ffacd.log` (carpeta según `get_log_dir`).
 pub fn init_app_logger() {
     if IS_INITIALIZED.swap(true, Ordering::SeqCst) {
         return;
@@ -117,47 +117,102 @@ fn registro_permitido(target: &str, nivel: Level) -> bool {
     })
 }
 
+/// Datos del entorno que deciden la carpeta del registro.
+struct EntornoRegistro {
+    /// Variable `DOCU_LOG_DIR` (no vacía).
+    forzada: Option<PathBuf>,
+    /// Carpeta `logs` junto al ejecutable, solo si ya existe (modo portable o desarrollo que la creó a propósito).
+    junto_al_ejecutable: Option<PathBuf>,
+    /// Carpeta de registros del usuario según el sistema, solo si HOME/LOCALAPPDATA existen.
+    datos_usuario: Option<PathBuf>,
+}
+
+/// Elige la carpeta del registro a partir del entorno. Función pura: no toca el disco.
+/// Nunca devuelve una ruta relativa, para que el registro no dependa del directorio de trabajo.
+fn elegir_dir_logs(e: &EntornoRegistro) -> PathBuf {
+    if let Some(forzada) = &e.forzada {
+        return forzada.clone();
+    }
+    if let Some(junto) = &e.junto_al_ejecutable {
+        return junto.clone();
+    }
+    if let Some(usuario) = &e.datos_usuario {
+        return usuario.clone();
+    }
+    carpeta_logs_sin_usuario()
+}
+
+/// Carpeta de registros del sistema para cuando no hay carpeta de usuario (p. ej. servicio sin HOME).
+#[cfg(target_os = "windows")]
+fn carpeta_logs_sin_usuario() -> PathBuf {
+    std::env::temp_dir().join("docu_ffacd-logs")
+}
+
+#[cfg(target_os = "macos")]
+fn carpeta_logs_sin_usuario() -> PathBuf {
+    PathBuf::from("/Library/Logs/DocUpload")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn carpeta_logs_sin_usuario() -> PathBuf {
+    PathBuf::from("/var/log/docu_ffacd")
+}
+
+#[cfg(not(any(windows, unix)))]
+fn carpeta_logs_sin_usuario() -> PathBuf {
+    std::env::temp_dir().join("docu_ffacd-logs")
+}
+
+/// Carpeta de registros del usuario actual, o `None` si el entorno no define su carpeta personal.
+#[cfg(target_os = "windows")]
+fn carpeta_logs_usuario() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|appdata| PathBuf::from(appdata).join("docu_ffacd").join("logs"))
+}
+
+#[cfg(target_os = "macos")]
+fn carpeta_logs_usuario() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join("Library").join("Logs").join("docu_ffacd"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn carpeta_logs_usuario() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|_| docu_local::perfil::data_dir().join("logs"))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn carpeta_logs_usuario() -> Option<PathBuf> {
+    None
+}
+
+/// Resuelve la carpeta del registro leyendo el entorno, la crea y devuelve su ruta absoluta.
+/// Si no se puede crear, usa una carpeta temporal del sistema.
 fn get_log_dir() -> PathBuf {
-    // 1. Intentar en la subcarpeta ./logs del directorio de trabajo actual (ideal para modo portable o desarrollo)
-    if let Ok(current) = std::env::current_dir() {
-        let local_logs = current.join("logs");
-        if fs::create_dir_all(&local_logs).is_ok() {
-            let test_file = local_logs.join(".write_test");
-            if File::create(&test_file).and_then(|_| fs::remove_file(&test_file)).is_ok() {
-                return local_logs;
-            }
-        }
+    let entorno = EntornoRegistro {
+        forzada: std::env::var_os("DOCU_LOG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+        junto_al_ejecutable: std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("logs")))
+            .filter(|dir| dir.is_dir()),
+        datos_usuario: carpeta_logs_usuario(),
+    };
+
+    let dir = elegir_dir_logs(&entorno);
+    if fs::create_dir_all(&dir).is_ok() {
+        return dir;
     }
 
-    // 2. Si no se puede escribir en la carpeta actual (ej. instalado en Program Files o /usr/bin), usar ruta de usuario
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(appdata) = std::env::var("LOCALAPPDATA") {
-            let p = PathBuf::from(appdata).join("docu_ffacd").join("logs");
-            let _ = fs::create_dir_all(&p);
-            return p;
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = std::env::var("HOME") {
-            let p = PathBuf::from(home).join("Library").join("Logs").join("docu_ffacd");
-            let _ = fs::create_dir_all(&p);
-            return p;
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(home) = std::env::var("HOME") {
-            let p = PathBuf::from(home).join(".local").join("share").join("docu_ffacd").join("logs");
-            let _ = fs::create_dir_all(&p);
-            return p;
-        }
-    }
-
-    PathBuf::from("logs")
+    // Por ejemplo /var/log cuando el proceso no es root: usar una carpeta temporal escribible
+    let alternativa = std::env::temp_dir().join("docu_ffacd-logs");
+    let _ = fs::create_dir_all(&alternativa);
+    alternativa
 }
 
 /// Registra un pánico de forma SÍNCRONA en el archivo de log y en stderr.
@@ -483,5 +538,59 @@ mod tests {
         assert!(registro_permitido("docu_ffacd", Level::Info));
         assert!(registro_permitido("docu_local::sync", Level::Debug));
         assert!(registro_permitido("zbusx", Level::Info));
+    }
+}
+
+#[cfg(test)]
+mod pruebas_dir_logs {
+    use super::*;
+
+    fn entorno_vacio() -> EntornoRegistro {
+        EntornoRegistro {
+            forzada: None,
+            junto_al_ejecutable: None,
+            datos_usuario: None,
+        }
+    }
+
+    #[test]
+    fn la_carpeta_forzada_gana_a_todo() {
+        let e = EntornoRegistro {
+            forzada: Some(PathBuf::from("/forzada/logs")),
+            junto_al_ejecutable: Some(PathBuf::from("/exe/logs")),
+            datos_usuario: Some(PathBuf::from("/usuario/logs")),
+        };
+        assert_eq!(elegir_dir_logs(&e), PathBuf::from("/forzada/logs"));
+    }
+
+    #[test]
+    fn la_carpeta_junto_al_ejecutable_gana_a_la_de_usuario() {
+        let e = EntornoRegistro {
+            forzada: None,
+            junto_al_ejecutable: Some(PathBuf::from("/exe/logs")),
+            datos_usuario: Some(PathBuf::from("/usuario/logs")),
+        };
+        assert_eq!(elegir_dir_logs(&e), PathBuf::from("/exe/logs"));
+    }
+
+    #[test]
+    fn la_carpeta_de_usuario_se_usa_si_no_hay_otras() {
+        let e = EntornoRegistro {
+            datos_usuario: Some(PathBuf::from("/usuario/logs")),
+            ..entorno_vacio()
+        };
+        assert_eq!(elegir_dir_logs(&e), PathBuf::from("/usuario/logs"));
+    }
+
+    #[test]
+    fn sin_ninguna_opcion_la_ruta_es_absoluta() {
+        let dir = elegir_dir_logs(&entorno_vacio());
+        assert!(dir.is_absolute(), "la carpeta debe ser absoluta: {:?}", dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sin_ninguna_opcion_en_linux_es_var_log() {
+        assert_eq!(elegir_dir_logs(&entorno_vacio()), PathBuf::from("/var/log/docu_ffacd"));
     }
 }
