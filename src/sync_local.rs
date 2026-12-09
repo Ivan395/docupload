@@ -52,6 +52,11 @@ pub fn contrasena_del_archivo() -> Option<String> {
     v.get("contrasena_maestra").and_then(|c| c.as_str()).map(str::to_string)
 }
 
+/// Usuario de PostgreSQL y nombre del analista configurado en este perfil (del archivo de conexión importado).
+pub fn credenciales_del_equipo() -> Result<docu_local::config::CredencialesAnalista, String> {
+    motor::credenciales_del_perfil(&rutas(), &mut |_: &str| contrasena_del_archivo()).map_err(|e| e.to_string())
+}
+
 /// Importa el archivo de conexión en la configuración cifrada del perfil. Devuelve el nombre del analista.
 pub fn importar(origen: &Path) -> Result<String, String> {
     let texto = std::fs::read_to_string(origen).map_err(|e| format!("No se pudo leer '{}': {}", origen.display(), e))?;
@@ -78,6 +83,7 @@ pub fn sincronizar_ahora() -> Result<String, String> {
             texto.push_str(&format!("Sincronización: {} ({:.1} s).", res.sync.texto(), inicio.elapsed().as_secs_f64()));
             log::info!("{texto}");
             recalcular_reportes_pendientes();
+            crate::analista_view_logic::refrescar_analista_del_equipo();
             Ok(texto)
         }
         Err(docu_local::Error::EnCurso) => Ok("Otra parte del programa ya está sincronizando.".into()),

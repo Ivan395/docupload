@@ -8,26 +8,34 @@
 //! partir de ahí la app crea la base SQLite y la bóveda con los datos del servidor y sincroniza cada hora
 //! (ver `sync_local`). La app sigue usando su base local de siempre y solo sale a la red para sincronizar.
 //!
+//! Asignación de la computadora: cada equipo es de un solo analista (el del archivo de conexión), para todas
+//! las cuentas del sistema operativo. Sin archivo de conexión la app no se abre. Si el equipo ya está asignado
+//! a otro analista, tampoco se abre (`docu_local::equipo`). Solo un administrador puede reasignarlo con
+//! `docu_ffacd --asignar-equipo <archivo>`; el instalador de Windows lo ejecuta elevado cuando el archivo está
+//! junto al instalador, y así también reasigna al reinstalar con otro archivo.
+//!
 //! Formas de importarlo:
-//! - El instalador de Windows ejecuta `docu_ffacd --importar-conexion <archivo>` como el usuario que instala.
+//! - El instalador de Windows ejecuta `docu_ffacd --asignar-equipo <archivo>` (asigna) y luego
+//!   `docu_ffacd --importar-conexion <archivo>` como el usuario que instala.
 //! - En el arranque, si el perfil aún no está configurado, la app lo busca en las carpetas habituales
-//!   (`buscar_archivo_conexion`) y, si no lo encuentra, ofrece seleccionarlo (una sola vez).
+//!   (`buscar_archivo_conexion`) y lo ofrece; si no lo encuentra, pide seleccionarlo. Sin archivo, la app se cierra.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use docu_local::config::{ArchivoConexion, leer_archivo_conexion};
+use docu_local::equipo::LugaresAsignacion;
 
 /// Prefijos del nombre del archivo; se buscan `conexion_docu*.json` y `cred-server-remote*.json`.
 pub const PREFIJOS_ARCHIVO: [&str; 2] = ["conexion_docu", "cred-server-remote"];
 /// Argumento de línea de comandos que usa el instalador.
 pub const ARG_IMPORTAR: &str = "--importar-conexion";
-/// Marca en la carpeta de configuración: la persona respondió que no tiene el archivo; no se vuelve a preguntar.
-const MARCA_OMITIDA: &str = "conexion_omitida";
+/// Argumento de línea de comandos para asignar o reasignar la computadora a un analista (solo administradores).
+pub const ARG_ASIGNAR_EQUIPO: &str = "--asignar-equipo";
 
 /// Importa un archivo de conexión en la configuración cifrada del perfil. Devuelve el nombre del analista.
 pub fn importar_conexion(origen: &Path) -> Result<String, String> {
-    let analista = crate::sync_local::importar(origen)?;
-    let _ = fs::remove_file(crate::paths::config_dir().join(MARCA_OMITIDA));
-    Ok(analista)
+    crate::sync_local::importar(origen)
 }
 
 fn es_nombre_de_conexion(nombre: &str) -> bool {
@@ -85,9 +93,52 @@ pub fn buscar_archivo_conexion() -> Option<PathBuf> {
     buscar_en(&carpetas_de_busqueda())
 }
 
-/// Modo de línea de comandos: `docu_ffacd --importar-conexion <archivo>`.
-/// Devuelve `Some(código de salida)` si se pidió la importación; `None` si la app debe arrancar normal.
+/// Lee y valida el archivo de conexión (formato, versión) para obtener usuario y analista.
+fn leer_archivo(ruta: &Path) -> Result<ArchivoConexion, String> {
+    let texto = fs::read_to_string(ruta).map_err(|e| format!("No se pudo leer '{}': {}", ruta.display(), e))?;
+    leer_archivo_conexion(&texto).map_err(|e| e.to_string())
+}
+
+/// Asigna la computadora al analista del archivo (solo administradores). Devuelve el código de salida.
+fn asignar_equipo(ruta: &Path) -> i32 {
+    if !docu_local::equipo::es_administrador() {
+        eprintln!(
+            "Solo un administrador puede asignar o reasignar esta computadora. \
+             Ejecuta el comando como administrador (sudo en Linux y macOS)."
+        );
+        return 1;
+    }
+    let archivo = match leer_archivo(ruta) {
+        Ok(a) => a,
+        Err(e) => {
+            log::error!("No se pudo asignar la computadora: {e}");
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    match docu_local::equipo::reasignar(&LugaresAsignacion::predeterminados(), &archivo.postgres.user, &archivo.analista) {
+        Ok(_) => {
+            println!("Computadora asignada a «{}».", archivo.analista);
+            0
+        }
+        Err(e) => {
+            log::error!("No se pudo asignar la computadora: {e}");
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// Modo de línea de comandos: `docu_ffacd --asignar-equipo <archivo>` o `docu_ffacd --importar-conexion <archivo>`.
+/// Devuelve `Some(código de salida)` si se pidió alguno; `None` si la app debe arrancar normal.
 pub fn ejecutar_desde_argumentos(args: &[String]) -> Option<i32> {
+    if let Some(pos) = args.iter().position(|a| a == ARG_ASIGNAR_EQUIPO) {
+        let Some(ruta) = args.get(pos + 1) else {
+            eprintln!("Uso: docu_ffacd {} <archivo cred-server-remote-*.json>", ARG_ASIGNAR_EQUIPO);
+            return Some(2);
+        };
+        return Some(asignar_equipo(Path::new(ruta)));
+    }
     let pos = args.iter().position(|a| a == ARG_IMPORTAR)?;
     let Some(ruta) = args.get(pos + 1) else {
         eprintln!("Uso: docu_ffacd {} <archivo cred-server-remote-*.json>", ARG_IMPORTAR);
@@ -108,63 +159,116 @@ pub fn ejecutar_desde_argumentos(args: &[String]) -> Option<i32> {
     }
 }
 
-/// Arranque: si el perfil aún no tiene la conexión al servidor, importa el archivo que encuentre o pregunta
-/// (una sola vez) si la persona quiere seleccionarlo. Si no, la app sigue trabajando solo con este equipo.
-pub fn preparar_conexion_inicial() {
-    if crate::sync_local::configurado() {
-        return;
-    }
-    if let Some(encontrado) = buscar_archivo_conexion() {
-        match importar_conexion(&encontrado) {
-            Ok(_) => return,
-            Err(e) => log::warn!("No se pudo importar '{}': {}", encontrado.display(), e),
-        }
-    }
-    let marca = crate::paths::config_dir().join(MARCA_OMITIDA);
-    if marca.exists() {
-        return;
-    }
-
-    let quiere = rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Info)
-        .set_title("Conexión al servidor")
-        .set_description(
-            "Para guardar una copia de tus datos en el servidor central y recibir los de los demás analistas, \
-             DocUpload necesita el archivo que te dio el administrador (cred-server-remote-….json).\n\n\
-             ¿Quieres seleccionarlo ahora?\n\n\
-             Si eliges «No», DocUpload sigue funcionando con los datos de este equipo y no volverá a preguntar. \
-             Puedes importarlo después con: docu_ffacd --importar-conexion <archivo>",
-        )
-        .set_buttons(rfd::MessageButtons::YesNo)
-        .show();
-    if quiere != rfd::MessageDialogResult::Yes {
-        let _ = crate::paths::ensure_dir(&crate::paths::config_dir());
-        let _ = fs::write(&marca, "omitida\n");
-        return;
-    }
-    let Some(ruta) = rfd::FileDialog::new()
-        .set_title("Archivo de conexión")
-        .add_filter("Archivo de conexión", &["json"])
-        .pick_file()
-    else {
-        return;
-    };
-    let (nivel, texto) = match importar_conexion(&ruta) {
-        Ok(analista) => (
-            rfd::MessageLevel::Info,
-            format!(
-                "Conexión configurada para «{analista}».\n\nDocUpload preparará la base local con los datos del servidor \
-                 en segundo plano y después sincronizará cada hora."
-            ),
-        ),
-        Err(e) => (rfd::MessageLevel::Error, e),
-    };
+/// Muestra un aviso (o un error) con un solo botón «Aceptar».
+fn avisar(nivel: rfd::MessageLevel, titulo: &str, texto: &str) {
     rfd::MessageDialog::new()
         .set_level(nivel)
-        .set_title("Conexión al servidor")
+        .set_title(titulo)
         .set_description(texto)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
+}
+
+/// Importa el archivo y avisa del resultado. `true` si la computadora quedó asignada.
+fn importar_con_aviso(ruta: &Path) -> bool {
+    match importar_conexion(ruta) {
+        Ok(analista) => {
+            avisar(
+                rfd::MessageLevel::Info,
+                "Computadora asignada",
+                &format!(
+                    "Esta computadora quedó asignada a «{analista}».\n\nDocUpload preparará la base local con los datos \
+                     del servidor en segundo plano y después sincronizará cada hora."
+                ),
+            );
+            true
+        }
+        Err(e) => {
+            avisar(rfd::MessageLevel::Error, "Conexión al servidor", &e);
+            false
+        }
+    }
+}
+
+/// Equipo ya configurado: si el analista del archivo de conexión no es el asignado, no se abre.
+fn verificar_equipo_asignado() -> bool {
+    let cred = match crate::sync_local::credenciales_del_equipo() {
+        Ok(c) => c,
+        Err(e) => {
+            // No bloqueamos la app si el llavero no responde en este momento.
+            log::warn!("No se pudo verificar la asignación de la computadora: {e}");
+            return true;
+        }
+    };
+    match docu_local::equipo::verificar_o_asignar(&LugaresAsignacion::predeterminados(), &cred.usuario, &cred.analista) {
+        Ok(_) => true,
+        Err(e) => {
+            avisar(rfd::MessageLevel::Error, "Computadora asignada a otro analista", &e.to_string());
+            false
+        }
+    }
+}
+
+/// Arranque: sin archivo de conexión la computadora no se asigna a nadie y la app no se abre. Si el archivo está
+/// en las carpetas habituales, se ofrece usarlo; si no, se pide seleccionarlo. Devuelve `false` si la app debe
+/// cerrarse.
+pub fn exigir_equipo_asignado() -> bool {
+    if crate::sync_local::configurado() {
+        return verificar_equipo_asignado();
+    }
+    let mut ofrecido = false;
+    loop {
+        if !ofrecido {
+            if let Some(ruta) = buscar_archivo_conexion() {
+                ofrecido = true;
+                if let Ok(archivo) = leer_archivo(&ruta) {
+                    let analista = archivo.analista.clone();
+                    let quiere = rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Info)
+                        .set_title("Asignar esta computadora")
+                        .set_description(format!(
+                            "Se encontró el archivo de conexión de «{analista}»:\n{}\n\nEsta computadora quedará \
+                             asignada a {analista} para todas las cuentas del sistema y ningún otro analista podrá \
+                             usarla.\n\n¿Esta computadora es de {analista}?",
+                            ruta.display()
+                        ))
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show();
+                    if quiere == rfd::MessageDialogResult::Yes {
+                        if importar_con_aviso(&ruta) {
+                            return true;
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let elegir = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Info)
+            .set_title("Asignar esta computadora")
+            .set_description(
+                "Esta computadora aún no tiene un analista asignado.\n\n\
+                 Para usar DocUpload, selecciona tu archivo de conexión (cred-server-remote-….json) que te dio el \
+                 administrador. La computadora quedará asignada a ti para todas las cuentas del sistema y ningún otro \
+                 analista podrá usarla.\n\nElige «Cancelar» para cerrar DocUpload.",
+            )
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show();
+        if elegir != rfd::MessageDialogResult::Ok {
+            return false;
+        }
+        let Some(ruta) = rfd::FileDialog::new()
+            .set_title("Archivo de conexión")
+            .add_filter("Archivo de conexión", &["json"])
+            .pick_file()
+        else {
+            continue;
+        };
+        if importar_con_aviso(&ruta) {
+            return true;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +302,7 @@ mod tests {
     fn argumentos() {
         assert_eq!(ejecutar_desde_argumentos(&["app".into()]), None);
         assert_eq!(ejecutar_desde_argumentos(&["app".into(), ARG_IMPORTAR.into()]), Some(2));
+        assert_eq!(ejecutar_desde_argumentos(&["app".into(), ARG_ASIGNAR_EQUIPO.into()]), Some(2));
         assert_eq!(
             ejecutar_desde_argumentos(&["app".into(), ARG_IMPORTAR.into(), "/no/existe.json".into()]),
             Some(1)

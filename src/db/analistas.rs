@@ -1,25 +1,19 @@
-//! Analistas (D-6 a): selector de analista de la sesión, autoría de cambios y registro de
-//! versiones de reportes para el bloqueo optimista.
+//! Analistas (D-6 a): analista de la sesión, autoría de cambios y registro de versiones de
+//! reportes para el bloqueo optimista.
 //!
-//! - El analista actual es un estado global de proceso; se recuerda el último nombre elegido
-//!   en un archivo local junto a `db_config.json`.
+//! - El analista actual es un estado global de proceso. Es el asignado a la computadora (usuario de
+//!   PostgreSQL del archivo de conexión); no hay selector.
 //! - El registro de versiones guarda, por reporte, la `version` que vio ESTA instancia al cargar
 //!   el reporte. Al editar, `bitacora_reportes::iniciar_edicion` compara esas versiones con las
 //!   actuales en BD y rechaza la edición si otro analista ya modificó el reporte.
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 
 use crate::db::local::GenericClient;
 use uuid::Uuid;
 
-use crate::db::config::DbConfig;
 use crate::db::schema::format_pg_error;
-
-/// Nombre del archivo local que recuerda el último analista elegido.
-pub const ARCHIVO_PREFERENCIA: &str = "analista_actual.txt";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Analista {
@@ -82,6 +76,24 @@ pub fn listar_analistas<C: GenericClient>(client: &mut C) -> Result<Vec<Analista
         .collect())
 }
 
+/// Analista cuyo usuario de PostgreSQL (`usuario_pg`) coincide con `usuario`, ignorando mayúsculas y espacios.
+pub fn buscar_por_usuario_pg<C: GenericClient>(c: &mut C, usuario: &str) -> Result<Option<Analista>, String> {
+    let usuario = usuario.trim();
+    if usuario.is_empty() {
+        return Ok(None);
+    }
+    let filas = c
+        .query(
+            "SELECT id, nombre FROM analistas WHERE usuario_pg IS NOT NULL AND lower(trim(usuario_pg)) = lower(trim($1)) LIMIT 1",
+            &[&usuario],
+        )
+        .map_err(|e| format!("buscar_por_usuario_pg: {}", format_pg_error(&e)))?;
+    Ok(filas.first().map(|r| Analista {
+        id: r.get(0),
+        nombre: r.get(1),
+    }))
+}
+
 /// Crea el analista o reactiva el existente con ese nombre (sin distinguir sobrante de espacios).
 /// Genérica sobre `GenericClient` para poder usarla dentro de una transacción.
 pub fn crear_o_obtener_analista<C: GenericClient>(client: &mut C, nombre: &str) -> Result<Analista, String> {
@@ -101,40 +113,6 @@ pub fn crear_o_obtener_analista<C: GenericClient>(client: &mut C, nombre: &str) 
         id: fila.get(0),
         nombre: fila.get(1),
     })
-}
-
-/// Ruta del archivo de preferencia: mismo directorio que `db_config.json`.
-pub fn ruta_preferencia() -> PathBuf {
-    let config = DbConfig::resolve_config_path();
-    config
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default()
-        .join(ARCHIVO_PREFERENCIA)
-}
-
-/// Nombre recordado del último analista. Cualquier error se ignora (devuelve `None`).
-pub fn leer_preferencia() -> Option<String> {
-    let texto = fs::read_to_string(ruta_preferencia()).ok()?;
-    let nombre = texto.trim();
-    if nombre.is_empty() {
-        None
-    } else {
-        Some(nombre.to_string())
-    }
-}
-
-/// Guarda el nombre del analista para la próxima sesión.
-pub fn guardar_preferencia(nombre: &str) -> Result<(), String> {
-    let ruta = ruta_preferencia();
-    if let Some(dir) = ruta.parent() {
-        if !dir.as_os_str().is_empty() {
-            fs::create_dir_all(dir)
-                .map_err(|e| format!("No se pudo crear el directorio de preferencias: {}", e))?;
-        }
-    }
-    fs::write(&ruta, nombre.trim())
-        .map_err(|e| format!("No se pudo guardar la preferencia de analista: {}", e))
 }
 
 /// Registra las versiones que vio esta instancia (sobrescribe las previas de esos reportes).

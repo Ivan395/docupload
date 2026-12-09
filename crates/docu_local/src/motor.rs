@@ -122,11 +122,21 @@ pub fn configurado(rutas: &RutasPerfil) -> bool {
     config::hay_configuracion(rutas)
 }
 
+/// Credenciales del analista configurado en este perfil (usuario de PostgreSQL y nombre), sin conectarse al servidor.
+pub fn credenciales_del_perfil(rutas: &RutasPerfil, fuente: &mut dyn FuenteContrasena) -> Resultado<config::CredencialesAnalista> {
+    if !configurado(rutas) {
+        return Err(Error::otro("Este equipo aún no tiene el archivo de conexión al servidor."));
+    }
+    let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
+    config::leer_credenciales(rutas, &dek)
+}
+
 /// Importa el archivo de conexión (`cred-server-remote-….json`). Devuelve el nombre del analista.
 ///
 /// La contraseña maestra sale del propio archivo (v2) o, si no la trae (v1), de `fuente`.
 pub fn importar_conexion(rutas: &RutasPerfil, texto: &str, fuente: &mut dyn FuenteContrasena) -> Resultado<String> {
-    importar_con(rutas, texto, fuente, &LlaveroSistema, ParamsArgon::default())
+    let lugares = crate::equipo::LugaresAsignacion::new(&DirMaquina::predeterminada(), rutas);
+    importar_con(rutas, texto, fuente, &LlaveroSistema, ParamsArgon::default(), &lugares)
 }
 
 fn importar_con(
@@ -135,8 +145,10 @@ fn importar_con(
     fuente: &mut dyn FuenteContrasena,
     llavero: &dyn AlmacenLlaves,
     params: ParamsArgon,
+    lugares: &crate::equipo::LugaresAsignacion,
 ) -> Resultado<String> {
     let a: ArchivoConexion = config::leer_archivo_conexion(texto)?;
+    crate::equipo::verificar_o_asignar(lugares, &a.postgres.user, &a.analista)?;
     rutas.preparar()?;
     let del_archivo = a.contrasena_maestra.clone();
     let mut desde_archivo = |m: &str| del_archivo.clone().or_else(|| fuente.contrasena_maestra(m));
@@ -573,6 +585,7 @@ pub fn leer_llave_de(entrada: &mut dyn std::io::Read) -> Resultado<crate::crypto
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::equipo::LugaresAsignacion;
     use crate::llavero::LlaveroMemoria;
 
     #[test]
@@ -688,9 +701,14 @@ mod tests {
             "postgres":{"host":"127.0.0.1","port":1,"user":"analista_ana","password":"pw"},
             "rustfs":{"endpoint":"http://127.0.0.1:1","access_key":"k","secret_key":"s"}}"#;
         let mut nunca = |_: &str| -> Option<String> { panic!("no debe pedir la contraseña") };
-        assert_eq!(importar_con(&rutas, texto, &mut nunca, &llavero, ParamsArgon::pruebas()).unwrap(), "Ana");
+        let lugares = LugaresAsignacion { maquina: d.path().join("maq/asignacion.json"), perfil: d.path().join("equipo_asignado.json") };
+        assert_eq!(importar_con(&rutas, texto, &mut nunca, &llavero, ParamsArgon::pruebas(), &lugares).unwrap(), "Ana");
         assert!(configurado(&rutas));
         assert!(rutas.llave_envuelta().exists());
+        // El equipo ya es de Ana: el archivo de otro analista se rechaza (perfil nuevo para que solo cambie la asignación).
+        let otro = RutasPerfil::new(d.path().join("otro_perfil"));
+        let texto_luis = texto.replace("\"analista\":\"Ana\"", "\"analista\":\"Luis\"").replace("\"user\":\"analista_ana\"", "\"user\":\"analista_luis\"");
+        assert!(importar_con(&otro, &texto_luis, &mut nunca, &llavero, ParamsArgon::pruebas(), &lugares).is_err());
         // Sin servidor: el ciclo falla sin dejar base a medias y guarda el error.
         let r = ciclo_con(&rutas, &mut |_: &str| None, &llavero, &|_| {}, false);
         assert!(r.is_err());
