@@ -4,6 +4,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
+use sqlx::ConnectOptions;
 
 use crate::config::{ConfigRemota, CredencialesAnalista};
 use crate::{Error, Resultado};
@@ -56,7 +57,8 @@ pub async fn conectar_pg(cfg: &ConfigRemota, cred: &CredencialesAnalista) -> Res
         .username(&cred.usuario)
         .password(&cred.contrasena)
         .ssl_mode(ssl)
-        .application_name("docupload-sync");
+        .application_name("docupload-sync")
+        .log_slow_statements(log::LevelFilter::Debug, Duration::from_secs(5));
     let pool = con_limite_de(Duration::from_secs(cfg.timeout_s.max(1) as u64 + 15), "la conexión", async {
         PgPoolOptions::new()
             .max_connections(2)
