@@ -37,6 +37,11 @@ const CATALOGO_JSON: &str = include_str!("../migraciones/tablas.json");
 /// Columnas que no viajan en los `UPDATE` capturados (las mantiene cada lado).
 pub const COLUMNAS_SIN_CAPTURA_EN_UPDATE: [&str; 2] = ["inserted_at", "updated_at"];
 
+/// Valor de `sync_estado.hidratacion` de una base llenada con los datos del servidor central.
+pub const HIDRATACION_COMPLETA: &str = "COMPLETA";
+/// Valor de `sync_estado.hidratacion` de una base creada sin servidor: al unirse al servidor se vuelve a llenar.
+pub const HIDRATACION_LOCAL: &str = "LOCAL";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TipoColumna {

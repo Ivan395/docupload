@@ -6,6 +6,7 @@
 //! | Estado encontrado | Qué hace |
 //! |---|---|
 //! | Existe, abre con la llave y `hidratacion = 'COMPLETA'` | Arranque normal (migraciones locales si hacen falta) |
+//! | Existe con `hidratacion = 'LOCAL'` | Arranque normal; la sincronización la une al servidor cuando responde |
 //! | No existe | La crea en `docupload.db.nueva`, la hidrata y la renombra de forma atómica |
 //! | No abre con la llave, está dañada o quedó incompleta | La aparta (`docupload.db.danada-<fecha>`, nunca se borra) y crea otra |
 //!
@@ -13,7 +14,7 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use sqlx::postgres::PgPool;
 
@@ -32,40 +33,24 @@ pub enum Preparacion {
     Creada { resumen: ResumenHidratacion, apartada: Option<PathBuf> },
 }
 
-/// Candado de un perfil; se libera al soltarse.
-pub struct Candado(PathBuf);
+/// Candado de un perfil: bloqueo del sistema operativo sobre un archivo. Se libera al soltarse o si el proceso
+/// muere (un cierre de golpe no deja el candado tomado).
+pub struct Candado(#[allow(dead_code)] std::fs::File);
 
 impl Candado {
-    pub fn tomar(ruta: PathBuf, vencimiento: Duration) -> Resultado<Self> {
-        for _ in 0..2 {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&ruta) {
-                Ok(mut f) => {
-                    use std::io::Write;
-                    let _ = writeln!(f, "{}", std::process::id());
-                    return Ok(Candado(ruta));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let viejo = std::fs::metadata(&ruta)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| SystemTime::now().duration_since(t).ok())
-                        .is_some_and(|d| d > vencimiento);
-                    if viejo {
-                        let _ = std::fs::remove_file(&ruta);
-                        continue;
-                    }
-                    return Err(Error::EnCurso);
-                }
-                Err(e) => return Err(e.into()),
+    pub fn tomar(ruta: PathBuf) -> Resultado<Self> {
+        let mut f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&ruta)?;
+        match f.try_lock() {
+            Ok(()) => {
+                use std::io::{Seek, Write};
+                let _ = f.set_len(0);
+                let _ = f.seek(std::io::SeekFrom::Start(0));
+                let _ = writeln!(f, "{}", std::process::id());
+                Ok(Candado(f))
             }
+            Err(std::fs::TryLockError::WouldBlock) => Err(Error::EnCurso),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
         }
-        Err(Error::EnCurso)
-    }
-}
-
-impl Drop for Candado {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -122,7 +107,10 @@ async fn abrir_existente(db: &Path, llave: &LlaveBase) -> Resultado<Option<BaseL
             .and_then(|d| uuid::Uuid::parse_str(&d).ok())
             .unwrap_or_else(uuid::Uuid::now_v7);
         esquema::aplicar_esquema(&mut con, &dispositivo).await?;
-        Ok::<_, Error>(esquema::estado(&mut *con, "hidratacion").await?.as_deref() == Some("COMPLETA"))
+        Ok::<_, Error>(matches!(
+            esquema::estado(&mut *con, "hidratacion").await?.as_deref(),
+            Some(esquema::HIDRATACION_COMPLETA | esquema::HIDRATACION_LOCAL)
+        ))
     }
     .await;
     match completa {
@@ -165,7 +153,7 @@ where
         }
     }
 
-    let _candado = Candado::tomar(rutas.candado("hidratacion"), Duration::from_secs(2 * 3600))?;
+    let _candado = Candado::tomar(rutas.candado("hidratacion"))?;
     // Otra instancia pudo terminar mientras esperábamos.
     if let Ok(Some(base)) = abrir_existente(&db, &llave).await {
         return Ok((base, Preparacion::Existente));
@@ -179,7 +167,7 @@ where
         let r = async {
             let mut con = base.escritura.acquire().await?;
             esquema::aplicar_esquema(&mut con, &uuid::Uuid::now_v7()).await?;
-            let r = crate::hidratacion::hidratar(&mut con, &pg, progreso).await?;
+            let r = crate::hidratacion::hidratar(&mut con, &pg, progreso, false).await?;
             sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&mut *con).await?;
             Ok::<_, Error>(r)
         }
@@ -193,7 +181,7 @@ where
             }
         }
     };
-    pg.close().await;
+    crate::remoto::cerrar_pg(&pg).await;
     renombrar_con_reintentos(&nueva, &db)?;
     for s in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(con_sufijo(&nueva, s));
@@ -203,18 +191,138 @@ where
     Ok((base, Preparacion::Creada { resumen, apartada }))
 }
 
+/// ¿La base es la creada sin servidor (`hidratacion = 'LOCAL'`)? La sincronización la une al servidor después.
+pub async fn es_local(base: &BaseLocal) -> Resultado<bool> {
+    Ok(esquema::estado(&base.lectura, "hidratacion").await?.as_deref() == Some(esquema::HIDRATACION_LOCAL))
+}
+
+/// Copia la base PostgreSQL anterior de este equipo a `con`. Si no se puede leer, la base queda vacía y se avisa.
+async fn sembrar(
+    con: &mut sqlx::SqliteConnection,
+    opciones: sqlx::postgres::PgConnectOptions,
+    progreso: &(dyn Fn(Avance) + Send + Sync),
+) -> u64 {
+    let conexion = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_with(opciones);
+    let pool = match crate::remoto::con_limite_de(Duration::from_secs(20), "la conexión a la base anterior", conexion).await {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("No se pudo abrir la base anterior ({e}); la base local se crea vacía.");
+            return 0;
+        }
+    };
+    let r = crate::hidratacion::sembrar_desde_pg(con, &pool, progreso).await;
+    crate::remoto::cerrar_pg(&pool).await;
+    match r {
+        Ok(n) => n,
+        Err(e) => {
+            log::warn!("No se pudo copiar la base anterior ({e}); la base local se crea vacía.");
+            0
+        }
+    }
+}
+
+/// Opciones de conexión a la base PostgreSQL anterior de este equipo (la de `db_config.json`), para sembrar la
+/// base local cuando no hay servidor central.
+pub fn opciones_semilla(host: &str, puerto: u16, base: &str, usuario: &str, contrasena: &str) -> sqlx::postgres::PgConnectOptions {
+    sqlx::postgres::PgConnectOptions::new()
+        .host(host)
+        .port(puerto)
+        .database(base)
+        .username(usuario)
+        .password(contrasena)
+        .ssl_mode(sqlx::postgres::PgSslMode::Prefer)
+        .application_name("docupload-semilla")
+}
+
+/// Crea la base local sin el servidor central (D36 sin conexión): esquema vacío, o sembrado desde la base
+/// PostgreSQL anterior de este equipo si `semilla` se puede usar. Queda con `hidratacion = 'LOCAL'`: al volver
+/// el servidor, la sincronización sube lo hecho aquí y la llena con los datos del servidor.
+pub async fn crear_base_sin_servidor(
+    rutas: &RutasPerfil,
+    dek: &Llave,
+    semilla: Option<sqlx::postgres::PgConnectOptions>,
+    progreso: &(dyn Fn(Avance) + Send + Sync),
+) -> Resultado<(BaseLocal, u64)> {
+    rutas.preparar()?;
+    let llave = LlaveBase::new(*dek.derivar(ETIQUETA_SQLITE).bytes());
+    let db = rutas.db();
+
+    match abrir_existente(&db, &llave).await {
+        Ok(Some(base)) => return Ok((base, 0)),
+        Ok(None) => {}
+        Err(e) => {
+            let motivo = if matches!(e, Error::LlaveIncorrecta(_)) { "danada" } else { "incompleta" };
+            log::warn!("La base local no se puede usar ({e}); se crea una nueva.");
+            apartar(&db, motivo)?;
+        }
+    }
+
+    let _candado = Candado::tomar(rutas.candado("hidratacion"))?;
+    // Otra instancia pudo terminar mientras esperábamos.
+    if let Ok(Some(base)) = abrir_existente(&db, &llave).await {
+        return Ok((base, 0));
+    }
+
+    let nueva = rutas.db_nueva();
+    quitar_con_auxiliares(&nueva);
+    let base = match BaseLocal::abrir(&nueva, &llave, true).await {
+        Ok(b) => b,
+        Err(e) => {
+            quitar_con_auxiliares(&nueva);
+            return Err(e);
+        }
+    };
+    let r = async {
+        let mut con = base.escritura.acquire().await?;
+        esquema::aplicar_esquema(&mut con, &uuid::Uuid::now_v7()).await?;
+        let filas = match semilla {
+            Some(opciones) => sembrar(&mut con, opciones, progreso).await,
+            None => 0,
+        };
+        esquema::fijar_estado(&mut *con, "hidratacion", Some(esquema::HIDRATACION_LOCAL)).await?;
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&mut *con).await?;
+        Ok::<_, Error>(filas)
+    }
+    .await;
+    base.cerrar().await;
+    let filas = match r {
+        Ok(n) => n,
+        Err(e) => {
+            quitar_con_auxiliares(&nueva);
+            return Err(e);
+        }
+    };
+    if let Err(e) = renombrar_con_reintentos(&nueva, &db) {
+        quitar_con_auxiliares(&nueva);
+        return Err(e.into());
+    }
+    for s in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(con_sufijo(&nueva, s));
+    }
+    let base = BaseLocal::abrir(&db, &llave, false).await?;
+    log::info!("Base local creada sin servidor ({filas} filas copiadas de la base anterior de este equipo).");
+    Ok((base, filas))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn candado_exclusivo_y_vencido() {
+    fn candado_exclusivo_y_libre_al_soltar() {
         let d = tempfile::tempdir().unwrap();
         let r = d.path().join("h.lock");
-        let c = Candado::tomar(r.clone(), Duration::from_secs(3600)).unwrap();
-        assert!(matches!(Candado::tomar(r.clone(), Duration::from_secs(3600)), Err(Error::EnCurso)));
-        assert!(Candado::tomar(r.clone(), Duration::from_secs(0)).is_ok(), "un candado vencido se reemplaza");
+        let c = Candado::tomar(r.clone()).unwrap();
+        assert!(matches!(Candado::tomar(r.clone()), Err(Error::EnCurso)));
         drop(c);
+        assert!(Candado::tomar(r.clone()).is_ok(), "al soltarlo queda libre");
+        // Un archivo que sobró de un proceso caído no bloquea.
+        let r2 = d.path().join("viejo.lock");
+        std::fs::write(&r2, "12345\n").unwrap();
+        assert!(Candado::tomar(r2).is_ok(), "un archivo sobrante no bloquea");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -236,7 +344,7 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".danada-"))
             .collect();
         assert_eq!(apartadas.len(), 1);
-        assert!(!rutas.candado("hidratacion").exists());
+        assert!(Candado::tomar(rutas.candado("hidratacion")).is_ok(), "el candado quedó libre");
     }
 
     /// Hidratación de punta a punta contra un PostgreSQL con `scripts/servidor/05_funciones_sync.sql` aplicado
@@ -276,6 +384,108 @@ mod tests {
         let sin_red = || async { Err::<PgPool, _>(Error::SinConexion("prueba".into())) };
         let (base, prep) = preparar_base_local(&rutas, &dek, sin_red, &|_| {}).await.unwrap();
         assert!(matches!(prep, Preparacion::Existente));
+        base.cerrar().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn crea_base_sin_servidor_y_la_acepta() {
+        let d = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(d.path());
+        let dek = Llave::aleatoria();
+        let (base, filas) = crear_base_sin_servidor(&rutas, &dek, None, &|_| {}).await.unwrap();
+        assert_eq!(filas, 0);
+        assert!(es_local(&base).await.unwrap());
+        sqlx::query("INSERT INTO clientes (nombre) VALUES ('ACME')").execute(&base.escritura).await.unwrap();
+        let en_cola: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida WHERE tabla = 'clientes'")
+            .fetch_one(&base.lectura)
+            .await
+            .unwrap();
+        assert_eq!(en_cola, 1, "lo que se hace aquí se captura para subirlo después");
+        base.cerrar().await;
+
+        // Segunda llamada: se abre la misma base, sin crear otra ni apartar nada.
+        let (base, filas) = crear_base_sin_servidor(&rutas, &dek, None, &|_| {}).await.unwrap();
+        assert_eq!(filas, 0);
+        assert!(es_local(&base).await.unwrap());
+        let clientes: i64 = sqlx::query_scalar("SELECT count(*) FROM clientes").fetch_one(&base.lectura).await.unwrap();
+        assert_eq!(clientes, 1);
+        base.cerrar().await;
+        let sobrantes = std::fs::read_dir(rutas.db_dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".danada") || e.file_name().to_string_lossy().contains(".incompleta"))
+            .count();
+        assert_eq!(sobrantes, 0);
+        assert!(!rutas.db_nueva().exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn semilla_inaccesible_deja_base_vacia() {
+        let d = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(d.path());
+        let dek = Llave::aleatoria();
+        let semilla = sqlx::postgres::PgConnectOptions::new().host("127.0.0.1").port(1).username("x").database("x");
+        let (base, filas) = crear_base_sin_servidor(&rutas, &dek, Some(semilla), &|_| {}).await.unwrap();
+        assert_eq!(filas, 0);
+        assert!(es_local(&base).await.unwrap());
+        let clientes: i64 = sqlx::query_scalar("SELECT count(*) FROM clientes").fetch_one(&base.lectura).await.unwrap();
+        assert_eq!(clientes, 0);
+        base.cerrar().await;
+    }
+
+    /// Siembra desde una base PostgreSQL anterior real (copia, nunca la original):
+    /// `DOCU_PRUEBA_SEMILLA_URL=postgres://usuario:…@127.0.0.1:5432/base_anterior \
+    ///  cargo test -p docu_local -- --ignored siembra_desde_base_anterior --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_SEMILLA_URL"]
+    async fn siembra_desde_base_anterior() {
+        use std::str::FromStr;
+        let Ok(url) = std::env::var("DOCU_PRUEBA_SEMILLA_URL") else { return };
+        let opciones = sqlx::postgres::PgConnectOptions::from_str(&url).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(d.path());
+        let dek = Llave::aleatoria();
+        let (base, filas) = crear_base_sin_servidor(&rutas, &dek, Some(opciones), &|_| {}).await.unwrap();
+        println!("{filas} filas sembradas");
+        assert!(filas > 0);
+        let en_cola: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(&base.lectura).await.unwrap();
+        assert_eq!(en_cola, 0, "lo sembrado no se encola");
+        base.cerrar().await;
+    }
+
+    /// Une una base creada sin servidor con un PostgreSQL desechable:
+    /// `DOCU_PRUEBA_PG_URL=postgres://analista_banana:…@127.0.0.1:55439/firma_fiscal_acd \
+    ///  cargo test -p docu_local -- --ignored base_local_se_integra_al_servidor --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_PG_URL"]
+    async fn base_local_se_integra_al_servidor() {
+        let Ok(url) = std::env::var("DOCU_PRUEBA_PG_URL") else { return };
+        let d = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(d.path());
+        let dek = Llave::aleatoria();
+        let (base, _) = crear_base_sin_servidor(&rutas, &dek, None, &|_| {}).await.unwrap();
+        let nombre = format!("PRUEBA LOCAL {}", uuid::Uuid::now_v7());
+        sqlx::query("INSERT INTO clientes (nombre) VALUES (?)").bind(nombre.as_str()).execute(&base.escritura).await.unwrap();
+        let pg = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await.unwrap();
+        let boveda = crate::boveda::Boveda::new(rutas.boveda(), &dek);
+        let almacen: std::sync::Arc<dyn crate::remoto::AlmacenObjetos> =
+            std::sync::Arc::new(crate::remoto::AlmacenMemoria::default());
+        let subido = crate::sync::subir_pendientes(&base, &pg, almacen, &boveda).await.unwrap();
+        println!("{subido:?}");
+        assert_eq!(crate::sync::pendientes_locales(&base).await.unwrap(), 0);
+        let mut con = base.escritura.acquire().await.unwrap();
+        let hid = crate::hidratacion::hidratar(&mut con, &pg, &|_| {}, true).await.unwrap();
+        println!("{} filas tras reemplazar", hid.total_filas());
+        drop(con);
+        assert_eq!(esquema::estado(&base.lectura, "hidratacion").await.unwrap().as_deref(), Some(esquema::HIDRATACION_COMPLETA));
+        // El servidor guarda los nombres en mayúsculas.
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM clientes WHERE nombre = upper(?)")
+            .bind(nombre.as_str())
+            .fetch_one(&base.lectura)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+        crate::remoto::cerrar_pg(&pg).await;
         base.cerrar().await;
     }
 }

@@ -178,7 +178,7 @@ export component MainWindow inherits Window {
                                 color: #0f172a;
                             }
                             Text {
-                                text: "Valida UUIDs vigentes ante el SAT (SOAP), extrae cuotas IMSS e inserta concurrentemente en PostgreSQL.";
+                                text: "Valida UUIDs vigentes ante el SAT (SOAP), extrae cuotas IMSS y guarda en la base local cifrada.";
                                 font-size: 13px;
                                 color: #475569;
                             }
@@ -582,7 +582,7 @@ export component MainWindow inherits Window {
                         Text {
                             text: AppData.system_error_modal_generico
                                 ? "La operación no se completó. Abajo está la causa."
-                                : "Se revirtieron automáticamente los cambios en PostgreSQL y rustfs para proteger la integridad de los datos.";
+                                : "Se revirtieron automáticamente los cambios en la base local y en la bóveda de archivos para proteger la integridad de los datos.";
                             font-size: 11.5px;
                             font-weight: 600;
                             color: #64748b;

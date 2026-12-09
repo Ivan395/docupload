@@ -88,6 +88,39 @@ pub fn sincronizar_ahora() -> Result<String, String> {
     }
 }
 
+/// Datos (host, puerto, base, usuario, contraseña) de la base PostgreSQL anterior de este equipo, del archivo
+/// `db_config.json`, para sembrar la base local sin servidor central. `None` si el archivo falta, no se entiende
+/// o no tiene servidor.
+fn semilla_del_archivo_anterior() -> Option<(String, u16, String, String, String)> {
+    let texto = std::fs::read_to_string(crate::db::config::get_active_config_path()).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&texto).ok()?;
+    let texto_de = |clave: &str| v.get(clave).and_then(|c| c.as_str()).unwrap_or("").to_string();
+    let host = texto_de("host");
+    if host.trim().is_empty() {
+        return None;
+    }
+    let puerto = v.get("port").and_then(|p| p.as_u64()).and_then(|p| u16::try_from(p).ok()).unwrap_or(5432);
+    Some((host, puerto, texto_de("database"), texto_de("user"), texto_de("password")))
+}
+
+/// Crea la base local de este equipo sin servidor central (sembrada con la base PostgreSQL anterior, si la hay).
+/// Devuelve el número de filas sembradas. Si otra parte ya la está creando, el error es el mensaje de
+/// `docu_local::Error::EnCurso`.
+pub fn crear_base_sin_servidor() -> Result<u64, String> {
+    let semilla_datos = semilla_del_archivo_anterior();
+    let con_semilla = semilla_datos.is_some();
+    let semilla = semilla_datos.map(|(host, puerto, base, usuario, contrasena)| {
+        docu_local::inicio::opciones_semilla(&host, puerto, &base, &usuario, &contrasena)
+    });
+    let filas = motor::crear_base_sin_servidor(&rutas(), &mut |_: &str| contrasena_del_archivo(), semilla)
+        .map_err(|e| e.to_string())?;
+    log::info!(
+        "Base local creada sin servidor central{}: {filas} filas sembradas.",
+        if con_semilla { " (semilla de la base anterior)" } else { "" }
+    );
+    Ok(filas)
+}
+
 /// Recalcula los reportes de las revisiones editables cuyas cédulas bajó la última sincronización (9.2).
 fn recalcular_reportes_pendientes() {
     let Some(pool) = crate::db::client::get_global_pool() else { return };
@@ -128,11 +161,11 @@ pub fn con_candado_mantenimiento<T>(herramienta: &str, trabajo: impl FnOnce() ->
     )) {
         Ok(Some(candado)) => candado,
         Ok(None) => {
-            docu_local::runtime::bloquear(pg.close());
+            docu_local::runtime::bloquear(docu_local::remoto::cerrar_pg(&pg));
             return Err(format!("Otro equipo está usando la herramienta «{herramienta}». Intenta más tarde."));
         }
         Err(e) => {
-            docu_local::runtime::bloquear(pg.close());
+            docu_local::runtime::bloquear(docu_local::remoto::cerrar_pg(&pg));
             return Err(format!("{SIN_SERVIDOR} (revisa NordVPN): {e}"));
         }
     };
@@ -147,7 +180,7 @@ pub fn con_candado_mantenimiento<T>(herramienta: &str, trabajo: impl FnOnce() ->
     if let Err(e) = docu_local::runtime::bloquear(candado.soltar()) {
         log::warn!("No se pudo soltar el candado de «{herramienta}»: {e}");
     }
-    docu_local::runtime::bloquear(pg.close());
+    docu_local::runtime::bloquear(docu_local::remoto::cerrar_pg(&pg));
     resultado
 }
 
