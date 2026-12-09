@@ -45,6 +45,7 @@ pub mod calendario_view_logic;
 pub mod cedulas;
 pub mod db;
 mod deps_check;
+mod instancia;
 pub mod nominas;
 pub mod nominas_upload_view_logic;
 pub mod nominas_view_logic;
@@ -212,6 +213,86 @@ fn mensaje_cambio_universo(c: &crate::db::obras_ops::CambioUniverso) -> String {
             "Reporte de liquidaciones: {} fila(s) pasaron a fuera de periodo, {} regresaron al periodo.",
             c.a_fuera, c.a_activo
         )
+    }
+}
+
+/// Abre la base local en un hilo de trabajo (la prepara si falta) y actualiza la interfaz al terminar.
+fn abrir_base_en_segundo_plano(ui_weak: slint::Weak<MainWindow>, inhabiles: Arc<RwLock<HashSet<chrono::NaiveDate>>>) {
+    static ABRIENDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ABRIENDO.swap(true, Ordering::SeqCst) {
+        if let Some(ui) = ui_weak.upgrade() {
+            show_toast_message(&ui, "La base local ya se está preparando.");
+        }
+        return;
+    }
+    if let Some(ui) = ui_weak.upgrade() {
+        let diag = crate::db::diagnose_postgres();
+        let app_data = ui.global::<AppData>();
+        app_data.set_db_connected(diag.is_connected);
+        app_data.set_db_status_text(diag.status_text.as_str().into());
+        app_data.set_db_status_detail(diag.detail_text.as_str().into());
+    }
+    let lanzado = std::thread::Builder::new().name("preparar-base-local".into()).spawn(move || {
+        let resultado = (|| -> Result<crate::db::client::BasePreparada, String> {
+            let (pool, preparada) = crate::db::client::preparar_y_abrir_global_pool(8)?;
+            if let Ok(mut client) = pool.get() {
+                if let Err(e) = ensure_schema(&mut client) {
+                    let detailed = crate::db::format_pg_error(&e);
+                    log::error!("Error inicializando esquema de BD: {}", detailed);
+                    crate::app_logger::log_db_simple_error(
+                        "esquema",
+                        "ensure_schema",
+                        &format!("Error inicializando esquema: {}", detailed),
+                    );
+                }
+                if let Ok(set) = fetch_imss_inhabiles(&mut client) {
+                    if let Ok(mut inhabiles_lock) = inhabiles.write() {
+                        *inhabiles_lock = set;
+                    }
+                }
+            }
+            Ok(preparada)
+        })();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let diag = crate::db::diagnose_postgres();
+            let app_data = ui.global::<AppData>();
+            app_data.set_db_connected(diag.is_connected);
+            app_data.set_db_status_text(diag.status_text.as_str().into());
+            app_data.set_db_status_detail(diag.detail_text.as_str().into());
+            match resultado {
+                Ok(preparada) => {
+                    if let Some(pool) = crate::db::get_global_pool() {
+                        load_clientes_ui(&ui, &pool);
+                        update_global_stats(&ui, &pool);
+                    }
+                    let mensaje = match preparada {
+                        crate::db::client::BasePreparada::Existente | crate::db::client::BasePreparada::DelServidor => {
+                            "Base local lista.".to_string()
+                        }
+                        crate::db::client::BasePreparada::SinServidor { filas_sembradas: n } if n > 0 => format!(
+                            "Sin servidor central: se creó la base de este equipo con {n} registros de la base anterior. \
+                             Se integrará con el servidor cuando esté disponible."
+                        ),
+                        crate::db::client::BasePreparada::SinServidor { .. } => {
+                            "Sin servidor central: se creó una base vacía en este equipo. Se integrará con el servidor \
+                             cuando esté disponible."
+                                .to_string()
+                        }
+                    };
+                    show_toast_message(&ui, &mensaje);
+                }
+                Err(e) => {
+                    crate::app_logger::log_db_simple_error("sistema", "preparar_base", &e);
+                    show_toast_message(&ui, &format!("No se pudo preparar la base local: {e}"));
+                }
+            }
+        });
+        ABRIENDO.store(false, Ordering::SeqCst);
+    });
+    if let Err(e) = lanzado {
+        ABRIENDO.store(false, Ordering::SeqCst);
+        log::warn!("No se pudo lanzar la preparación de la base local: {e}");
     }
 }
 
@@ -3005,7 +3086,7 @@ fn spawn_cedulas_view_worker(
                             }
                         }
                     } else {
-                        let err_msg = "No hay conexión activa con el servidor PostgreSQL. Se canceló el guardado y se limpiaron los archivos temporales en rustfs.".to_string();
+                        let err_msg = "La base local de este equipo no está disponible. Se canceló el guardado y se limpiaron los archivos temporales.".to_string();
                         log::error!("{}", err_msg);
                         if let Some(ref batch_id) = staging_batch_id_opt {
                             let _ = crate::rustfs::rollback_staging_files_in_rustfs(
@@ -3252,7 +3333,7 @@ fn spawn_cedulas_view_worker(
                                     stats.liquidaciones_guardadas, stats.detalles_guardados
                                 )
                             } else {
-                                "La información de estas cédulas ya se encontraba previamente registrada en la base de datos PostgreSQL. No se duplicaron liquidaciones ni detalles.".to_string()
+                                "La información de estas cédulas ya se encontraba previamente registrada en la base local. No se duplicaron liquidaciones ni detalles.".to_string()
                             };
                             let msg_obras = if stats.registros_obras_guardados > 0 || stats.vinculaciones_guardadas > 0 {
                                 format!(
@@ -3766,11 +3847,30 @@ fn ensure_linux_desktop_integration() {
             .unwrap_or_else(|_| "docu_ffacd".to_string());
 
         let desktop_path = apps_dir.join("docu_ffacd.desktop");
+        // Si el paquete (.rpm/.deb) instaló su propio acceso, no se escribe el del usuario: sombrearía
+        // al del sistema y el menú abriría otro ejecutable (p. ej. el de target/debug o el AppImage montado).
+        if Path::new("/usr/share/applications/docu_ffacd.desktop").exists() {
+            if let Ok(existente) = fs::read_to_string(&desktop_path) {
+                if existente.contains("Name=Firma Fiscal ACD") && fs::remove_file(&desktop_path).is_ok() {
+                    log::info!("Se eliminó el acceso del menú del usuario {} (ya existe el del paquete del sistema)", desktop_path.display());
+                }
+            }
+            return;
+        }
+        // AppImage: la ruta estable del archivo (la variable APPIMAGE) en lugar del punto de montaje temporal.
+        let ejecutable = std::env::var("APPIMAGE")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(current_exe);
+        let ejecutable = if ejecutable.contains(' ') { format!("\"{ejecutable}\"") } else { ejecutable };
         let desktop_content = format!(
             "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Firma Fiscal ACD\nGenericName=Procesamiento de Nóminas SAT y Cédulas SUA\nComment=Validación SAT SOAP y Procesamiento SUA IMSS\nExec={}\nIcon=docu_ffacd\nTerminal=false\nCategories=Office;Finance;Utility;\nStartupWMClass=docu_ffacd\nX-KDE-SubstituteUID=false\n",
-            current_exe
+            ejecutable
         );
-        let _ = fs::write(&desktop_path, desktop_content);
+        // Solo se reescribe cuando el contenido cambió.
+        if fs::read_to_string(&desktop_path).ok().as_deref() != Some(desktop_content.as_str()) {
+            let _ = fs::write(&desktop_path, desktop_content);
+        }
     }
 }
 
@@ -3807,6 +3907,16 @@ fn main() -> Result<(), slint::PlatformError> {
     // sin abrir la ventana.
     if let Some(codigo) = crate::sync_local::ejecutar_desde_argumentos(&argumentos) {
         std::process::exit(codigo);
+    }
+    // Una sola ventana por usuario: si ya hay una abierta, se avisa y se termina.
+    if !crate::instancia::tomar() {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Info)
+            .set_title("DocuUpload ya está abierto")
+            .set_description("La aplicación ya está abierta en este equipo. Usa la ventana que ya tienes abierta.")
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+        std::process::exit(0);
     }
     // Perfil sin conexión al servidor: importa el archivo de conexión o pregunta (una vez) si se quiere seleccionar.
     crate::conexion::preparar_conexion_inicial();
@@ -3922,37 +4032,45 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    let (db_pool, imss_inhabiles) = match create_pool(8) {
-        Ok(pool) => {
-            let arc_pool = Arc::new(pool);
-            crate::db::set_global_pool(arc_pool.clone());
-            let mut inhabiles_set = HashSet::new();
-            if let Ok(mut client) = arc_pool.get() {
-                if let Err(e) = ensure_schema(&mut client) {
-                    let detailed = crate::db::format_pg_error(&e);
-                    eprintln!("Error inicializando esquema de BD: {}", detailed);
-                    log::error!("Error inicializando esquema de BD: {}", detailed);
-                    crate::app_logger::log_db_simple_error(
-                        "esquema",
-                        "ensure_schema",
-                        &format!("Error inicializando esquema: {}", detailed),
-                    );
+    // La base local se abre aquí solo si ya existe; si falta, se prepara en un hilo de trabajo (ver
+    // `abrir_base_en_segundo_plano`) para que la ventana aparezca enseguida.
+    let imss_inhabiles: Arc<RwLock<HashSet<chrono::NaiveDate>>> = Arc::new(RwLock::new(HashSet::new()));
+    let db_pool: Option<Arc<DbPool>> = if docu_local::perfil::RutasPerfil::predeterminada().db().exists() {
+        match create_pool(8) {
+            Ok(pool) => {
+                let arc_pool = Arc::new(pool);
+                crate::db::set_global_pool(arc_pool.clone());
+                if let Ok(mut client) = arc_pool.get() {
+                    if let Err(e) = ensure_schema(&mut client) {
+                        let detailed = crate::db::format_pg_error(&e);
+                        eprintln!("Error inicializando esquema de BD: {}", detailed);
+                        log::error!("Error inicializando esquema de BD: {}", detailed);
+                        crate::app_logger::log_db_simple_error(
+                            "esquema",
+                            "ensure_schema",
+                            &format!("Error inicializando esquema: {}", detailed),
+                        );
+                    }
+                    if let Ok(set) = fetch_imss_inhabiles(&mut client) {
+                        if let Ok(mut inhabiles) = imss_inhabiles.write() {
+                            *inhabiles = set;
+                        }
+                    }
                 }
-                if let Ok(set) = fetch_imss_inhabiles(&mut client) {
-                    inhabiles_set = set;
-                }
+                Some(arc_pool)
             }
-            (Some(arc_pool), Arc::new(RwLock::new(inhabiles_set)))
+            Err(e) => {
+                eprintln!("Advertencia: No se pudo abrir la base local: {}", e);
+                crate::app_logger::log_db_simple_error(
+                    "sistema",
+                    "create_pool",
+                    &format!("No se pudo inicializar el pool de conexiones: {}", e),
+                );
+                None
+            }
         }
-        Err(e) => {
-            eprintln!("Advertencia: No se pudo abrir la base local: {}", e);
-            crate::app_logger::log_db_simple_error(
-                "sistema",
-                "create_pool",
-                &format!("No se pudo inicializar el pool de conexiones: {}", e),
-            );
-            (None, Arc::new(RwLock::new(HashSet::new())))
-        }
+    } else {
+        None
     };
 
     // Reintento de promociones de cédulas pendientes (solo filas STAGED) en segundo plano
@@ -3990,7 +4108,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if diag.is_connected {
         crate::app_logger::log_system_info(
             "Base de Datos",
-            &format!("PostgreSQL conectado y verificado: {}", diag.detail_text),
+            &format!("Base local verificada: {}", diag.detail_text),
         );
     } else {
         crate::app_logger::log_db_simple_error(
@@ -3998,6 +4116,10 @@ fn main() -> Result<(), slint::PlatformError> {
             "diagnostico_inicial",
             &format!("Estado: {} | Detalle: {}", diag.status_text, diag.detail_text),
         );
+    }
+
+    if db_pool.is_none() {
+        abrir_base_en_segundo_plano(main_window.as_weak(), imss_inhabiles.clone());
     }
 
     // Callbacks de Estado de Base de Datos y Navegación
@@ -4053,44 +4175,42 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let ui_weak = main_window.as_weak();
-        let pool_clone = db_pool.clone();
+        let inhabiles = imss_inhabiles.clone();
         app_logic.on_reconnect_db(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                let pool_res = crate::db::reload_global_pool(8);
-                let diag = crate::db::diagnose_postgres();
-                let app_data = ui.global::<AppData>();
-                app_data.set_db_connected(diag.is_connected);
-                app_data.set_db_status_text(diag.status_text.as_str().into());
-                app_data.set_db_status_detail(diag.detail_text.as_str().into());
-
-                if diag.is_connected {
-                    if let Ok(ref new_pool) = pool_res {
-                        if let Ok(mut client) = new_pool.get() {
-                            let _ = ensure_schema(&mut client);
-                        }
-                        load_clientes_ui(&ui, new_pool);
-                        update_global_stats(&ui, new_pool);
-                    } else if let Some(ref pool) = pool_clone {
-                        load_clientes_ui(&ui, pool);
-                        update_global_stats(&ui, pool);
-                    }
-                    crate::app_logger::log_system_info(
-                        "Reconexión BD",
-                        "Conexión con PostgreSQL verificada en línea.",
-                    );
-                    show_toast_message(&ui, "Base de datos conectada exitosamente.");
-                } else {
-                    crate::app_logger::log_db_simple_error(
-                        "sistema",
-                        "reconnect_db",
-                        &format!("{}: {}", diag.status_text, diag.detail_text),
-                    );
-                    show_toast_message(&ui, &format!("Reconexión fallida: {}", diag.detail_text));
+            if crate::db::get_global_pool().is_some() {
+                // Base abierta: se sincroniza con el servidor en un hilo de trabajo.
+                if let Some(ui) = ui_weak.upgrade() {
+                    let diag = crate::db::diagnose_postgres();
+                    let app_data = ui.global::<AppData>();
+                    app_data.set_db_connected(diag.is_connected);
+                    app_data.set_db_status_text(diag.status_text.as_str().into());
+                    app_data.set_db_status_detail(diag.detail_text.as_str().into());
                 }
+                let ui_weak_hilo = ui_weak.clone();
+                let lanzado = std::thread::Builder::new().name("reintento-sincronizacion".into()).spawn(move || {
+                    let mensaje = match crate::sync_local::sincronizar_ahora() {
+                        Ok(texto) => texto,
+                        Err(e) => format!("Sincronización: {e}"),
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_weak_hilo.upgrade() {
+                            let diag = crate::db::diagnose_postgres();
+                            let app_data = ui.global::<AppData>();
+                            app_data.set_db_connected(diag.is_connected);
+                            app_data.set_db_status_text(diag.status_text.as_str().into());
+                            app_data.set_db_status_detail(diag.detail_text.as_str().into());
+                            show_toast_message(&ui, &mensaje);
+                        }
+                    });
+                });
+                if let Err(e) = lanzado {
+                    log::warn!("No se pudo lanzar la sincronización con el servidor: {e}");
+                }
+            } else {
+                abrir_base_en_segundo_plano(ui_weak.clone(), inhabiles.clone());
             }
         });
     }
-
 
     if let Some(ref pool) = db_pool {
         update_global_stats(&main_window, pool);
@@ -4467,6 +4587,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let last_nom_clone = last_nominas_excel.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_process_nominas(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let paths: Vec<PathBuf> = nominas_list_clone
                 .borrow()
                 .iter()
@@ -4489,6 +4610,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let last_ced_clone = last_cedulas_excel.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_process_cedulas(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let paths: Vec<PathBuf> = cedulas_list_clone
                 .borrow()
                 .iter()
@@ -4514,6 +4636,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
 
         app_logic.on_process_files(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let nom_paths: Vec<PathBuf> = nominas_list_clone
                 .borrow()
                 .iter()
@@ -4782,6 +4905,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let nominas_session_clone = nominas_session.clone();
         let nominas_upload_session_clone = nominas_upload_session.clone();
         app_logic.on_navigate_view(move |view_idx| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let client_id = app_data.get_selected_cliente_id().to_string();
@@ -5018,6 +5142,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_select_cliente_for_rp(move |id, nombre, rfc, has_data| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 crate::app_logger::log_ui_event(
                     "Catálogo Clientes",
@@ -5045,6 +5170,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_select_rp_for_revisiones(move |rp_id, rp_registro, subdelegacion, delegacion| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 crate::app_logger::log_ui_event(
                     "Catálogo Registros Patronales",
@@ -5074,6 +5200,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         let cedulas_session_clone = cedulas_session.clone();
         app_logic.on_select_revision_for_obras(move |rev_id, rev_nombre, rev_folio| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 crate::app_logger::log_ui_event(
                     "Catálogo Revisiones",
@@ -5130,6 +5257,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_select_cliente_for_empleados(move |id, nombre, rfc| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 crate::app_logger::log_ui_event(
                     "Catálogo Clientes",
@@ -5155,6 +5283,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_reload_revisiones(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 if let Some(ref pool) = pool_clone {
                     let rp_id = ui.global::<AppData>().get_selected_rp_id().to_string();
@@ -5169,6 +5298,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_sort_revisiones(move |field, asc| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 app_data.set_revisiones_sort_field(field);
@@ -5233,6 +5363,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         let holidays_clone = imss_inhabiles.clone();
         app_logic.on_select_revision_for_edit(move |rev_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let rp_id = app_data.get_selected_rp_id().to_string();
@@ -5347,6 +5478,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         let holidays_clone = imss_inhabiles.clone();
         app_logic.on_submit_revision(move |id, nombre, folio, concepto_val, estatus_val, estatus_imss_val, f_ent_rev, f_max_ent_rev, f_ent_imss, f_max_ent_imss, f_aprob_imss, pidio_pror, f_aprob_pror, f_ent_pror, per_ini, per_fin| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let rp_id = app_data.get_selected_rp_id().to_string();
@@ -5564,6 +5696,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_confirm_delete_revision(move |rev_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_show_delete_revision_modal(false);
                 show_toast_message(&ui, "Eliminando revisión...");
@@ -5737,6 +5870,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_confirm_delete_cliente(move |cliente_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_show_delete_cliente_modal(false);
                 show_toast_message(&ui, "Eliminando cliente y registros asociados...");
@@ -5843,6 +5977,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_confirm_delete_rp(move |rp_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_show_delete_rp_modal(false);
                 show_toast_message(&ui, "Eliminando registro patronal...");
@@ -5912,6 +6047,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_filter_revisiones_search(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 if let Some(ref pool) = pool_clone {
                     let rp_id = ui.global::<AppData>().get_selected_rp_id().to_string();
@@ -5925,6 +6061,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_filter_revisiones_tab(move |tab| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_revisiones_filter_tab(tab);
                 if let Some(ref pool) = pool_clone {
@@ -5961,6 +6098,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_reload_obras(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 if let Some(ref pool) = pool_clone {
                     let rev_id = ui.global::<AppData>().get_selected_revision_id().to_string();
@@ -6009,6 +6147,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_select_obra_for_edit(move |obra_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let rev_id = app_data.get_selected_revision_id().to_string();
@@ -6050,6 +6189,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_submit_obra(move |id, numero, clase, tipo_obra, f_ini, f_fin, ubicacion, sup_str, monto_str, delegacion, subdelegacion| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let rev_id = app_data.get_selected_revision_id().to_string();
@@ -6237,6 +6377,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_open_delete_obra_dialog(move |id, numero| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 app_data.set_delete_obra_id(id.clone());
@@ -6291,6 +6432,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_confirm_delete_obra(move |obra_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_show_delete_obra_modal(false);
                 show_toast_message(&ui, "Eliminando registro de obra...");
@@ -6343,6 +6485,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_filter_obras_search(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 if let Some(ref pool) = pool_clone {
                     let rev_id = ui.global::<AppData>().get_selected_revision_id().to_string();
@@ -6356,6 +6499,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_filter_obras_tab(move |tab| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_obras_filter_tab(tab);
                 if let Some(ref pool) = pool_clone {
@@ -6371,6 +6515,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_reload_clientes(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 if let Some(ref pool) = pool_clone {
                     load_clientes_ui(&ui, pool);
@@ -6425,6 +6570,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_change_new_tipo_persona(move |tp_str| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let tp_upper = tp_str.trim().to_uppercase();
@@ -6470,6 +6616,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_submit_new_cliente(move |nombre, rfc, razon_social, curp, tp_val, reg_val, representante_legal| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let tp_opt = if tp_val.to_uppercase().contains("MORAL") {
                     Some("MORAL")
@@ -6560,6 +6707,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_open_edit_cliente_dialog(move |client_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 if let Some(ref pool) = pool_clone {
                     if let Ok(mut client) = pool.get() {
@@ -6637,6 +6785,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_change_tipo_persona(move |tp_str| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let tp_upper = tp_str.trim().to_uppercase();
@@ -6682,6 +6831,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_submit_edit_cliente(move |id, nombre, razon_social, rfc, curp, tp_val, reg_val, representante_legal| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let tp_opt = if tp_val.to_uppercase().contains("MORAL") {
                     Some("MORAL")
@@ -6772,6 +6922,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_filter_clientes_tab(move |tab| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 app_data.set_clientes_filter_tab(tab);
@@ -6806,6 +6957,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_change_rp_clase(move |clase_str| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let roman = extract_clase_roman(clase_str.as_str());
@@ -6911,6 +7063,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_submit_registro_patronal(move |id, id_cliente, reg, act, dom, cp, ent, area, del, subdel, prima_str, clase_str, fracc_str| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let errores = crate::validation::validar_campos_registro_patronal(
                     reg.as_str(),
@@ -7065,6 +7218,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_select_rp_for_edit(move |rp_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 if let Some(ref pool) = pool_clone {
                     if let Ok(mut client) = pool.get() {
@@ -7148,6 +7302,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_filter_rp_search(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade()
                 && let Some(ref pool) = pool_clone {
                     let client_id = ui.global::<AppData>().get_selected_cliente_id().to_string();
@@ -7199,6 +7354,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_select_empleado_for_edit(move |emp_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 if let Some(ref pool) = pool_clone {
                     if let Ok(mut client) = pool.get() {
@@ -7273,6 +7429,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_submit_edit_empleado(move |id, id_cliente, nombre, rfc, curp, nss, esta_activo| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let client_rfc = ui.global::<AppData>().get_selected_cliente_rfc().to_string();
                 let errores = crate::validation::validar_campos_empleado(
@@ -7333,6 +7490,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_empleados_cambiar_filtro(move |filtro| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_empleados_filtro(filtro);
                 if let Some(ref pool) = pool_clone {
@@ -7348,6 +7506,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_toggle_empleados_filter_active(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let current = app_data.get_empleados_filter_active_only();
@@ -7365,6 +7524,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         app_logic.on_filter_empleados_search(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade()
                 && let Some(ref pool) = pool_clone {
                     let client_id = ui.global::<AppData>().get_selected_cliente_id().to_string();
@@ -7379,6 +7539,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_select_cedulas_view_files(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let files = rfd::FileDialog::new()
                 .set_title("Seleccionar Cédulas SUA (PDF, ZIP o RAR)")
                 .add_filter("Cédulas y Paquetes", &["pdf", "zip", "rar"])
@@ -7403,6 +7564,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_select_cedulas_view_folder(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let folder = rfd::FileDialog::new()
                 .set_title("Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva)")
                 .pick_folder();
@@ -7424,6 +7586,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_remove_cedula_view_file(move |file_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let id_str = file_id.as_str();
             let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
             let target_file = sess.files.iter().find(|f| f.id == id_str).cloned();
@@ -7517,6 +7680,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_procesar_y_guardar_cedulas(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let pool = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             spawn_cedulas_view_worker(ui_weak.clone(), session_clone.clone(), pool);
         });
@@ -7559,6 +7723,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_confirmar_borrar_todas_cedulas(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 handle_confirmar_borrar_todas_cedulas(&ui, &session_clone, &pool_clone);
             }
@@ -7626,6 +7791,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_recargar_cedulas_view(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let rev_id = app_data.get_selected_revision_id().to_string();
@@ -7659,6 +7825,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let cedulas_session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_cargar_cedulas_from_revision(move |rp_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let Some(ui) = ui_weak.upgrade() else { return; };
             let app_data = ui.global::<AppData>();
             let rp_str = rp_id.to_string();
@@ -7698,6 +7865,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let cedulas_session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_cargar_cedulas_folder_from_revision(move |rp_id| {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let Some(ui) = ui_weak.upgrade() else { return; };
             let app_data = ui.global::<AppData>();
             let rp_str = rp_id.to_string();
@@ -7745,6 +7913,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let cedulas_session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         let render_resumen = move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 app_data.set_cedulas_access_allowed(true);
@@ -7819,6 +7988,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_confirmar_sobrescribir_cedulas(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_show_cedulas_overwrite_confirm_modal(false);
                 spawn_cedulas_view_worker(ui_weak.clone(), session_clone.clone(), pool_clone.clone());
@@ -7833,6 +8003,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_fusionar_cedulas_meses_existentes(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_show_cedulas_overwrite_confirm_modal(false);
                 let n_archivos = {

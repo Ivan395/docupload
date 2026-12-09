@@ -11,7 +11,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -198,7 +197,7 @@ pub fn cambiar_contrasena(rutas: &RutasPerfil, fuente: &mut dyn FuenteContrasena
     if !configurado(rutas) {
         return Err(Error::otro("Este equipo aún no tiene el archivo de conexión al servidor."));
     }
-    let _candado = Candado::tomar(rutas.candado("sync"), Duration::from_secs(3 * 3600))?;
+    let _candado = Candado::tomar(rutas.candado("sync"))?;
     let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
     let cfg = config::leer_config_remota_perfil(rutas, &dek)?;
     let cred = config::leer_credenciales(rutas, &dek)?;
@@ -218,13 +217,13 @@ pub fn actualizar_contrasena_local(rutas: &RutasPerfil, fuente: &mut dyn FuenteC
     if !configurado(rutas) {
         return Err(Error::otro("Este equipo aún no tiene el archivo de conexión al servidor."));
     }
-    let _candado = Candado::tomar(rutas.candado("sync"), Duration::from_secs(3 * 3600))?;
+    let _candado = Candado::tomar(rutas.candado("sync"))?;
     let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
     let cfg = config::leer_config_remota_perfil(rutas, &dek)?;
     let cred = config::leer_credenciales(rutas, &dek)?;
     let nuevas = con_contrasena(&cred, nueva);
     match crate::runtime::bloquear(remoto::conectar_pg(&cfg, &nuevas)) {
-        Ok(pg) => crate::runtime::bloquear(pg.close()),
+        Ok(pg) => crate::runtime::bloquear(crate::remoto::cerrar_pg(&pg)),
         Err(Error::SinConexion(m)) if m.contains("credenciales rechazadas") => {
             return Err(Error::otro("El servidor no aceptó esa contraseña."));
         }
@@ -243,18 +242,7 @@ pub fn pendientes_de_subir(rutas: &RutasPerfil, dek: &crate::crypto::Llave) -> R
     let llave = crate::sqlite::llave_de_base(dek);
     crate::runtime::bloquear(async {
         let base = crate::sqlite::BaseLocal::abrir(&db, &llave, false).await?;
-        let contar = async {
-            let salida: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida WHERE estado <> 'ENVIADO'")
-                .fetch_one(&base.lectura)
-                .await?;
-            let archivos: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM vault_objects WHERE sync_state IN ('PENDIENTE_SUBIDA','PENDIENTE_TRASH','PENDIENTE_BORRADO')",
-            )
-            .fetch_one(&base.lectura)
-            .await?;
-            Ok::<i64, Error>(salida + archivos)
-        }
-        .await;
+        let contar = crate::sync::pendientes_locales(&base).await;
         base.cerrar().await;
         Ok::<u64, Error>(contar?.max(0) as u64)
     })
@@ -299,7 +287,7 @@ pub fn rehidratar(
     }
 
     let apartada = {
-        let _candado = Candado::tomar(rutas.candado("sync"), Duration::from_secs(3 * 3600))?;
+        let _candado = Candado::tomar(rutas.candado("sync"))?;
         if db.exists() { Some(inicio::apartar(&db, "rehidratada")?) } else { None }
     };
     match ciclo(rutas, fuente, progreso) {
@@ -328,6 +316,43 @@ fn registrar_para_servicio(rutas: &RutasPerfil, dek: &crate::crypto::Llave) {
     }
 }
 
+/// Crea la base local sin el servidor (ver [`inicio::crear_base_sin_servidor`]). Devuelve las filas sembradas.
+pub fn crear_base_sin_servidor(
+    rutas: &RutasPerfil,
+    fuente: &mut dyn FuenteContrasena,
+    semilla: Option<sqlx::postgres::PgConnectOptions>,
+) -> Resultado<u64> {
+    let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
+    let (base, filas) = crate::runtime::bloquear(inicio::crear_base_sin_servidor(rutas, &dek, semilla, &|_| {}))?;
+    crate::runtime::bloquear(base.cerrar());
+    if configurado(rutas) {
+        registrar_para_servicio(rutas, &dek);
+    }
+    Ok(filas)
+}
+
+/// Base creada sin servidor: sube lo pendiente y, si ya no queda nada, la llena con los datos del servidor en el
+/// mismo archivo. Devuelve las filas hidratadas y el resumen de la subida.
+async fn unir_base_local(
+    base: &crate::sqlite::BaseLocal,
+    pg: &sqlx::postgres::PgPool,
+    almacen: Arc<dyn crate::remoto::AlmacenObjetos>,
+    boveda: &Boveda,
+    progreso: &(dyn Fn(Avance) + Send + Sync),
+) -> Resultado<(u64, ResumenSync)> {
+    let subido = crate::sync::subir_pendientes(base, pg, almacen, boveda).await?;
+    let pendientes = crate::sync::pendientes_locales(base).await?;
+    if pendientes > 0 {
+        return Err(Error::otro(format!(
+            "Quedan {pendientes} cambios de este equipo sin subir; la base local no se reemplaza todavía."
+        )));
+    }
+    let mut con = base.escritura.acquire().await?;
+    let hidratada = crate::hidratacion::hidratar(&mut con, pg, progreso, true).await?;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&mut *con).await?;
+    Ok((hidratada.total_filas(), subido))
+}
+
 fn ciclo_con(
     rutas: &RutasPerfil,
     fuente: &mut dyn FuenteContrasena,
@@ -338,7 +363,7 @@ fn ciclo_con(
     if !configurado(rutas) {
         return Err(Error::otro("Este equipo aún no tiene el archivo de conexión al servidor."));
     }
-    let _candado = Candado::tomar(rutas.candado("sync"), Duration::from_secs(3 * 3600))?;
+    let _candado = Candado::tomar(rutas.candado("sync"))?;
     let dek = perfil::obtener_o_crear_dek(rutas, llavero, fuente, ParamsArgon::default())?;
     if registrar {
         registrar_para_servicio(rutas, &dek);
@@ -352,16 +377,22 @@ fn ciclo_con(
             Preparacion::Creada { resumen, .. } => (true, resumen.total_filas()),
         };
         let r = async {
+            let local = inicio::es_local(&base).await?;
             let pg = remoto::conectar_pg(&cfg, &cred).await?;
             let almacen = Arc::new(AlmacenS3::new(&cfg)?);
             let boveda = Boveda::new(rutas.boveda(), &dek);
-            let r = crate::sync::sincronizar(&base, &pg, almacen, &boveda).await;
-            pg.close().await;
+            let r = if local {
+                unir_base_local(&base, &pg, almacen, &boveda, progreso).await.map(|(filas, sync)| (true, filas, sync))
+            } else {
+                crate::sync::sincronizar(&base, &pg, almacen, &boveda).await.map(|sync| (base_creada, filas_hidratadas, sync))
+            };
+            crate::remoto::cerrar_pg(&pg).await;
             r
         }
         .await;
         base.cerrar().await;
-        Ok::<_, Error>(ResultadoCiclo { base_creada, filas_hidratadas, sync: r? })
+        let (base_creada, filas_hidratadas, sync) = r?;
+        Ok::<_, Error>(ResultadoCiclo { base_creada, filas_hidratadas, sync })
     });
     let mut p = leer_preferencias(rutas);
     match &resultado {

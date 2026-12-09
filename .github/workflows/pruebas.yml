@@ -139,4 +139,4 @@ jobs:
           grep '^export DOCU_PRUEBA_' "$RUNNER_TEMP/servidor_de_prueba.log" | sed 's/^export //' >> "$GITHUB_ENV"
 
       - name: Pruebas ignoradas de punta a punta
-        run: cargo test -p docu_local -- --ignored hidrata_desde_servidor_de_prueba dos_equipos_convergen cambia_la_contrasena_con_scram --nocapture
+        run: cargo test -p docu_local -- --ignored hidrata_desde_servidor_de_prueba dos_equipos_convergen cambia_la_contrasena_con_scram base_local_se_integra_al_servidor --nocapture

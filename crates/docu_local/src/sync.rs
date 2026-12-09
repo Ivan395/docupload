@@ -98,6 +98,34 @@ pub async fn sincronizar(
     Ok(r)
 }
 
+/// Sube lo pendiente de este equipo (filas y archivos) sin bajar nada. Para la base creada sin servidor.
+pub async fn subir_pendientes(
+    base: &BaseLocal,
+    pg: &PgPool,
+    almacen: Arc<dyn AlmacenObjetos>,
+    boveda: &Boveda,
+) -> Resultado<ResumenSync> {
+    crate::remoto::verificar_version_servidor(pg).await?;
+    let disp = dispositivo(base).await?;
+    let mut r = ResumenSync::default();
+    subir(base, pg, &disp, &mut r).await?;
+    sincronizar_archivos(base, almacen, boveda, &mut r).await?;
+    Ok(r)
+}
+
+/// Cambios de este equipo que todavía no llegaron al servidor: filas de la cola de salida sin enviar y archivos
+/// de la bóveda pendientes de subir, bajar o borrar.
+pub async fn pendientes_locales(base: &BaseLocal) -> Resultado<i64> {
+    let salida: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sync_salida WHERE estado <> 'ENVIADO'").fetch_one(&base.lectura).await?;
+    let archivos: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM vault_objects WHERE sync_state IN ('PENDIENTE_SUBIDA','PENDIENTE_TRASH','PENDIENTE_BORRADO')",
+    )
+    .fetch_one(&base.lectura)
+    .await?;
+    Ok(salida + archivos)
+}
+
 // ---------------------------------------------------------------------------
 // Subida
 // ---------------------------------------------------------------------------
@@ -138,11 +166,11 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
             desde = e.seq;
             entradas.push(e);
         }
-        let resp: Value = sqlx::query_scalar("SELECT public.sync_aplicar_lote($1, $2)")
-            .bind(disp)
-            .bind(Json(Value::Array(lote)))
-            .fetch_one(pg)
-            .await?;
+        let resp: Value = crate::remoto::con_limite(
+            "el envío de cambios al servidor",
+            sqlx::query_scalar("SELECT public.sync_aplicar_lote($1, $2)").bind(disp).bind(Json(Value::Array(lote))).fetch_one(pg),
+        )
+        .await?;
         let resultados = resp["resultados"].as_array().cloned().unwrap_or_default();
 
         // Filas que hay que volver a leer del servidor (el servidor no aceptó todo lo que mandamos).
@@ -231,11 +259,13 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
 /// Deja la fila local igual a la del servidor (o la borra si en el servidor no existe).
 async fn releer_fila(con: &mut SqliteConnection, pg: &PgPool, t: &str, id: &Uuid) -> Resultado<()> {
     let tb = tabla(t)?;
-    let fila: Option<Value> =
+    let fila: Option<Value> = crate::remoto::con_limite(
+        "la relectura de una fila del servidor",
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT to_jsonb(t) FROM public.{} t WHERE t.id = $1", q(t))))
             .bind(id)
-            .fetch_optional(pg)
-            .await?;
+            .fetch_optional(pg),
+    )
+    .await?;
     match fila.as_ref().and_then(Value::as_object) {
         Some(obj) => upsert_fila(con, tb, obj).await?,
         None => {
@@ -257,13 +287,16 @@ async fn bajar(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
     let mut cursor_xid = esquema::estado(&base.lectura, "cursor_xid").await?.unwrap_or_else(|| "0".into());
     let mut cursor_seq: i64 = esquema::estado(&base.lectura, "cursor_seq").await?.and_then(|s| s.parse().ok()).unwrap_or(0);
     loop {
-        let pagina: Value = sqlx::query_scalar("SELECT public.sync_cambios_desde($1::text::xid8, $2, $3, $4)")
-            .bind(&cursor_xid)
-            .bind(cursor_seq)
-            .bind(disp)
-            .bind(LOTE_BAJADA)
-            .fetch_one(pg)
-            .await?;
+        let pagina: Value = crate::remoto::con_limite(
+            "la descarga de los cambios del servidor",
+            sqlx::query_scalar("SELECT public.sync_cambios_desde($1::text::xid8, $2, $3, $4)")
+                .bind(&cursor_xid)
+                .bind(cursor_seq)
+                .bind(disp)
+                .bind(LOTE_BAJADA)
+                .fetch_one(pg),
+        )
+        .await?;
         let cambios = pagina["cambios"].as_array().cloned().unwrap_or_default();
         let mut con = base.escritura.acquire().await?;
         let mut tx = con.begin().await?;

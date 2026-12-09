@@ -11,6 +11,41 @@ use crate::{Error, Resultado};
 /// Migración del servidor que deben tener las funciones de sincronización.
 pub const MIGRACION_REQUERIDA: &str = "servidor_v2_funciones_sync";
 
+/// Tiempo máximo de una operación con el servidor central (una consulta o un lote). Con una VPN que pierde
+/// paquetes, una respuesta perdida dejaría la conexión esperando para siempre: sqlx no tiene límite propio.
+pub const LIMITE_OPERACION: Duration = Duration::from_secs(300);
+/// Tiempo máximo para cerrar el pool del servidor.
+pub const LIMITE_CIERRE: Duration = Duration::from_secs(10);
+
+/// Ejecuta una operación con el servidor con el límite [`LIMITE_OPERACION`].
+pub async fn con_limite<T, E, F>(que: &str, fut: F) -> Resultado<T>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+    E: Into<Error>,
+{
+    con_limite_de(LIMITE_OPERACION, que, fut).await
+}
+
+/// Como [`con_limite`], con un límite dado.
+pub async fn con_limite_de<T, E, F>(limite: Duration, que: &str, fut: F) -> Resultado<T>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+    E: Into<Error>,
+{
+    match tokio::time::timeout(limite, fut).await {
+        Ok(r) => r.map_err(Into::into),
+        Err(_) => Err(Error::SinConexion(format!(
+            "el servidor dejó de responder durante {que} ({} s); revisa que NordVPN esté conectado y estable",
+            limite.as_secs()
+        ))),
+    }
+}
+
+/// Cierra el pool del servidor sin esperar más de [`LIMITE_CIERRE`] (una conexión colgada no debe trabar el cierre).
+pub async fn cerrar_pg(pg: &PgPool) {
+    let _ = tokio::time::timeout(LIMITE_CIERRE, pg.close()).await;
+}
+
 /// Conecta al PostgreSQL central con el usuario del analista (timeout de la configuración, 10 s por defecto).
 pub async fn conectar_pg(cfg: &ConfigRemota, cred: &CredencialesAnalista) -> Resultado<PgPool> {
     let ssl = PgSslMode::from_str(&cfg.pg_ssl_mode).unwrap_or(PgSslMode::Prefer);
@@ -22,12 +57,15 @@ pub async fn conectar_pg(cfg: &ConfigRemota, cred: &CredencialesAnalista) -> Res
         .password(&cred.contrasena)
         .ssl_mode(ssl)
         .application_name("docupload-sync");
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
-        .acquire_timeout(Duration::from_secs(cfg.timeout_s.max(1) as u64))
-        .connect_with(opciones)
-        .await
-        .map_err(|e| Error::SinConexion(describir_error_conexion(&e)))?;
+    let pool = con_limite_de(Duration::from_secs(cfg.timeout_s.max(1) as u64 + 15), "la conexión", async {
+        PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(cfg.timeout_s.max(1) as u64))
+            .connect_with(opciones)
+            .await
+            .map_err(|e| Error::SinConexion(describir_error_conexion(&e)))
+    })
+    .await?;
     Ok(pool)
 }
 
@@ -45,9 +83,9 @@ pub async fn cambiar_contrasena_pg(cfg: &ConfigRemota, cred: &CredencialesAnalis
     let pg = conectar_pg(cfg, cred).await?;
     let sql = format!("ALTER ROLE CURRENT_USER PASSWORD '{verificador}'");
     // Protocolo simple: un comando de utilidad, sin sentencia preparada.
-    let resultado = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pg).await;
-    pg.close().await;
-    resultado.map(|_| ()).map_err(Error::from)
+    let resultado = con_limite("el cambio de contraseña", sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pg)).await;
+    cerrar_pg(&pg).await;
+    resultado.map(|_| ())
 }
 
 /// Candado de una herramienta de mantenimiento en el servidor (9.6): `pg_try_advisory_lock` en una conexión
@@ -60,13 +98,21 @@ pub struct CandadoMantenimiento {
 impl CandadoMantenimiento {
     /// Intenta tomar el candado `id`. `Ok(None)` si otro equipo ya lo tiene.
     pub async fn tomar(pg: &PgPool, id: i64) -> Resultado<Option<Self>> {
-        let mut con = pg.acquire().await?;
-        let ok: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(id).fetch_one(&mut *con).await?;
+        let mut con = con_limite("tomar el candado de mantenimiento", pg.acquire()).await?;
+        let ok: bool = con_limite(
+            "tomar el candado de mantenimiento",
+            sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(id).fetch_one(&mut *con),
+        )
+        .await?;
         Ok(ok.then_some(CandadoMantenimiento { con, id }))
     }
 
     pub async fn soltar(mut self) -> Resultado<()> {
-        sqlx::query("SELECT pg_advisory_unlock($1)").bind(self.id).execute(&mut *self.con).await?;
+        con_limite(
+            "soltar el candado de mantenimiento",
+            sqlx::query("SELECT pg_advisory_unlock($1)").bind(self.id).execute(&mut *self.con),
+        )
+        .await?;
         Ok(())
     }
 }
@@ -95,12 +141,15 @@ fn describir_error_conexion(e: &sqlx::Error) -> String {
 
 /// Verifica que el servidor tenga las funciones de sincronización que espera esta app.
 pub async fn verificar_version_servidor(pg: &PgPool) -> Resultado<()> {
-    let ok: bool = sqlx::query_scalar(
-        "SELECT to_regclass('public.migraciones_aplicadas') IS NOT NULL
-            AND EXISTS (SELECT 1 FROM public.migraciones_aplicadas WHERE nombre = $1)",
+    let ok: bool = con_limite(
+        "verificar la versión del servidor",
+        sqlx::query_scalar(
+            "SELECT to_regclass('public.migraciones_aplicadas') IS NOT NULL
+                AND EXISTS (SELECT 1 FROM public.migraciones_aplicadas WHERE nombre = $1)",
+        )
+        .bind(MIGRACION_REQUERIDA)
+        .fetch_one(pg),
     )
-    .bind(MIGRACION_REQUERIDA)
-    .fetch_one(pg)
     .await?;
     if !ok {
         return Err(Error::VersionServidor(format!(
@@ -235,7 +284,7 @@ mod tests {
             .await
             .unwrap();
         assert!(guardada.starts_with("SCRAM-SHA-256$4096:"));
-        super::conectar_pg(&cfg, &cred("nueva contraseña ñ 'x' 2026")).await.unwrap().close().await;
+        super::cerrar_pg(&super::conectar_pg(&cfg, &cred("nueva contraseña ñ 'x' 2026")).await.unwrap()).await;
         assert!(super::conectar_pg(&cfg, &cred("vieja-contrasena-1")).await.is_err());
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP ROLE {rol}"))).execute(&admin).await.unwrap();
     }
@@ -244,5 +293,15 @@ mod tests {
     fn id_de_candado_estable() {
         assert_eq!(super::id_candado("x"), super::id_candado("x"));
         assert_ne!(super::id_candado("fusion_duplicados"), super::id_candado("reconciliar_cedulas"));
+    }
+
+    #[tokio::test]
+    async fn con_limite_corta_una_operacion_colgada() {
+        use std::time::Duration;
+        let r = super::con_limite_de(Duration::from_millis(50), "la prueba", std::future::pending::<Result<(), crate::Error>>())
+            .await;
+        assert!(matches!(r, Err(crate::Error::SinConexion(_))));
+        let ok = super::con_limite_de(Duration::from_secs(5), "la prueba", async { Ok::<_, crate::Error>(5) }).await;
+        assert_eq!(ok.unwrap(), 5);
     }
 }
