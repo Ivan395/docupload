@@ -174,7 +174,17 @@ pub fn extract_with_mupdf_native(pdf_path: &Path) -> Result<String, String> {
 
     let doc = Document::open(path_str)
         .map_err(|e| format!("MuPDF no pudo abrir el archivo PDF: {}", e))?;
+    texto_de_documento(&doc)
+}
 
+/// Extracción en proceso desde los bytes del PDF (p. ej. descifrados de la bóveda), sin escribirlo en disco (8.4).
+pub fn extract_with_layout_bytes(datos: &[u8]) -> Result<String, String> {
+    let doc = Document::from_copied_bytes(datos, "application/pdf")
+        .map_err(|e| format!("MuPDF no pudo abrir el PDF: {}", e))?;
+    texto_de_documento(&doc)
+}
+
+fn texto_de_documento(doc: &Document) -> Result<String, String> {
     let page_count = doc
         .page_count()
         .map_err(|e| format!("Error leyendo páginas con MuPDF: {}", e))?;
@@ -196,7 +206,7 @@ pub fn extract_with_mupdf_native(pdf_path: &Path) -> Result<String, String> {
 
 /// Fallback extraction using pymupdf CLI if needed
 fn extract_with_pymupdf_cli(pdf_path: &Path) -> Result<String, String> {
-    let temp_file = tempfile::NamedTempFile::new()
+    let temp_file = crate::temporales::archivo()
         .map_err(|e| format!("Error creando archivo temporal para pymupdf: {}", e))?;
     let temp_path = temp_file.path();
 

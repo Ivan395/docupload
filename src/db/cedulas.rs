@@ -1,5 +1,5 @@
 use chrono::{Datelike, NaiveDate, Utc};
-use postgres::{Client, Transaction};
+use crate::db::local::{Client, Transaction};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -143,7 +143,7 @@ fn update_cliente_and_rp_from_biz(
 
     tx.execute(
         r#"
-        UPDATE public.registros_patronales
+        UPDATE registros_patronales
         SET actividad = COALESCE($2, actividad),
             domicilio = COALESCE($3, domicilio),
             codigo_postal = COALESCE($4, codigo_postal),
@@ -173,8 +173,8 @@ fn update_cliente_and_rp_from_biz(
         let err_str = crate::db::schema::format_pg_error(e);
         crate::app_logger::log_db_error(
             "UPDATE registros_patronales (metadata cédula)",
-            &["public.registros_patronales"],
-            "UPDATE public.registros_patronales SET actividad = COALESCE($2, actividad) ...",
+            &["registros_patronales"],
+            "UPDATE registros_patronales SET actividad = COALESCE($2, actividad) ...",
             &err_str,
         );
     })?;
@@ -200,7 +200,7 @@ fn update_cliente_and_rp_from_biz(
     if let Some(ref rfc_str) = rfc_c {
         let rfc_trunc = truncate_str(Some(rfc_str), 13).unwrap_or_default();
         let dup_rfc = tx.query_opt(
-            "SELECT id FROM public.clientes WHERE TRIM(rfc) = TRIM($1) AND id != $2",
+            "SELECT id FROM clientes WHERE TRIM(rfc) = TRIM($1) AND id != $2",
             &[&rfc_trunc, &id_cliente],
         )?;
         if dup_rfc.is_none() {
@@ -217,7 +217,7 @@ fn update_cliente_and_rp_from_biz(
     if let Some(ref curp_str) = curp_c {
         let curp_trunc = truncate_str(Some(curp_str), 18).unwrap_or_default();
         let dup_curp = tx.query_opt(
-            "SELECT id FROM public.clientes WHERE TRIM(curp) = TRIM($1) AND id != $2",
+            "SELECT id FROM clientes WHERE TRIM(curp) = TRIM($1) AND id != $2",
             &[&curp_trunc, &id_cliente],
         )?;
         if dup_curp.is_none() {
@@ -231,7 +231,7 @@ fn update_cliente_and_rp_from_biz(
     let effective_rfc = match update_rfc.clone().or_else(|| rfc_c.clone()) {
         Some(r) => Some(r),
         None => {
-            let row = tx.query_opt("SELECT rfc FROM public.clientes WHERE id = $1", &[&id_cliente])?;
+            let row = tx.query_opt("SELECT rfc FROM clientes WHERE id = $1", &[&id_cliente])?;
             row.and_then(|r| r.get::<_, Option<String>>(0))
                 .map(|s| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase())
         }
@@ -246,14 +246,14 @@ fn update_cliente_and_rp_from_biz(
     let mut target_cc_id: Option<Uuid> = None;
     if let Some(tipo_str) = target_tipo {
         let tp_id_opt: Option<Uuid> = if let Ok(Some(tp_row)) = tx.query_opt(
-            "SELECT id FROM public.tipos_personas WHERE TRIM(tipo) ILIKE $1 LIMIT 1",
+            "SELECT id FROM tipos_personas WHERE TRIM(tipo) LIKE $1 LIMIT 1",
             &[&format!("%{}%", tipo_str)],
         ) {
             Some(tp_row.get(0))
         } else {
             let nid = Uuid::now_v7();
             let ins_res = tx.query_one(
-                "INSERT INTO public.tipos_personas (id, tipo) VALUES ($1, $2) ON CONFLICT (tipo) DO UPDATE SET tipo = EXCLUDED.tipo RETURNING id",
+                "INSERT INTO tipos_personas (id, tipo) VALUES ($1, $2) ON CONFLICT (tipo) DO UPDATE SET tipo = EXCLUDED.tipo RETURNING id",
                 &[&nid, &tipo_str],
             );
             ins_res.ok().map(|r| r.get(0))
@@ -261,28 +261,28 @@ fn update_cliente_and_rp_from_biz(
 
         if let Some(tp_id) = tp_id_opt {
             let cc_row = tx.query_opt(
-                "SELECT cc.id_regimen_fiscal FROM public.clientes c LEFT JOIN public.clasificaciones_clientes cc ON cc.id = c.id_clasificacion_cliente WHERE c.id = $1",
+                "SELECT cc.id_regimen_fiscal FROM clientes c LEFT JOIN clasificaciones_clientes cc ON cc.id = c.id_clasificacion_cliente WHERE c.id = $1",
                 &[&id_cliente],
             )?;
             let rf_id_opt: Option<Uuid> = cc_row.and_then(|r| r.get(0));
 
             let cc_id: Option<Uuid> = if let Some(rf_id) = rf_id_opt {
                 let existing = tx.query_opt(
-                    "SELECT id FROM public.clasificaciones_clientes WHERE id_tipo_persona = $1 AND id_regimen_fiscal = $2 LIMIT 1",
+                    "SELECT id FROM clasificaciones_clientes WHERE id_tipo_persona = $1 AND id_regimen_fiscal = $2 LIMIT 1",
                     &[&tp_id, &rf_id],
                 )?;
                 if let Some(r) = existing {
                     Some(r.get(0))
                 } else {
                     let fallback = tx.query_opt(
-                        "SELECT id FROM public.clasificaciones_clientes WHERE id_tipo_persona = $1 LIMIT 1",
+                        "SELECT id FROM clasificaciones_clientes WHERE id_tipo_persona = $1 LIMIT 1",
                         &[&tp_id],
                     )?;
                     fallback.map(|r| r.get(0))
                 }
             } else {
                 let existing = tx.query_opt(
-                    "SELECT id FROM public.clasificaciones_clientes WHERE id_tipo_persona = $1 LIMIT 1",
+                    "SELECT id FROM clasificaciones_clientes WHERE id_tipo_persona = $1 LIMIT 1",
                     &[&tp_id],
                 )?;
                 existing.map(|r| r.get(0))
@@ -291,12 +291,12 @@ fn update_cliente_and_rp_from_biz(
             let cc_id_final = match cc_id {
                 Some(id) => Some(id),
                 None => {
-                    let rf_row = tx.query_opt("SELECT id FROM public.regimenes_fiscales LIMIT 1", &[])?;
+                    let rf_row = tx.query_opt("SELECT id FROM regimenes_fiscales LIMIT 1", &[])?;
                     if let Some(r_rf) = rf_row {
                         let rf_id: Uuid = r_rf.get(0);
                         let nid = Uuid::now_v7();
                         let ins = tx.query_one(
-                            "INSERT INTO public.clasificaciones_clientes (id, id_tipo_persona, id_regimen_fiscal) VALUES ($1, $2, $3) ON CONFLICT (id_regimen_fiscal, id_tipo_persona) DO UPDATE SET id_tipo_persona = EXCLUDED.id_tipo_persona RETURNING id",
+                            "INSERT INTO clasificaciones_clientes (id, id_tipo_persona, id_regimen_fiscal) VALUES ($1, $2, $3) ON CONFLICT (id_regimen_fiscal, id_tipo_persona) DO UPDATE SET id_tipo_persona = EXCLUDED.id_tipo_persona RETURNING id",
                             &[&nid, &tp_id, &rf_id],
                         )?;
                         Some(ins.get(0))
@@ -311,7 +311,7 @@ fn update_cliente_and_rp_from_biz(
 
     tx.execute(
         r#"
-        UPDATE public.clientes
+        UPDATE clientes
         SET razon_social = COALESCE($2, razon_social),
             rfc = COALESCE($3, rfc),
             curp = COALESCE($4, curp),
@@ -337,9 +337,9 @@ fn get_obra_filter_dates(
     let obra_dates = tx.query(
         r#"
         SELECT ro.fecha_inicio, ro.fecha_fin
-        FROM public.registros_obras ro
+        FROM registros_obras ro
         WHERE (ro.id_revision = $1
-           OR ro.id_registro_patronal = (SELECT r.id_registro_patronal FROM public.revisiones r WHERE r.id = $1))
+           OR ro.id_registro_patronal = (SELECT r.id_registro_patronal FROM revisiones r WHERE r.id = $1))
           AND COALESCE(ro.creado_usuario, false) = true
           AND ro.activa
         "#,
@@ -395,8 +395,8 @@ pub fn resolve_business_context_for_revision(
         let rev_row_opt = tx.query_opt(
             r#"
             SELECT r.id, r.id_registro_patronal, rp.id_cliente, rp.registro, rp.delegacion, rp.subdelegacion, r.nombre
-            FROM public.revisiones r
-            JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal
+            FROM revisiones r
+            JOIN registros_patronales rp ON rp.id = r.id_registro_patronal
             WHERE r.id = $1
             "#,
             &[&rev_id],
@@ -435,7 +435,7 @@ pub fn resolve_business_context_for_revision(
         let rp_row_opt = tx.query_opt(
             r#"
             SELECT rp.id, rp.id_cliente, rp.registro, rp.delegacion, rp.subdelegacion
-            FROM public.registros_patronales rp
+            FROM registros_patronales rp
             WHERE rp.id = $1
             "#,
             &[&rev_id],
@@ -453,7 +453,7 @@ pub fn resolve_business_context_for_revision(
             update_cliente_and_rp_from_biz(tx, id_cliente, id_registro_patronal, biz)?;
 
             let rev_row = tx.query_opt(
-                "SELECT id FROM public.revisiones WHERE id_registro_patronal = $1 ORDER BY id DESC LIMIT 1",
+                "SELECT id FROM revisiones WHERE id_registro_patronal = $1 ORDER BY id DESC LIMIT 1",
                 &[&id_registro_patronal],
             )?;
 
@@ -488,8 +488,8 @@ pub fn resolve_business_context_for_revision(
                     let new_id = Uuid::now_v7();
                     let ins = tx.query_one(
                         r#"
-                        INSERT INTO public.revisiones (id, id_registro_patronal, nombre, folio, fecha_entrega_revision)
-                        VALUES ($1, $2, $3, $4, CURRENT_DATE)
+                        INSERT INTO revisiones (id, id_registro_patronal, nombre, folio, fecha_entrega_revision)
+                        VALUES ($1, $2, $3, $4, date('now','localtime'))
                         ON CONFLICT (id_registro_patronal, nombre) DO UPDATE SET nombre = EXCLUDED.nombre
                         RETURNING id
                         "#,
@@ -531,7 +531,7 @@ pub fn resolve_business_context_for_revision(
         let rp_by_reg_opt = tx.query_opt(
             r#"
             SELECT rp.id, rp.id_cliente, rp.registro, rp.delegacion, rp.subdelegacion
-            FROM public.registros_patronales rp
+            FROM registros_patronales rp
             WHERE UPPER(REGEXP_REPLACE(rp.registro, '[^A-Za-z0-9]', '', 'g')) = $1
                OR UPPER(TRIM(rp.registro)) = $1
             ORDER BY rp.created_at ASC NULLS LAST, rp.id ASC
@@ -552,7 +552,7 @@ pub fn resolve_business_context_for_revision(
             update_cliente_and_rp_from_biz(tx, id_cliente, id_registro_patronal, biz)?;
 
             let rev_row = tx.query_opt(
-                "SELECT id FROM public.revisiones WHERE id_registro_patronal = $1 ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1",
+                "SELECT id FROM revisiones WHERE id_registro_patronal = $1 ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1",
                 &[&id_registro_patronal],
             )?;
 
@@ -587,8 +587,8 @@ pub fn resolve_business_context_for_revision(
                     let new_id = Uuid::now_v7();
                     let ins = tx.query_one(
                         r#"
-                        INSERT INTO public.revisiones (id, id_registro_patronal, nombre, folio, fecha_entrega_revision)
-                        VALUES ($1, $2, $3, $4, CURRENT_DATE)
+                        INSERT INTO revisiones (id, id_registro_patronal, nombre, folio, fecha_entrega_revision)
+                        VALUES ($1, $2, $3, $4, date('now','localtime'))
                         ON CONFLICT (id_registro_patronal, nombre) DO UPDATE SET nombre = EXCLUDED.nombre
                         RETURNING id
                         "#,
@@ -634,7 +634,7 @@ pub fn resolve_business_context_for_revision(
     let mut cliente_id: Option<Uuid> = None;
     if let Some(ref rfc) = rfc_patron {
         let row_opt = tx.query_opt(
-            "SELECT id FROM public.clientes WHERE rfc = $1 LIMIT 1",
+            "SELECT id FROM clientes WHERE rfc = $1 LIMIT 1",
             &[rfc],
         )?;
         if let Some(row) = row_opt {
@@ -644,7 +644,7 @@ pub fn resolve_business_context_for_revision(
 
     if cliente_id.is_none() {
         let row_opt = tx.query_opt(
-            "SELECT id FROM public.clientes WHERE nombre = $1 LIMIT 1",
+            "SELECT id FROM clientes WHERE nombre = $1 LIMIT 1",
             &[&nombre_patron],
         )?;
         if let Some(row) = row_opt {
@@ -659,7 +659,7 @@ pub fn resolve_business_context_for_revision(
             let rfc_val = truncate_str(rfc_patron.as_deref(), 13);
             let row = tx.query_one(
                 r#"
-                INSERT INTO public.clientes (id, nombre, razon_social, rfc)
+                INSERT INTO clientes (id, nombre, razon_social, rfc)
                 VALUES ($1, $2, $3, $4)
                 ON CONFLICT (nombre) DO UPDATE SET razon_social = EXCLUDED.razon_social
                 RETURNING id
@@ -682,7 +682,7 @@ pub fn resolve_business_context_for_revision(
     let prima_float = biz.prima.as_deref().and_then(|s| s.trim().parse::<f64>().ok());
 
     let reg_id_opt = tx.query_opt(
-        "SELECT id FROM public.registros_patronales WHERE id_cliente = $1 AND registro = $2 LIMIT 1",
+        "SELECT id FROM registros_patronales WHERE id_cliente = $1 AND registro = $2 LIMIT 1",
         &[&id_cliente, &reg_11],
     )?;
 
@@ -706,7 +706,7 @@ pub fn resolve_business_context_for_revision(
             let new_id = Uuid::now_v7();
             let row = tx.query_one(
                 r#"
-                INSERT INTO public.registros_patronales (
+                INSERT INTO registros_patronales (
                     id, id_cliente, registro, actividad, domicilio, codigo_postal, entidad,
                     area_geografica, delegacion, subdelegacion, codigo_delegacion, codigo_subdelegacion, prima_riesgo
                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
@@ -762,7 +762,7 @@ pub fn resolve_business_context_for_revision(
     let rev_folio_trun = truncate_str(Some(&rev_folio_upper), 20).unwrap();
 
     let rev_id_opt = tx.query_opt(
-        "SELECT id FROM public.revisiones WHERE id_registro_patronal = $1 AND (nombre = $2 OR TRIM(folio) = TRIM($3)) LIMIT 1",
+        "SELECT id FROM revisiones WHERE id_registro_patronal = $1 AND (nombre = $2 OR TRIM(folio) = TRIM($3)) LIMIT 1",
         &[&id_registro_patronal, &rev_nombre_trun, &rev_folio_trun],
     )?;
 
@@ -773,7 +773,7 @@ pub fn resolve_business_context_for_revision(
             let today = Utc::now().date_naive();
             let row = tx.query_one(
                 r#"
-                INSERT INTO public.revisiones (id, id_registro_patronal, nombre, folio, fecha_entrega_revision)
+                INSERT INTO revisiones (id, id_registro_patronal, nombre, folio, fecha_entrega_revision)
                 VALUES ($1, $2, $3, $4, $5)
                 ON CONFLICT (id_registro_patronal, nombre) DO UPDATE SET nombre = EXCLUDED.nombre
                 RETURNING id
@@ -803,7 +803,7 @@ pub fn resolve_business_context_for_revision(
 /// Compara si los renglones de detalle en la base de datos coinciden 100% de forma idéntica
 /// con los renglones que se intentan guardar. Si algo cambia (días, SDI, importes, claves, etc.),
 /// por muy mínimo que sea, retorna false.
-fn are_details_exact_match(db_rows: &[postgres::Row], incoming: &[crate::cedulas::employees::DataEmployee]) -> bool {
+fn are_details_exact_match(db_rows: &[crate::db::local::Row], incoming: &[crate::cedulas::employees::DataEmployee]) -> bool {
     if db_rows.is_empty() && incoming.is_empty() {
         return true;
     }
@@ -950,28 +950,28 @@ pub fn describe_trabajador_sin_detalles(emp: &CedulaEmployee, archivo: &str) -> 
 /// Un NSS registrado en `empleados_nss_equivalencias` gana sobre todo lo demás: es una
 /// decisión explícita del analista de que ese NSS pertenece al empleado indicado.
 const SQL_BUSCAR_EMPLEADO_CEDULA: &str = r#"
-    SELECT id FROM public.empleados
+    SELECT id FROM empleados
     WHERE id_cliente = $1 AND (
-        ($2::text IS NOT NULL AND id IN (
-            SELECT eq.id_empleado FROM public.empleados_nss_equivalencias eq
+        ($2 IS NOT NULL AND id IN (
+            SELECT eq.id_empleado FROM empleados_nss_equivalencias eq
             WHERE eq.id_cliente = $1 AND eq.nss_alterno = $2))
-        OR ($2::text IS NOT NULL AND BTRIM(nss) = $2)
-        OR ($3::text IS NOT NULL AND BTRIM(curp) = $3)
-        OR ($4::text IS NOT NULL AND BTRIM(rfc) = $4)
-        OR ($5::text IS NOT NULL AND nombre = $5
+        OR ($2 IS NOT NULL AND BTRIM(nss) = $2)
+        OR ($3 IS NOT NULL AND BTRIM(curp) = $3)
+        OR ($4 IS NOT NULL AND BTRIM(rfc) = $4)
+        OR ($5 IS NOT NULL AND nombre = $5
             -- Nombre solo si ningún identificador del existente contradice al de la cédula
-            AND ($2::text IS NULL OR nss IS NULL OR BTRIM(nss) = '' OR BTRIM(nss) = $2)
-            AND ($3::text IS NULL OR curp IS NULL OR BTRIM(curp) = '' OR BTRIM(curp) = $3)
-            AND ($4::text IS NULL OR rfc IS NULL OR BTRIM(rfc) = '' OR BTRIM(rfc) IN ('XAXX010101000', 'XEXX010101000') OR BTRIM(rfc) = $4))
+            AND ($2 IS NULL OR nss IS NULL OR BTRIM(nss) = '' OR BTRIM(nss) = $2)
+            AND ($3 IS NULL OR curp IS NULL OR BTRIM(curp) = '' OR BTRIM(curp) = $3)
+            AND ($4 IS NULL OR rfc IS NULL OR BTRIM(rfc) = '' OR BTRIM(rfc) IN ('XAXX010101000', 'XEXX010101000') OR BTRIM(rfc) = $4))
     )
     ORDER BY
         CASE
-            WHEN $2::text IS NOT NULL AND id IN (
-                SELECT eq.id_empleado FROM public.empleados_nss_equivalencias eq
+            WHEN $2 IS NOT NULL AND id IN (
+                SELECT eq.id_empleado FROM empleados_nss_equivalencias eq
                 WHERE eq.id_cliente = $1 AND eq.nss_alterno = $2) THEN 0
-            WHEN $2::text IS NOT NULL AND BTRIM(nss) = $2 THEN 1
-            WHEN $3::text IS NOT NULL AND BTRIM(curp) = $3 THEN 2
-            WHEN $4::text IS NOT NULL AND BTRIM(rfc) = $4 THEN 3
+            WHEN $2 IS NOT NULL AND BTRIM(nss) = $2 THEN 1
+            WHEN $3 IS NOT NULL AND BTRIM(curp) = $3 THEN 2
+            WHEN $4 IS NOT NULL AND BTRIM(rfc) = $4 THEN 3
             ELSE 4
         END
     LIMIT 1
@@ -981,32 +981,33 @@ const SQL_BUSCAR_EMPLEADO_CEDULA: &str = r#"
 /// (registro patronal, empleado, año, mes). Ante carrera con otra carga devuelve la fila existente.
 /// Parámetros: $1 id, $2 id_registro_patronal, $3 id_empleado, $4 mes_periodo, $5 mes_periodo_int,
 /// $6 anio_periodo, $7 nombre_archivo, $8 id_archivo, $9 origen.
-/// Salida: id de la liquidación y `insertada` (true solo si se creó una fila nueva).
+/// Salida: id de la liquidación y `insertada` (true solo si se creó una fila nueva: el id devuelto es el
+/// que se envió en `$1`; ante conflicto se devuelve el de la fila existente).
 const SQL_INSERT_LIQUIDACION_UPSERT: &str = r#"
-    INSERT INTO public.liquidaciones (
+    INSERT INTO liquidaciones (
         id, id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo,
         nombre_archivo, id_archivo, origen
     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-    ON CONFLICT ON CONSTRAINT uq_liquidaciones_rp_emp_periodo DO UPDATE SET
-        nombre_archivo = EXCLUDED.nombre_archivo,
-        id_archivo = COALESCE(EXCLUDED.id_archivo, public.liquidaciones.id_archivo),
+    ON CONFLICT (IFNULL(id_registro_patronal, '∅'), IFNULL(id_empleado, '∅'), IFNULL(anio_periodo, '∅'), IFNULL(mes_periodo_int, '∅')) DO UPDATE SET nombre_archivo = EXCLUDED.nombre_archivo,
+        id_archivo = COALESCE(EXCLUDED.id_archivo, liquidaciones.id_archivo),
         origen = EXCLUDED.origen
-    RETURNING id, (xmax = 0) AS insertada
+    RETURNING id, (id = $1) AS insertada
     "#;
 
 /// Inserta empleado con NSS de forma idempotente frente al índice único parcial (id_cliente, nss).
+/// El `WHERE` del conflicto debe coincidir con el del índice local (`trim`, no `btrim`) y el NSS debe llegar
+/// ya limpio: en SQLite la limpieza del disparador ocurre después de detectar el conflicto.
 /// Parámetros: $1 id, $2 id_cliente, $3 nombre, $4 rfc, $5 curp, $6 nss, $7 clave_ubicacion, $8 pensionado.
 /// Salida: id del empleado y `insertado` (true solo si se creó una fila nueva).
 const SQL_INSERT_EMPLEADO_UPSERT: &str = r#"
-    INSERT INTO public.empleados (id, id_cliente, nombre, rfc, curp, nss, clave_ubicacion, pensionado)
+    INSERT INTO empleados (id, id_cliente, nombre, rfc, curp, nss, clave_ubicacion, pensionado)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-    ON CONFLICT (id_cliente, nss) WHERE nss IS NOT NULL AND BTRIM(nss) <> '' DO UPDATE SET
-        nombre = COALESCE(NULLIF(BTRIM(public.empleados.nombre), ''), EXCLUDED.nombre)
-    RETURNING id, (xmax = 0) AS insertado
+    ON CONFLICT (id_cliente, nss) WHERE nss IS NOT NULL AND trim(nss) <> '' DO UPDATE SET nombre = COALESCE(NULLIF(BTRIM(empleados.nombre), ''), EXCLUDED.nombre)
+    RETURNING id, (id = $1) AS insertado
     "#;
 
 /// Marca para revisión los reportes ya editados por el analista cuya liquidación cambió de detalles.
-const SQL_MARCAR_CEDULA_ACTUALIZADA: &str = "UPDATE public.reportes_liquidaciones SET cedula_actualizada = true WHERE id_liquidacion = $1 AND editado_usuario = true AND cedula_actualizada = false";
+const SQL_MARCAR_CEDULA_ACTUALIZADA: &str = "UPDATE reportes_liquidaciones SET cedula_actualizada = true WHERE id_liquidacion = $1 AND editado_usuario = true AND cedula_actualizada = false";
 
 /// Guarda un trabajador de cédula con sus liquidaciones, detalles y vinculaciones a obras.
 /// Regla de conflicto: ante una liquidación existente del mismo RP/empleado/periodo gana la carga
@@ -1129,31 +1130,31 @@ pub fn save_single_cedula_employee_tx(
         Some(id) => {
             tx.execute(
                 r#"
-                UPDATE public.empleados
+                UPDATE empleados
                 SET nombre = CASE
-                        WHEN public.empleados.nombre ~* '^\s*P\s*[/ -]' THEN COALESCE($2, public.empleados.nombre)
-                        WHEN $2 IS NOT NULL AND TRIM(public.empleados.nombre) = '' THEN $2
-                        ELSE COALESCE(NULLIF(TRIM(public.empleados.nombre), ''), $2)
+                        WHEN empleados.nombre REGEXP '(?i)^\s*P\s*[/ -]' THEN COALESCE($2, empleados.nombre)
+                        WHEN $2 IS NOT NULL AND TRIM(empleados.nombre) = '' THEN $2
+                        ELSE COALESCE(NULLIF(TRIM(empleados.nombre), ''), $2)
                     END,
                     rfc = CASE
-                        WHEN public.empleados.rfc IS NOT NULL
-                             AND TRIM(public.empleados.rfc) <> ''
-                             AND TRIM(public.empleados.rfc) <> 'XAXX010101000'
-                             AND LENGTH(TRIM(public.empleados.rfc)) = 13
-                        THEN public.empleados.rfc
+                        WHEN empleados.rfc IS NOT NULL
+                             AND TRIM(empleados.rfc) <> ''
+                             AND TRIM(empleados.rfc) <> 'XAXX010101000'
+                             AND LENGTH(TRIM(empleados.rfc)) = 13
+                        THEN empleados.rfc
                         ELSE $3
                     END,
                     curp = CASE
-                        WHEN public.empleados.curp IS NOT NULL
-                             AND TRIM(public.empleados.curp) <> ''
-                             AND TRIM(public.empleados.curp) <> 'XAXX010101000'
-                             AND LENGTH(TRIM(public.empleados.curp)) = 18
-                        THEN public.empleados.curp
+                        WHEN empleados.curp IS NOT NULL
+                             AND TRIM(empleados.curp) <> ''
+                             AND TRIM(empleados.curp) <> 'XAXX010101000'
+                             AND LENGTH(TRIM(empleados.curp)) = 18
+                        THEN empleados.curp
                         ELSE $4
                     END,
-                    nss = COALESCE(NULLIF(TRIM(public.empleados.nss), ''), $5),
-                    clave_ubicacion = COALESCE(public.empleados.clave_ubicacion, $6),
-                    pensionado = COALESCE($7, public.empleados.pensionado)
+                    nss = COALESCE(NULLIF(TRIM(empleados.nss), ''), $5),
+                    clave_ubicacion = COALESCE(empleados.clave_ubicacion, $6),
+                    pensionado = COALESCE($7, empleados.pensionado)
                 WHERE id = $1
                 "#,
                 &[
@@ -1187,7 +1188,7 @@ pub fn save_single_cedula_employee_tx(
                         &p_nombre,
                         &p_rfc,
                         &p_curp,
-                        &nss_val,
+                        &crate::validation::clean_alphanumeric_input(&nss_val),
                         &emp_clave_ubicacion,
                         &p_pensionado,
                     ],
@@ -1201,7 +1202,7 @@ pub fn save_single_cedula_employee_tx(
                 // Sin NSS no existe restricción de unicidad aplicable: INSERT simple
                 let row = tx.query_one(
                     r#"
-                    INSERT INTO public.empleados (id, id_cliente, nombre, rfc, curp, nss, clave_ubicacion, pensionado)
+                    INSERT INTO empleados (id, id_cliente, nombre, rfc, curp, nss, clave_ubicacion, pensionado)
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                     RETURNING id
                     "#,
@@ -1261,14 +1262,14 @@ pub fn save_single_cedula_employee_tx(
                 },
                 Err(err) => {
                     let existing_db_ro = tx.query_opt(
-                        "SELECT numero FROM public.registros_obras WHERE (id_revision = $1 OR id_registro_patronal = $2) AND TRIM(numero) = TRIM($3) LIMIT 1",
+                        "SELECT numero FROM registros_obras WHERE (id_revision = $1 OR id_registro_patronal = $2) AND TRIM(numero) = TRIM($3) LIMIT 1",
                         &[&ctx.id_revision, &ctx.id_registro_patronal, &clean_num],
                     ).inspect_err(|e| {
                         let err_str = crate::db::schema::format_pg_error(e);
                         crate::app_logger::log_db_error(
-                            "SELECT public.registros_obras fallback check",
-                            &["public.registros_obras"],
-                            "SELECT numero FROM public.registros_obras WHERE ...",
+                            "SELECT registros_obras fallback check",
+                            &["registros_obras"],
+                            "SELECT numero FROM registros_obras WHERE ...",
                             &err_str,
                         );
                     })?;
@@ -1308,10 +1309,10 @@ pub fn save_single_cedula_employee_tx(
         r#"
         SELECT l.id,
                EXISTS(
-                   SELECT 1 FROM public.vinculaciones_obras_liquidaciones vol
+                   SELECT 1 FROM vinculaciones_obras_liquidaciones vol
                    WHERE vol.id_liquidacion = l.id
                ) AS has_vinc
-        FROM public.liquidaciones l
+        FROM liquidaciones l
         WHERE l.id_registro_patronal = $1
           AND l.id_empleado = $2
           AND (UPPER(TRIM(l.mes_periodo)) = $3 OR l.mes_periodo_int = $5)
@@ -1323,8 +1324,8 @@ pub fn save_single_cedula_employee_tx(
         let err_str = crate::db::schema::format_pg_error(e);
         crate::app_logger::log_db_error(
             "SELECT existing_liquidaciones",
-            &["public.liquidaciones"],
-            "SELECT l.id, EXISTS(...) FROM public.liquidaciones l WHERE ...",
+            &["liquidaciones"],
+            "SELECT l.id, EXISTS(...) FROM liquidaciones l WHERE ...",
             &err_str,
         );
     })?;
@@ -1339,7 +1340,7 @@ pub fn save_single_cedula_employee_tx(
             SELECT clave, fecha, dias, sdi, lic, inc, aus, cf,
                    exc_pat, exc_obr, pd_pat, pd_obr, gmp_pat, gmp_obr,
                    rt, iv_pat, iv_obr, gps, patronal, obrera, subtotal
-            FROM public.detalles_liquidaciones
+            FROM detalles_liquidaciones
             WHERE id_liquidacion = $1
             "#,
             &[&ex_id],
@@ -1347,8 +1348,8 @@ pub fn save_single_cedula_employee_tx(
             let err_str = crate::db::schema::format_pg_error(e);
             crate::app_logger::log_db_error(
                 "SELECT detalles_liquidaciones_match",
-                &["public.detalles_liquidaciones"],
-                "SELECT ... FROM public.detalles_liquidaciones WHERE id_liquidacion = $1",
+                &["detalles_liquidaciones"],
+                "SELECT ... FROM detalles_liquidaciones WHERE id_liquidacion = $1",
                 &err_str,
             );
         })?;
@@ -1370,7 +1371,7 @@ pub fn save_single_cedula_employee_tx(
     // de lo contrario, insertar nueva liquidación (idempotente frente a carreras).
     let id_liquidacion = if let Some(ex_id) = matched_liq_id {
         tx.execute(
-            "UPDATE public.liquidaciones SET nombre_archivo = COALESCE($2, nombre_archivo), id_archivo = COALESCE($3, id_archivo), origen = $4 WHERE id = $1",
+            "UPDATE liquidaciones SET nombre_archivo = COALESCE($2, nombre_archivo), id_archivo = COALESCE($3, id_archivo), origen = $4 WHERE id = $1",
             &[&ex_id, &truncate_str(Some(nombre_arch), 350), &id_archivo, &origen],
         )?;
         ex_id
@@ -1378,7 +1379,7 @@ pub fn save_single_cedula_employee_tx(
         let target_liq_id = if let Some(rep_id) = replace_liq_id {
             tx.execute(
                 r#"
-                UPDATE public.liquidaciones
+                UPDATE liquidaciones
                 SET mes_periodo = $2, mes_periodo_int = $3,
                     nombre_archivo = COALESCE($4, nombre_archivo),
                     id_archivo = COALESCE($5, id_archivo),
@@ -1395,7 +1396,7 @@ pub fn save_single_cedula_employee_tx(
                 ],
             )?;
             tx.execute(
-                "DELETE FROM public.detalles_liquidaciones WHERE id_liquidacion = $1",
+                "DELETE FROM detalles_liquidaciones WHERE id_liquidacion = $1",
                 &[&rep_id],
             )?;
             // Los reportes ya editados por el analista deben revisar el cambio de detalles
@@ -1403,7 +1404,7 @@ pub fn save_single_cedula_employee_tx(
             // Las vinculaciones de obra solo se reemplazan si la carga nueva trae obras; si no, se conservan
             if !obras_to_process.is_empty() {
                 tx.execute(
-                    "DELETE FROM public.vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1",
+                    "DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1",
                     &[&rep_id],
                 )?;
             }
@@ -1426,9 +1427,9 @@ pub fn save_single_cedula_employee_tx(
             ).inspect_err(|e| {
                 let err_str = crate::db::schema::format_pg_error(e);
                 crate::app_logger::log_db_error(
-                    "UPSERT public.liquidaciones",
-                    &["public.liquidaciones"],
-                    "INSERT INTO public.liquidaciones (...) VALUES (...) ON CONFLICT ON CONSTRAINT uq_liquidaciones_rp_emp_periodo DO UPDATE ...",
+                    "UPSERT liquidaciones",
+                    &["liquidaciones"],
+                    "INSERT INTO liquidaciones (...) VALUES (...) ON CONFLICT (uq_liquidaciones_rp_emp_periodo) DO UPDATE ...",
                     &err_str,
                 );
             })?;
@@ -1439,7 +1440,7 @@ pub fn save_single_cedula_employee_tx(
             } else {
                 // Otra carga concurrente ya creó la liquidación: limpiar sus detalles para no duplicar renglones
                 tx.execute(
-                    "DELETE FROM public.detalles_liquidaciones WHERE id_liquidacion = $1",
+                    "DELETE FROM detalles_liquidaciones WHERE id_liquidacion = $1",
                     &[&target],
                 )?;
                 // Los reportes ya editados por el analista deben revisar el cambio de detalles
@@ -1455,7 +1456,7 @@ pub fn save_single_cedula_employee_tx(
 
             tx.execute(
                 r#"
-                INSERT INTO public.detalles_liquidaciones (
+                INSERT INTO detalles_liquidaciones (
                     id, id_liquidacion, clave, fecha, dias, sdi, lic, inc, aus, cf,
                     exc_pat, exc_obr, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr,
                     gps, patronal, obrera, subtotal
@@ -1491,9 +1492,9 @@ pub fn save_single_cedula_employee_tx(
             ).inspect_err(|e| {
                 let err_str = crate::db::schema::format_pg_error(e);
                 crate::app_logger::log_db_error(
-                    "INSERT public.detalles_liquidaciones",
-                    &["public.detalles_liquidaciones"],
-                    "INSERT INTO public.detalles_liquidaciones (id, id_liquidacion, ...) VALUES (...)",
+                    "INSERT detalles_liquidaciones",
+                    &["detalles_liquidaciones"],
+                    "INSERT INTO detalles_liquidaciones (id, id_liquidacion, ...) VALUES (...)",
                     &err_str,
                 );
             })?;
@@ -1508,11 +1509,11 @@ pub fn save_single_cedula_employee_tx(
         let valid_ro_numbers: Vec<String> = obras_to_process.iter().map(|(num, _)| num.clone()).collect();
         let _ = tx.execute(
             r#"
-            DELETE FROM public.vinculaciones_obras_liquidaciones vol
-            USING public.registros_obras ro
-            WHERE vol.id_registro_obra = ro.id
-              AND vol.id_liquidacion = $1
-              AND TRIM(UPPER(ro.numero)) != ALL($2)
+            DELETE FROM vinculaciones_obras_liquidaciones AS vol
+            WHERE vol.id_liquidacion = $1
+              AND EXISTS (SELECT 1 FROM registros_obras ro
+                          WHERE ro.id = vol.id_registro_obra
+                            AND TRIM(UPPER(ro.numero)) NOT IN (SELECT value FROM json_each($2)))
             "#,
             &[&id_liquidacion, &valid_ro_numbers],
         );
@@ -1535,29 +1536,28 @@ pub fn save_single_cedula_employee_tx(
 
         let obra_row = tx.query_one(
             r#"
-            INSERT INTO public.registros_obras (
+            INSERT INTO registros_obras (
                 id, id_revision, id_registro_patronal, numero, tipo_obra, fecha_inicio, fecha_fin, creado_usuario
             ) VALUES (
-                uuidv7(), $1, $2, $3, 'REGISTRO DE OBRA CÉDULA', $4, $5, false
+                $6, $1, $2, $3, 'REGISTRO DE OBRA CÉDULA', $4, $5, false
             )
-            ON CONFLICT (id_revision, numero) DO UPDATE SET
-                fecha_inicio = CASE
-                    WHEN COALESCE(public.registros_obras.creado_usuario, false) THEN public.registros_obras.fecha_inicio
-                    ELSE LEAST(public.registros_obras.fecha_inicio, EXCLUDED.fecha_inicio)
+            ON CONFLICT (id_revision, numero) DO UPDATE SET fecha_inicio = CASE
+                    WHEN COALESCE(registros_obras.creado_usuario, false) THEN registros_obras.fecha_inicio
+                    ELSE LEAST(registros_obras.fecha_inicio, EXCLUDED.fecha_inicio)
                 END,
                 fecha_fin = CASE
-                    WHEN COALESCE(public.registros_obras.creado_usuario, false) THEN public.registros_obras.fecha_fin
-                    ELSE GREATEST(public.registros_obras.fecha_fin, EXCLUDED.fecha_fin)
+                    WHEN COALESCE(registros_obras.creado_usuario, false) THEN registros_obras.fecha_fin
+                    ELSE GREATEST(registros_obras.fecha_fin, EXCLUDED.fecha_fin)
                 END
-            RETURNING id, (xmax = 0) AS is_inserted
+            RETURNING id, (id = $6) AS is_inserted
             "#,
-            &[&ctx.id_revision, &ctx.id_registro_patronal, &num_obra, &fecha_inicio, &fecha_fin],
+            &[&ctx.id_revision, &ctx.id_registro_patronal, &num_obra.to_uppercase(), &fecha_inicio, &fecha_fin, &Uuid::now_v7()],
         ).inspect_err(|e| {
             let err_str = crate::db::schema::format_pg_error(e);
             crate::app_logger::log_db_error(
-                "UPSERT public.registros_obras (cédula)",
-                &["public.registros_obras"],
-                "INSERT INTO public.registros_obras ... ON CONFLICT (id_revision, numero) DO UPDATE ...",
+                "UPSERT registros_obras (cédula)",
+                &["registros_obras"],
+                "INSERT INTO registros_obras ... ON CONFLICT (id_revision, numero) DO UPDATE ...",
                 &err_str,
             );
         })?;
@@ -1572,8 +1572,8 @@ pub fn save_single_cedula_employee_tx(
         let existing_vinc = tx.query_opt(
             r#"
             SELECT vol.id 
-            FROM public.vinculaciones_obras_liquidaciones vol
-            JOIN public.registros_obras ro ON ro.id = vol.id_registro_obra
+            FROM vinculaciones_obras_liquidaciones vol
+            JOIN registros_obras ro ON ro.id = vol.id_registro_obra
             WHERE vol.id_liquidacion = $1 AND TRIM(UPPER(ro.numero)) = TRIM(UPPER($2))
             LIMIT 1
             "#,
@@ -1581,9 +1581,9 @@ pub fn save_single_cedula_employee_tx(
         ).inspect_err(|e| {
             let err_str = crate::db::schema::format_pg_error(e);
             crate::app_logger::log_db_error(
-                "SELECT public.vinculaciones_obras_liquidaciones",
-                &["public.vinculaciones_obras_liquidaciones"],
-                "SELECT id FROM public.vinculaciones_obras_liquidaciones WHERE vol.id_liquidacion = $1 AND ro.numero = $2",
+                "SELECT vinculaciones_obras_liquidaciones",
+                &["vinculaciones_obras_liquidaciones"],
+                "SELECT vol.id FROM vinculaciones_obras_liquidaciones vol JOIN registros_obras ro ON ro.id = vol.id_registro_obra WHERE vol.id_liquidacion = $1 AND TRIM(UPPER(ro.numero)) = TRIM(UPPER($2)) LIMIT 1",
                 &err_str,
             );
         })?;
@@ -1591,14 +1591,14 @@ pub fn save_single_cedula_employee_tx(
         if let Some(v_row) = existing_vinc {
             let id_vinc_existing: Uuid = v_row.get(0);
             tx.execute(
-                "UPDATE public.vinculaciones_obras_liquidaciones SET id_registro_obra = $2, dias_registro_obra = $3 WHERE id = $1",
+                "UPDATE vinculaciones_obras_liquidaciones SET id_registro_obra = $2, dias_registro_obra = $3 WHERE id = $1",
                 &[&id_vinc_existing, &id_registro_obra, &dias_vinc],
             )?;
         } else {
             let id_vinc = Uuid::now_v7();
             tx.execute(
                 r#"
-                INSERT INTO public.vinculaciones_obras_liquidaciones (
+                INSERT INTO vinculaciones_obras_liquidaciones (
                     id, id_registro_obra, id_liquidacion, dias_registro_obra
                 ) VALUES ($1, $2, $3, $4)
                 "#,
@@ -1606,9 +1606,9 @@ pub fn save_single_cedula_employee_tx(
             ).inspect_err(|e| {
                 let err_str = crate::db::schema::format_pg_error(e);
                 crate::app_logger::log_db_error(
-                    "INSERT public.vinculaciones_obras_liquidaciones",
-                    &["public.vinculaciones_obras_liquidaciones"],
-                    "INSERT INTO public.vinculaciones_obras_liquidaciones (id, id_registro_obra, id_liquidacion, dias_registro_obra) VALUES ($1, $2, $3, $4)",
+                    "INSERT vinculaciones_obras_liquidaciones",
+                    &["vinculaciones_obras_liquidaciones"],
+                    "INSERT INTO vinculaciones_obras_liquidaciones (id, id_registro_obra, id_liquidacion, dias_registro_obra) VALUES ($1, $2, $3, $4)",
                     &err_str,
                 );
             })?;
@@ -1686,7 +1686,7 @@ mod tests {
         let c_id = Uuid::now_v7();
         let c_name = format!("CLI_TEST_{}", Uuid::now_v7());
         tx.execute(
-            "INSERT INTO public.clientes (id, nombre, razon_social, rfc, curp) VALUES ($1, $2, 'OLD RAZON', 'XAXX01010100', 'OLD123456HDFRRN01')",
+            "INSERT INTO clientes (id, nombre, razon_social, rfc, curp) VALUES ($1, $2, 'OLD RAZON', 'XAXX01010100', 'OLD123456HDFRRN01')",
             &[&c_id, &c_name],
         ).unwrap();
 
@@ -1694,7 +1694,7 @@ mod tests {
         let unique_reg = format!("Z{:010}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_micros());
         let reg_11: String = unique_reg.chars().take(11).collect();
         tx.execute(
-            "INSERT INTO public.registros_patronales (id, id_cliente, registro, actividad, domicilio, codigo_postal, prima_riesgo) VALUES ($1, $2, $3, 'OLD ACT', 'OLD DOM', '00000', 1.0)",
+            "INSERT INTO registros_patronales (id, id_cliente, registro, actividad, domicilio, codigo_postal, prima_riesgo) VALUES ($1, $2, $3, 'OLD ACT', 'OLD DOM', '00000', 1.0)",
             &[&rp_id, &c_id, &reg_11],
         ).unwrap();
 
@@ -1716,7 +1716,7 @@ mod tests {
 
         // Verificar datos en RP
         let row_rp = tx.query_one(
-            "SELECT actividad, domicilio, TRIM(codigo_postal), entidad, TRIM(area_geografica), delegacion, subdelegacion, prima_riesgo FROM public.registros_patronales WHERE id = $1",
+            "SELECT actividad, domicilio, TRIM(codigo_postal), entidad, TRIM(area_geografica), delegacion, subdelegacion, prima_riesgo FROM registros_patronales WHERE id = $1",
             &[&rp_id],
         ).unwrap();
         assert_eq!(row_rp.get::<_, Option<String>>(0).as_deref(), Some("NUEVA ACTIVIDAD"));
@@ -1732,9 +1732,9 @@ mod tests {
         let row_c = tx.query_one(
             r#"
             SELECT c.razon_social, TRIM(c.curp), TRIM(tp.tipo)
-            FROM public.clientes c
-            LEFT JOIN public.clasificaciones_clientes cc ON cc.id = c.id_clasificacion_cliente
-            LEFT JOIN public.tipos_personas tp ON tp.id = cc.id_tipo_persona
+            FROM clientes c
+            LEFT JOIN clasificaciones_clientes cc ON cc.id = c.id_clasificacion_cliente
+            LEFT JOIN tipos_personas tp ON tp.id = cc.id_tipo_persona
             WHERE c.id = $1
             "#,
             &[&c_id],
@@ -1752,9 +1752,9 @@ mod tests {
         let row_c2 = tx.query_one(
             r#"
             SELECT TRIM(c.curp), TRIM(tp.tipo)
-            FROM public.clientes c
-            LEFT JOIN public.clasificaciones_clientes cc ON cc.id = c.id_clasificacion_cliente
-            LEFT JOIN public.tipos_personas tp ON tp.id = cc.id_tipo_persona
+            FROM clientes c
+            LEFT JOIN clasificaciones_clientes cc ON cc.id = c.id_clasificacion_cliente
+            LEFT JOIN tipos_personas tp ON tp.id = cc.id_tipo_persona
             WHERE c.id = $1
             "#,
             &[&c_id],
@@ -1921,7 +1921,7 @@ mod tests_emparejamiento {
         assert!(sql.contains("OR BTRIM(rfc) = $4)"), "falta guarda de RFC");
         // La rama de nombre suelta ya no debe existir
         assert!(
-            !sql.contains("OR ($5::text IS NOT NULL AND nombre = $5)"),
+            !sql.contains("OR ($5 IS NOT NULL AND nombre = $5)"),
             "la rama de nombre suelta sigue presente"
         );
     }
@@ -1947,14 +1947,14 @@ mod tests_emparejamiento {
         let id_cliente = Uuid::now_v7();
         let nombre_cliente = format!("CLIENTE PRUEBA HOMONIMOS {}", Uuid::now_v7());
         tx.execute(
-            "INSERT INTO public.clientes (id, nombre) VALUES ($1, $2)",
+            "INSERT INTO clientes (id, nombre) VALUES ($1, $2)",
             &[&id_cliente, &nombre_cliente],
         )
         .expect("insert de cliente de prueba");
 
         let nombre_empleado = "JUAN PEREZ LOPEZ";
         tx.execute(
-            "INSERT INTO public.empleados (id, id_cliente, nombre, nss) VALUES ($1, $2, $3, $4)",
+            "INSERT INTO empleados (id, id_cliente, nombre, nss) VALUES ($1, $2, $3, $4)",
             &[&Uuid::now_v7(), &id_cliente, &nombre_empleado, &"12345678901"],
         )
         .expect("insert de empleado de prueba");
@@ -1988,7 +1988,7 @@ mod tests_emparejamiento {
     fn sql_resuelve_equivalencia_de_nss_con_prioridad() {
         let sql = normalizar(SQL_BUSCAR_EMPLEADO_CEDULA);
         assert!(
-            sql.contains("FROM public.empleados_nss_equivalencias eq WHERE eq.id_cliente = $1 AND eq.nss_alterno = $2"),
+            sql.contains("FROM empleados_nss_equivalencias eq WHERE eq.id_cliente = $1 AND eq.nss_alterno = $2"),
             "falta la búsqueda en empleados_nss_equivalencias"
         );
         assert!(sql.contains("eq.nss_alterno = $2) THEN 0"), "la equivalencia debe tener prioridad 0");
@@ -2003,12 +2003,6 @@ mod tests_emparejamiento {
                 return;
             }
         };
-        // DDL fuera de la transacción: CREATE INDEX IF NOT EXISTS toma un bloqueo compartido de la
-        // tabla aunque el índice exista y, dentro de transacciones concurrentes, provoca interbloqueos.
-        if let Err(e) = client.batch_execute(crate::db::schema::SQL_EQUIVALENCIAS_NSS) {
-            eprintln!("No se pudo asegurar la tabla de equivalencias (skipping): {}", e);
-            return;
-        }
         let mut tx = match client.transaction() {
             Ok(t) => t,
             Err(e) => {
@@ -2019,20 +2013,20 @@ mod tests_emparejamiento {
 
         let id_cliente = Uuid::now_v7();
         tx.execute(
-            "INSERT INTO public.clientes (id, nombre) VALUES ($1, $2)",
+            "INSERT INTO clientes (id, nombre) VALUES ($1, $2)",
             &[&id_cliente, &format!("CLIENTE PRUEBA EQUIV NSS {}", Uuid::now_v7())],
         )
         .expect("insert de cliente de prueba");
         let id_destino = Uuid::now_v7();
         tx.execute(
-            "INSERT INTO public.empleados (id, id_cliente, nombre, nss) VALUES ($1, $2, $3, $4)",
+            "INSERT INTO empleados (id, id_cliente, nombre, nss) VALUES ($1, $2, $3, $4)",
             &[&id_destino, &id_cliente, &"DE LEON ORTEGA SERGIO", &"43816538771"],
         )
         .expect("insert de empleado destino");
 
         let nss_alterno: Option<String> = Some("02176471171".to_string());
         let nombre: Option<String> = Some("DE LEON ORTEGA SERGIO".to_string());
-        let buscar = |tx: &mut postgres::Transaction| -> Vec<Uuid> {
+        let buscar = |tx: &mut crate::db::local::Transaction| -> Vec<Uuid> {
             tx.query(
                 SQL_BUSCAR_EMPLEADO_CEDULA,
                 &[&id_cliente, &nss_alterno, &None::<String>, &None::<String>, &nombre],
@@ -2047,7 +2041,7 @@ mod tests_emparejamiento {
         assert!(buscar(&mut tx).is_empty(), "sin equivalencia no debe emparejar");
 
         tx.execute(
-            "INSERT INTO public.empleados_nss_equivalencias (id_cliente, nss_alterno, id_empleado) VALUES ($1, $2, $3)",
+            "INSERT INTO empleados_nss_equivalencias (id_cliente, nss_alterno, id_empleado) VALUES ($1, $2, $3)",
             &[&id_cliente, &"02176471171", &id_destino],
         )
         .expect("insert de equivalencia");
@@ -2070,10 +2064,10 @@ mod tests_upsert_sql {
     fn insert_liquidacion_es_idempotente_y_registra_origen() {
         let sql = normalizar(SQL_INSERT_LIQUIDACION_UPSERT);
         assert!(
-            sql.contains("ON CONFLICT ON CONSTRAINT uq_liquidaciones_rp_emp_periodo"),
+            sql.contains("ON CONFLICT (IFNULL(id_registro_patronal, '∅'), IFNULL(id_empleado, '∅'), IFNULL(anio_periodo, '∅'), IFNULL(mes_periodo_int, '∅'))"),
             "falta ON CONFLICT sobre la restricción única de liquidaciones"
         );
-        assert!(sql.contains("RETURNING id, (xmax = 0)"), "falta RETURNING id, (xmax = 0)");
+        assert!(sql.contains("RETURNING id, (id = $1)"), "falta RETURNING id, (id = $1)");
         assert!(sql.contains("id_archivo"), "falta registro de id_archivo");
         assert!(sql.contains("origen"), "falta registro de origen");
     }
@@ -2085,7 +2079,7 @@ mod tests_upsert_sql {
             sql.contains("ON CONFLICT (id_cliente, nss) WHERE nss IS NOT NULL"),
             "falta ON CONFLICT sobre el índice único parcial de NSS"
         );
-        assert!(sql.contains("RETURNING id, (xmax = 0)"), "falta RETURNING id, (xmax = 0)");
+        assert!(sql.contains("RETURNING id, (id = $1)"), "falta RETURNING id, (id = $1)");
     }
 }
 

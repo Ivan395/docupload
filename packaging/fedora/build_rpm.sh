@@ -22,7 +22,8 @@ else
     fi
 
     if command -v dnf >/dev/null 2>&1; then
-        RPM_BUILD_DEPS="rpm-build fontconfig-devel freetype-devel zlib-devel libX11-devel gcc clang-devel gcc-c++"
+        # perl (completo, con IPC::Cmd, File::Compare y Time::Piece): compila OpenSSL y SQLCipher dentro del binario
+        RPM_BUILD_DEPS="rpm-build fontconfig-devel freetype-devel zlib-devel libX11-devel gcc clang-devel gcc-c++ perl make"
         MISSING_DEPS=""
         for dep in $RPM_BUILD_DEPS; do
             if ! rpm -q "$dep" >/dev/null 2>&1; then
@@ -63,6 +64,10 @@ cp "$PROJECT_ROOT/ui/assets/app_icon_256.png" "$BUILD_DIR/SOURCES/"
 cp "$PROJECT_ROOT/ui/assets/app_icon_64.png" "$BUILD_DIR/SOURCES/"
 cp "$PROJECT_ROOT/ui/assets/app_icon_32.png" "$BUILD_DIR/SOURCES/"
 cp "$PROJECT_ROOT/ui/assets/app_icon.svg" "$BUILD_DIR/SOURCES/"
+# Ayudantes y unidades de systemd (sincronización cada hora e instalación de NordVPN)
+for f in instalar-dependencias.sh postinstalar.sh prequitar.sh docu-ffacd-sync.service docu-ffacd-sync.timer docu-ffacd-dependencias.service; do
+    cp "$PROJECT_ROOT/packaging/linux/$f" "$BUILD_DIR/SOURCES/"
+done
 cp "$PROJECT_ROOT/packaging/fedora/docu_ffacd.spec" "$BUILD_DIR/SPECS/"
 
 echo "==> [Fedora RPM] Ejecutando rpmbuild..."

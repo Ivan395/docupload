@@ -26,8 +26,10 @@ import { ActionPanel } from "action_panel.slint";
 import { ResultsPanel } from "results_panel.slint";
 import { UpdateModal } from "update_modal.slint";
 import { AnalistaModal } from "analista_modal.slint";
+import { ContrasenaModal } from "contrasena_modal.slint";
 import { CargaAdvertenciasModal } from "carga_advertencias_modal.slint";
 import { DuplicadosModal, AvisoDuplicados } from "duplicados_modal.slint";
+import { ColaboracionModal, SolicitarPermisoModal } from "colaboracion_modal.slint";
 export { AppData, AppLogic, DateHelper, DateDmy, FileItemData, UnprocessedItemData, MismatchDetailItem, ProcessingSummary, ClienteCardData, RegistroPatronalData, EmpleadoData, RevisionData, RegistroObraData, CedulaFileItem, CedulaDetalleRow, CedulaSumatoriaRow, ReporteObraItem, ReporteLiquidacionRow, CalendarDayCell, CalendarHolidayItem, CalendarRevisionItem } from "models.slint";
 import { AppData, AppLogic } from "models.slint";
 import { OperacionEnCursoOverlay } from "operacion_overlay.slint";
@@ -92,6 +94,67 @@ export component MainWindow inherits Window {
 
             // Barra Superior de Contexto y Breadcrumbs
             TopBar {}
+
+            // Franjas de permisos sobre la revisión abierta (9.3)
+            if AppData.selected_revision_id != "" && AppData.revision_solo_lectura : Rectangle {
+                height: 34px;
+                background: #fef3c7;
+                border-width: 0px;
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "Solo lectura: esta revisión es de " + AppData.revision_dueno_nombre + ". Puedes consultarla, pero no modificarla.";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #92400e;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if !AppData.revision_solicitud_pendiente : Rectangle {
+                        height: 24px;
+                        border-radius: 6px;
+                        background: solicitar_perm_touch.has-hover ? #fde68a : #ffffff;
+                        border-width: 1px;
+                        border-color: #d97706;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text { text: "Solicitar permiso"; font-size: 11px; font-weight: 800; color: #92400e; vertical-alignment: center; }
+                        }
+                        solicitar_perm_touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.permiso_solicitar_abrir(); }
+                        }
+                    }
+                    if AppData.revision_solicitud_pendiente : Text {
+                        text: "Solicitud enviada; esperando respuesta";
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: #92400e;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if AppData.selected_revision_id != "" && !AppData.revision_solo_lectura && AppData.revision_permiso_vence != "" : Rectangle {
+                height: 34px;
+                background: #dbeafe;
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    Text {
+                        text: "Editando con permiso de " + AppData.revision_dueno_nombre + " hasta " + AppData.revision_permiso_vence + ".";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #1e40af;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
 
             // VISTA 0: Carga y Procesamiento de Nóminas y Cédulas (Auditoría General)
             if AppData.current_view == 0 : ScrollView {
@@ -407,6 +470,25 @@ export component MainWindow inherits Window {
 
     // SELECTOR DE ANALISTA DE LA SESIÓN (ADD-05)
     if AppData.show_analista_modal : AnalistaModal {}
+
+    // CONTRASEÑA DEL ANALISTA EN EL SERVIDOR (Fase 7)
+    if AppData.show_contrasena_modal : ContrasenaModal {}
+
+    // PERMISOS Y ALERTAS (9.3 y 9.5)
+    if AppData.show_colaboracion_modal : ColaboracionModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 9300;
+    }
+    if AppData.show_solicitar_permiso : SolicitarPermisoModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 9450;
+    }
 
     // AVISO Y MODAL DE POSIBLES EMPLEADOS DUPLICADOS
     if AppData.duplicados_aviso_visible && AppData.duplicados_pendientes > 0 && !AppData.show_duplicados_modal : AvisoDuplicados {

@@ -165,9 +165,6 @@ fn aplicar_en_hilo(ui: &MainWindow, pool: Option<Arc<DbPool>>, holidays: Arc<RwL
         show_toast_message(ui, "Sin conexión a la base de datos.");
         return;
     };
-    let cliente = app.get_selected_cliente_nombre().to_string();
-    let rp_registro = app.get_selected_rp_registro().to_string();
-
     app.set_revisiones_lote_procesando(true);
     let ui_weak = ui.as_weak();
     let pool_ui = pool.clone();
@@ -179,18 +176,6 @@ fn aplicar_en_hilo(ui: &MainWindow, pool: Option<Arc<DbPool>>, holidays: Arc<RwL
                 let inhabiles = holidays.read().map(|s| s.clone()).unwrap_or_default();
                 crear_revisiones_lote(&mut *client, id_rp, &filas, &inhabiles)
             });
-
-        if let Ok(resumen) = &resultado {
-            let creadas = resumen.creadas.clone();
-            // Estructura RustFS por revisión creada, en segundo plano; los errores solo van al log.
-            thread::spawn(move || {
-                for nombre in creadas {
-                    if let Err(e) = crate::rustfs::ensure_revision_structure(&cliente, &rp_registro, &nombre) {
-                        log::error!("Alta masiva de revisiones: estructura RustFS de '{nombre}': {e}");
-                    }
-                }
-            });
-        }
 
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = ui_weak.upgrade() else { return };

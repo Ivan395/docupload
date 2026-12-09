@@ -1,112 +1,33 @@
-use s3::bucket::Bucket;
-use s3::creds::Credentials;
-use s3::region::Region;
-use s3::BucketConfiguration;
+//! Archivos de la app (cédulas, nóminas y entregables) en la **bóveda local cifrada** (sección 8).
+//!
+//! Los nombres de las funciones conservan "rustfs" por compatibilidad con el resto de la app, pero desde aquí ya
+//! no se escribe en RustFS: los archivos se cifran en `<perfil>/vault/` y se registran en `vault_objects` con su
+//! clave de siempre (`<Cliente>/<RP>/<Revisión>/<Subcarpeta>/<archivo>`). La sincronización
+//! (`docu_local::sync`) sube lo nuevo, replica la papelera y los borrados, y baja lo que subió el otro equipo.
+//!
+//! - Staging de una carga: objetos en estado `STAGED` con la clave `.staging_<lote>/`; no se suben hasta que se
+//!   promueven (`ACTIVO`).
+//! - Papelera: `s3_key` pasa a la ubicación `Trash` y `trash_s3_key` guarda la anterior (ver
+//!   `docu_local::boveda::SQL_A_PAPELERA`).
+//! - Un archivo que subió el otro equipo y aún no se baja (`PENDIENTE_BAJADA`) se baja en el momento al leerlo.
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+use docu_local::boveda::{Boveda, CATEGORIA_CEDULAS, CATEGORIA_ENTREGABLES, CATEGORIA_NOMINAS};
+
 use crate::cedulas::business::Business;
 use crate::cedulas::view_logic::{inspect_cedula_file, CedulaFileCardInfo};
-use crate::db::client::DbPool;
-
-pub const BUCKET_NAME: &str = "correciones";
-
-/// Archivo con la conexión a RustFS, junto a `db_config.json`. No se versiona (está en `.gitignore`).
-pub const RUSTFS_CONFIG_FILENAME: &str = "rustfs_config.json";
-const RUSTFS_ENDPOINT_PREDETERMINADO: &str = "http://127.0.0.1:9000";
-
-/// Conexión a RustFS. Las credenciales nunca están en el código: vienen de las variables de entorno
-/// `RUSTFS_ENDPOINT`, `RUSTFS_ACCESS_KEY` y `RUSTFS_SECRET_KEY`, o de `rustfs_config.json`.
-#[derive(Debug, Clone)]
-pub struct RustfsConexion {
-    pub endpoint: String,
-    pub access_key: String,
-    pub secret_key: String,
-}
-
-#[derive(Debug, Default, serde::Deserialize)]
-struct RustfsConfigArchivo {
-    endpoint: Option<String>,
-    access_key: Option<String>,
-    secret_key: Option<String>,
-}
-
-static CONEXION_RUSTFS: std::sync::OnceLock<RustfsConexion> = std::sync::OnceLock::new();
-
-fn no_vacio(v: Option<String>) -> Option<String> {
-    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-}
-
-/// Combina variables de entorno (prioridad) y archivo de configuración.
-fn resolver_conexion(
-    archivo: RustfsConfigArchivo,
-    env: impl Fn(&str) -> Option<String>,
-) -> Result<RustfsConexion, String> {
-    let endpoint = no_vacio(env("RUSTFS_ENDPOINT"))
-        .or(no_vacio(archivo.endpoint))
-        .unwrap_or_else(|| RUSTFS_ENDPOINT_PREDETERMINADO.to_string());
-    let access_key = no_vacio(env("RUSTFS_ACCESS_KEY")).or(no_vacio(archivo.access_key));
-    let secret_key = no_vacio(env("RUSTFS_SECRET_KEY")).or(no_vacio(archivo.secret_key));
-    match (access_key, secret_key) {
-        (Some(access_key), Some(secret_key)) => Ok(RustfsConexion { endpoint, access_key, secret_key }),
-        _ => Err(format!(
-            "Faltan las credenciales de RustFS: define RUSTFS_ACCESS_KEY y RUSTFS_SECRET_KEY, o crea '{}' junto a '{}'.",
-            RUSTFS_CONFIG_FILENAME,
-            crate::db::config::DEFAULT_CONFIG_FILENAME
-        )),
-    }
-}
-
-/// Ruta de `rustfs_config.json`: misma carpeta que el `db_config.json` activo.
-pub fn ruta_config_rustfs() -> PathBuf {
-    let ruta_db = crate::db::config::get_active_config_path();
-    ruta_db
-        .parent()
-        .map(|p| p.join(RUSTFS_CONFIG_FILENAME))
-        .unwrap_or_else(|| PathBuf::from(RUSTFS_CONFIG_FILENAME))
-}
-
-/// Conexión activa a RustFS (se lee una vez y queda en memoria).
-pub fn conexion_rustfs() -> Result<RustfsConexion, String> {
-    if let Some(c) = CONEXION_RUSTFS.get() {
-        return Ok(c.clone());
-    }
-    let ruta = ruta_config_rustfs();
-    let archivo = match fs::read_to_string(&ruta) {
-        Ok(texto) => serde_json::from_str::<RustfsConfigArchivo>(&texto)
-            .map_err(|e| format!("'{}' no es válido: {}", ruta.display(), e))?,
-        Err(_) => RustfsConfigArchivo::default(),
-    };
-    let conexion = resolver_conexion(archivo, |k| std::env::var(k).ok())?;
-    Ok(CONEXION_RUSTFS.get_or_init(|| conexion).clone())
-}
-
-fn region_y_credenciales() -> Result<(Region, Credentials), String> {
-    let c = conexion_rustfs()?;
-    let region = Region::Custom {
-        region: "us-east-1".to_string(),
-        endpoint: c.endpoint,
-    };
-    let credentials = Credentials::new(Some(&c.access_key), Some(&c.secret_key), None, None, None)
-        .map_err(|e| format!("Error credenciales S3: {}", e))?;
-    Ok((region, credentials))
-}
+use crate::db::local::GenericClient;
 
 #[derive(Debug, Clone)]
 pub struct RustfsFileInfo {
     pub key: String,
     pub filename: String,
     pub size: u64,
-}
-
-pub fn get_rustfs_bucket(bucket_name: &str) -> Result<Box<Bucket>, String> {
-    let (region, credentials) = region_y_credenciales()?;
-
-    let mut bucket = Bucket::new(bucket_name, region, credentials)
-        .map_err(|e| format!("Error inicializando bucket S3: {}", e))?;
-    bucket.set_path_style();
-    Ok(bucket)
 }
 
 /// Sanitiza un componente de ruta (nombre de cliente, registro patronal o revisión)
@@ -130,84 +51,6 @@ pub fn sanitize_path_component(input: &str) -> String {
     }
 }
 
-/// Verifica si el bucket "correciones" existe, y si no, lo crea
-pub fn ensure_bucket_exists() -> Result<(), String> {
-    let (region, credentials) = region_y_credenciales()?;
-
-    let mut bucket = Bucket::new(BUCKET_NAME, region.clone(), credentials.clone())
-        .map_err(|e| format!("Error inicializando bucket S3: {}", e))?;
-    bucket.set_path_style();
-
-    match bucket.exists() {
-        Ok(true) => Ok(()),
-        Ok(false) => {
-            log::info!("Bucket '{}' no existe en RustFS. Creándolo...", BUCKET_NAME);
-            let create_res = Bucket::create_with_path_style(
-                BUCKET_NAME,
-                region,
-                credentials,
-                BucketConfiguration::default(),
-            );
-            match create_res {
-                Ok(_) => {
-                    log::info!("Bucket '{}' creado exitosamente en RustFS.", BUCKET_NAME);
-                    Ok(())
-                }
-                Err(e) => {
-                    let err_str = e.to_string();
-                    if err_str.contains("BucketAlreadyOwnedByYou") || err_str.contains("BucketAlreadyExists") {
-                        Ok(())
-                    } else {
-                        Err(format!("Error creando bucket '{}': {}", BUCKET_NAME, err_str))
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            let err_str = e.to_string();
-            // Si el error indica que ya existe o no se pudo chequear exists, intentamos crear
-            let create_res = Bucket::create_with_path_style(
-                BUCKET_NAME,
-                region,
-                credentials,
-                BucketConfiguration::default(),
-            );
-            match create_res {
-                Ok(_) => Ok(()),
-                Err(ce) => {
-                    let ce_str = ce.to_string();
-                    if ce_str.contains("BucketAlreadyOwnedByYou") || ce_str.contains("BucketAlreadyExists") {
-                        Ok(())
-                    } else {
-                        Err(format!("Error verificando/creando bucket: {} / {}", err_str, ce_str))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Asegura la jerarquía de carpetas en RustFS:
-/// Correciones -> <Nombre del cliente> -> <Registro Patronal> -> <Revision> -> Cedulas_de_cuotas
-/// Correciones -> <Nombre del cliente> -> <Registro Patronal> -> <Revision> -> Nominas
-pub fn ensure_revision_structure(cliente: &str, rp: &str, revision: &str) -> Result<(), String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let clean_r = sanitize_path_component(revision);
-
-    let cedulas_keep = format!("{}/{}/{}/Cedulas_de_cuotas/.keep", clean_c, clean_rp, clean_r);
-    let nominas_keep = format!("{}/{}/{}/Nominas/.keep", clean_c, clean_rp, clean_r);
-
-    let _ = bucket.put_object(&cedulas_keep, b"");
-    let _ = bucket.put_object(&nominas_keep, b"");
-
-    Ok(())
-}
-
-/// Sube un archivo a RustFS bajo la estructura indicada
 /// Sanitiza una ruta relativa preservando subdirectorios (/), pero sanitizando cada componente
 pub fn sanitize_relative_path(input: &str) -> String {
     let normalized = input.replace('\\', "/");
@@ -215,67 +58,12 @@ pub fn sanitize_relative_path(input: &str) -> String {
         .split('/')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-        .map(|part| sanitize_path_component(part))
+        .map(sanitize_path_component)
         .collect();
     if parts.is_empty() {
         return "documento.pdf".to_string();
     }
     parts.join("/")
-}
-
-pub fn upload_file_to_rustfs(
-    cliente: &str,
-    rp: &str,
-    revision: &str,
-    subfolder: &str, // "Cedulas_de_cuotas" o "Nominas"
-    rel_path: &str,
-    data: &[u8],
-) -> Result<String, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let clean_r = sanitize_path_component(revision);
-    let clean_rel = sanitize_relative_path(rel_path);
-
-    let object_key = format!("{}/{}/{}/{}/{}", clean_c, clean_rp, clean_r, subfolder, clean_rel);
-
-    bucket
-        .put_object(&object_key, data)
-        .map_err(|e| format!("Error subiendo archivo a RustFS ({}): {}", object_key, e))?;
-
-    log::info!("Archivo subido a RustFS exitosamente: s3://{}/{}", BUCKET_NAME, object_key);
-    Ok(object_key)
-}
-
-/// Sube un archivo desde disco en streaming (multipart de 8 MiB), sin cargarlo completo en memoria.
-pub fn upload_path_to_rustfs(
-    cliente: &str,
-    rp: &str,
-    revision: &str,
-    subfolder: &str, // "Cedulas_de_cuotas" o "Nominas"
-    rel_path: &str,
-    local_path: &std::path::Path,
-) -> Result<String, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let clean_r = sanitize_path_component(revision);
-    let clean_rel = sanitize_relative_path(rel_path);
-
-    let object_key = format!("{}/{}/{}/{}/{}", clean_c, clean_rp, clean_r, subfolder, clean_rel);
-
-    let mut archivo = std::fs::File::open(local_path)
-        .map_err(|e| format!("Error abriendo archivo para RustFS ({}): {}", local_path.display(), e))?;
-    bucket
-        .put_object_stream(&mut archivo, &object_key)
-        .map_err(|e| format!("Error subiendo archivo a RustFS ({}): {}", object_key, e))?;
-
-    log::info!("Archivo subido a RustFS exitosamente: s3://{}/{}", BUCKET_NAME, object_key);
-    Ok(object_key)
 }
 
 pub fn is_trash_key(key: &str) -> bool {
@@ -288,9 +76,289 @@ pub fn is_staging_key(key: &str) -> bool {
     lower.starts_with(".staging_") || lower.contains("/.staging_")
 }
 
-/// Fase 2 (Staging en `rustfs`): Sube un archivo a un prefijo temporal `.staging_<batch_id>`
-/// dentro de la subcarpeta destino para mantener aislamiento hasta que la transacción de
-/// PostgreSQL haga `COMMIT`.
+/// Prefijo `<Cliente>/<RP>/<Revisión>/` con los componentes sanitizados.
+fn prefijo_revision(cliente: &str, rp: &str, revision: &str) -> String {
+    format!(
+        "{}/{}/{}/",
+        sanitize_path_component(cliente),
+        sanitize_path_component(rp),
+        sanitize_path_component(revision)
+    )
+}
+
+/// Categoría de `vault_objects` según la subcarpeta.
+fn categoria_de(subcarpeta: &str) -> &'static str {
+    let s = subcarpeta.to_lowercase();
+    if s.contains("nomina") {
+        CATEGORIA_NOMINAS
+    } else if s.contains("entregable") || s.contains("reporte") {
+        CATEGORIA_ENTREGABLES
+    } else {
+        CATEGORIA_CEDULAS
+    }
+}
+
+fn nombre_de(clave: &str) -> &str {
+    clave.rsplit('/').next().unwrap_or(clave)
+}
+
+fn err_bd(e: crate::db::local::Error) -> String {
+    crate::db::schema::format_pg_error(&e)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Núcleo: índice `vault_objects` + bytes cifrados. Recibe la conexión y la bóveda para poder probarse aparte.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Cifra `datos` en la bóveda y lo registra con `clave` (reemplaza el contenido si la clave ya existía).
+/// `estado` es `ACTIVO` (se sube en la siguiente sincronización) o `STAGED` (no se sube hasta promoverlo).
+pub fn guardar_objeto<C: GenericClient, R: Read>(
+    c: &mut C,
+    b: &Boveda,
+    clave: &str,
+    categoria: &str,
+    estado: &str,
+    datos: R,
+) -> Result<docu_local::boveda::ObjetoGuardado, String> {
+    let anterior: Option<Uuid> = c
+        .query_opt("SELECT id FROM vault_objects WHERE s3_key = $1", &[&clave])
+        .map_err(err_bd)?
+        .map(|f| f.get(0));
+    let id = Uuid::now_v7();
+    let g = b.guardar(&id, datos).map_err(|e| format!("No se pudo cifrar '{clave}' en la bóveda: {e}"))?;
+    let r = c.execute(
+        "INSERT INTO vault_objects (id, s3_key, categoria, sha256, size_bytes, nombre_original, estado, sync_state)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDIENTE_SUBIDA')
+         ON CONFLICT (s3_key) DO UPDATE SET id = excluded.id, categoria = excluded.categoria, sha256 = excluded.sha256,
+             size_bytes = excluded.size_bytes, nombre_original = excluded.nombre_original, estado = excluded.estado,
+             trash_s3_key = NULL, sync_state = 'PENDIENTE_SUBIDA', sync_attempts = 0, last_sync_error = NULL,
+             local_present = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+        &[&id, &clave, &categoria, &g.sha256, &(g.size_bytes as i64), &nombre_de(clave), &estado],
+    );
+    if let Err(e) = r {
+        let _ = b.eliminar(&id);
+        return Err(format!("No se pudo registrar '{clave}' en la bóveda: {}", err_bd(e)));
+    }
+    if let Some(viejo) = anterior {
+        let _ = b.eliminar(&viejo);
+    }
+    Ok(g)
+}
+
+/// Lee el contenido de `clave`. Si el archivo lo subió el otro equipo y aún no está aquí, lo baja con `remoto`.
+pub fn leer_objeto<C: GenericClient>(
+    c: &mut C,
+    b: &Boveda,
+    clave: &str,
+    remoto: &dyn Fn() -> Result<Box<dyn docu_local::remoto::AlmacenObjetos>, String>,
+) -> Result<Vec<u8>, String> {
+    let fila = c
+        .query_opt(
+            "SELECT id, local_present FROM vault_objects WHERE s3_key = $1 AND estado IN ('ACTIVO', 'STAGED', 'TRASH')",
+            &[&clave],
+        )
+        .map_err(err_bd)?
+        .ok_or_else(|| format!("No se encontró el archivo '{clave}' en este equipo."))?;
+    let (id, presente): (Uuid, bool) = (fila.get(0), fila.get(1));
+    if presente {
+        let datos = b.leer_bytes(&id).map_err(|e| format!("No se pudo descifrar '{clave}': {e}"))?;
+        return Ok(datos.to_vec());
+    }
+    let sin_bajar = |e: String| format!("El archivo '{clave}' aún no está en este equipo y no se pudo bajar del servidor: {e}");
+    let almacen = remoto().map_err(sin_bajar)?;
+    let datos = almacen.bajar(clave).map_err(|e| sin_bajar(e.to_string()))?;
+    let g = b.guardar_bytes(&id, &datos).map_err(|e| format!("No se pudo cifrar '{clave}': {e}"))?;
+    c.execute(
+        "UPDATE vault_objects SET sha256 = $2, size_bytes = $3, sync_state = 'SINCRONIZADO', local_present = 1,
+             remote_synced_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), last_sync_error = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = $1",
+        &[&id, &g.sha256, &(g.size_bytes as i64)],
+    )
+    .map_err(err_bd)?;
+    Ok(datos)
+}
+
+/// Archivos activos bajo `prefijo` (sin papelera, staging ni `.keep`).
+pub fn listar_objetos<C: GenericClient>(c: &mut C, prefijo: &str) -> Result<Vec<RustfsFileInfo>, String> {
+    let filas = c
+        .query(
+            "SELECT s3_key, size_bytes FROM vault_objects
+              WHERE estado = 'ACTIVO' AND substr(s3_key, 1, length($1)) = $1 ORDER BY s3_key",
+            &[&prefijo],
+        )
+        .map_err(err_bd)?;
+    Ok(filas
+        .into_iter()
+        .filter_map(|f| {
+            let key: String = f.get(0);
+            if docu_local::boveda::llave_ignorada(&key) {
+                return None;
+            }
+            let size: i64 = f.get(1);
+            let filename = key.strip_prefix(prefijo).unwrap_or(&key).to_string();
+            Some(RustfsFileInfo { key, filename, size: size.max(0) as u64 })
+        })
+        .collect())
+}
+
+/// Manda `clave` a la papelera en `destino`. Devuelve si había un archivo activo con esa clave.
+pub fn a_papelera<C: GenericClient>(c: &mut C, clave: &str, destino: &str) -> Result<bool, String> {
+    // Si ya hay algo en ese lugar de la papelera (se borró antes otro con el mismo nombre), se distingue.
+    let ocupado = c
+        .query_opt("SELECT 1 FROM vault_objects WHERE s3_key = $1", &[&destino])
+        .map_err(err_bd)?
+        .is_some();
+    let destino = if ocupado { format!("{destino}~{}", Uuid::now_v7().simple()) } else { destino.to_string() };
+    let n = c
+        .execute(
+            "UPDATE vault_objects SET estado = 'TRASH', trash_s3_key = s3_key, s3_key = $1,
+                 sync_state = 'PENDIENTE_TRASH', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+              WHERE s3_key = $2 AND estado = 'ACTIVO'",
+            &[&destino, &clave],
+        )
+        .map_err(err_bd)?;
+    Ok(n > 0)
+}
+
+/// Manda a la papelera los archivos activos bajo `prefijo`; `destino` da la ubicación de cada uno.
+fn prefijo_a_papelera<C: GenericClient>(c: &mut C, prefijo: &str, destino: impl Fn(&str) -> String) -> Result<usize, String> {
+    let mut n = 0;
+    for f in listar_objetos(c, prefijo)? {
+        if a_papelera(c, &f.key, &destino(&f.key))? {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Promueve un objeto `STAGED` a su clave final. Idempotente: si el staging ya no está pero el final sí, `Ok`.
+pub fn promover_objeto<C: GenericClient>(c: &mut C, b: &Boveda, staging: &str, final_: &str) -> Result<(), String> {
+    let id: Option<Uuid> = c
+        .query_opt("SELECT id FROM vault_objects WHERE s3_key = $1 AND estado = 'STAGED'", &[&staging])
+        .map_err(err_bd)?
+        .map(|f| f.get(0));
+    let Some(id) = id else {
+        return if existe_objeto(c, final_)? {
+            Ok(())
+        } else {
+            Err(format!("No se puede promover: ni staging ({staging}) ni final ({final_}) existen"))
+        };
+    };
+    // Un archivo previo con la misma clave final se reemplaza (su copia cifrada se borra al terminar).
+    let previo: Option<Uuid> = c
+        .query_opt("SELECT id FROM vault_objects WHERE s3_key = $1", &[&final_])
+        .map_err(err_bd)?
+        .map(|f| f.get(0));
+    if let Some(p) = previo {
+        c.execute("DELETE FROM vault_objects WHERE id = $1", &[&p]).map_err(err_bd)?;
+    }
+    c.execute(
+        "UPDATE vault_objects SET s3_key = $2, nombre_original = $3, estado = 'ACTIVO', sync_state = 'PENDIENTE_SUBIDA',
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = $1",
+        &[&id, &final_, &nombre_de(final_)],
+    )
+    .map_err(err_bd)?;
+    if let Some(p) = previo {
+        let _ = b.eliminar(&p);
+    }
+    Ok(())
+}
+
+/// Indica si hay un archivo activo (o en staging) con esa clave.
+pub fn existe_objeto<C: GenericClient>(c: &mut C, clave: &str) -> Result<bool, String> {
+    Ok(c
+        .query_opt("SELECT 1 FROM vault_objects WHERE s3_key = $1 AND estado IN ('ACTIVO', 'STAGED')", &[&clave])
+        .map_err(err_bd)?
+        .is_some())
+}
+
+/// Descarta `clave`: si nunca llegó al servidor se borra aquí; si ya está en RustFS se marca para borrarla allá.
+pub fn descartar_objeto<C: GenericClient>(c: &mut C, b: &Boveda, clave: &str) -> Result<(), String> {
+    let fila = c
+        .query_opt("SELECT id, estado, remote_synced_at IS NULL FROM vault_objects WHERE s3_key = $1", &[&clave])
+        .map_err(err_bd)?;
+    let Some(f) = fila else { return Ok(()) };
+    let (id, estado, nunca_subido): (Uuid, String, bool) = (f.get(0), f.get(1), f.get(2));
+    if estado == "STAGED" || nunca_subido {
+        c.execute("DELETE FROM vault_objects WHERE id = $1", &[&id]).map_err(err_bd)?;
+        let _ = b.eliminar(&id);
+    } else {
+        c.execute(
+            "UPDATE vault_objects SET estado = 'ELIMINADO', sync_state = 'PENDIENTE_BORRADO',
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = $1",
+            &[&id],
+        )
+        .map_err(err_bd)?;
+    }
+    Ok(())
+}
+
+/// Borra los objetos `STAGED` bajo `prefijo` (rollback de una carga). Devuelve cuántos.
+fn descartar_staging<C: GenericClient>(c: &mut C, b: &Boveda, prefijo: &str) -> Result<usize, String> {
+    let filas = c
+        .query(
+            "SELECT id FROM vault_objects WHERE estado = 'STAGED' AND substr(s3_key, 1, length($1)) = $1",
+            &[&prefijo],
+        )
+        .map_err(err_bd)?;
+    let ids: Vec<Uuid> = filas.iter().map(|f| f.get(0)).collect();
+    for id in &ids {
+        c.execute("DELETE FROM vault_objects WHERE id = $1", &[id]).map_err(err_bd)?;
+        let _ = b.eliminar(id);
+    }
+    Ok(ids.len())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Interfaz de la app (misma firma de siempre), con la base y la bóveda del perfil.
+// ---------------------------------------------------------------------------------------------------------------
+
+fn con_boveda<T>(f: impl FnOnce(&mut crate::db::local::PooledClient, &Boveda) -> Result<T, String>) -> Result<T, String> {
+    let b = crate::db::client::boveda()?;
+    let mut c = crate::db::client::create_client().map_err(|e| format!("No se pudo abrir la base local: {e}"))?;
+    f(&mut c, &b.boveda)
+}
+
+/// Conexión a RustFS para bajar en el momento un archivo que aún no está en este equipo.
+fn almacen_remoto() -> Result<Box<dyn docu_local::remoto::AlmacenObjetos>, String> {
+    let b = crate::db::client::boveda()?;
+    let cfg = docu_local::config::leer_config_remota_perfil(&b.rutas, &b.dek)
+        .map_err(|e| format!("No se pudo leer la conexión al servidor: {e}"))?;
+    let a = docu_local::remoto::AlmacenS3::new(&cfg).map_err(|e| format!("No se pudo conectar a RustFS: {e}"))?;
+    Ok(Box::new(a))
+}
+
+pub fn upload_file_to_rustfs(
+    cliente: &str,
+    rp: &str,
+    revision: &str,
+    subfolder: &str, // "Cedulas_de_cuotas", "Nominas" o "Entregables"
+    rel_path: &str,
+    data: &[u8],
+) -> Result<String, String> {
+    let clave = format!("{}{}/{}", prefijo_revision(cliente, rp, revision), subfolder, sanitize_relative_path(rel_path));
+    con_boveda(|c, b| guardar_objeto(c, b, &clave, categoria_de(subfolder), "ACTIVO", data))?;
+    log::info!("Archivo guardado en la bóveda: {clave}");
+    Ok(clave)
+}
+
+/// Guarda un archivo desde disco en la bóveda (cifra en flujo, sin cargarlo completo en memoria).
+pub fn upload_path_to_rustfs(
+    cliente: &str,
+    rp: &str,
+    revision: &str,
+    subfolder: &str,
+    rel_path: &str,
+    local_path: &Path,
+) -> Result<String, String> {
+    let clave = format!("{}{}/{}", prefijo_revision(cliente, rp, revision), subfolder, sanitize_relative_path(rel_path));
+    let archivo = fs::File::open(local_path).map_err(|e| format!("Error abriendo {}: {e}", local_path.display()))?;
+    con_boveda(|c, b| guardar_objeto(c, b, &clave, categoria_de(subfolder), "ACTIVO", std::io::BufReader::new(archivo)))?;
+    log::info!("Archivo guardado en la bóveda: {clave}");
+    Ok(clave)
+}
+
+/// Prepara un archivo en staging (`.staging_<lote>/`) hasta que la transacción de la base confirme la carga.
 pub fn upload_staging_file_to_rustfs(
     cliente: &str,
     rp: &str,
@@ -300,34 +368,18 @@ pub fn upload_staging_file_to_rustfs(
     rel_path: &str,
     data: &[u8],
 ) -> Result<String, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let clean_r = sanitize_path_component(revision);
-    let clean_batch = sanitize_path_component(batch_id);
-    let clean_rel = sanitize_relative_path(rel_path);
-
-    let staging_key = format!(
-        "{}/{}/{}/{}/.staging_{}/{}",
-        clean_c, clean_rp, clean_r, subfolder, clean_batch, clean_rel
+    let clave = format!(
+        "{}{}/.staging_{}/{}",
+        prefijo_revision(cliente, rp, revision),
+        subfolder,
+        sanitize_path_component(batch_id),
+        sanitize_relative_path(rel_path)
     );
-
-    bucket
-        .put_object(&staging_key, data)
-        .map_err(|e| format!("Error subiendo archivo staging a RustFS ({}): {}", staging_key, e))?;
-
-    log::info!(
-        "Archivo preparado en staging de RustFS: s3://{}/{}",
-        BUCKET_NAME,
-        staging_key
-    );
-    Ok(staging_key)
+    con_boveda(|c, b| guardar_objeto(c, b, &clave, categoria_de(subfolder), "STAGED", data))?;
+    Ok(clave)
 }
 
-/// Fase 4A (Commit en `rustfs`): Promueve todos los archivos desde `.staging_<batch_id>/...`
-/// hacia su ubicación definitiva `<Anio>/<Mes>/<Archivo>` y limpia el directorio de staging.
+/// Promueve todos los archivos de `.staging_<lote>/` a su ubicación definitiva.
 pub fn commit_staging_files_in_rustfs(
     cliente: &str,
     rp: &str,
@@ -335,86 +387,25 @@ pub fn commit_staging_files_in_rustfs(
     subfolder: &str,
     batch_id: &str,
 ) -> Result<usize, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let clean_r = sanitize_path_component(revision);
-    let clean_batch = sanitize_path_component(batch_id);
-
-    let staging_prefix = format!(
-        "{}/{}/{}/{}/.staging_{}/",
-        clean_c, clean_rp, clean_r, subfolder, clean_batch
-    );
-    let base_prefix = format!("{}/{}/{}/{}/", clean_c, clean_rp, clean_r, subfolder);
-
-    let list_res = bucket
-        .list(staging_prefix.clone(), None)
-        .map_err(|e| format!("Error listando staging en RustFS ({}): {}", staging_prefix, e))?;
-
-    let mut staged_keys = Vec::new();
-    for page in list_res {
-        for obj in page.contents {
-            if !obj.key.ends_with('/') {
-                staged_keys.push(obj.key);
-            }
+    let base = format!("{}{}/", prefijo_revision(cliente, rp, revision), subfolder);
+    let staging = format!("{base}.staging_{}/", sanitize_path_component(batch_id));
+    con_boveda(|c, b| {
+        let filas = c
+            .query(
+                "SELECT s3_key FROM vault_objects WHERE estado = 'STAGED' AND substr(s3_key, 1, length($1)) = $1",
+                &[&staging],
+            )
+            .map_err(err_bd)?;
+        let claves: Vec<String> = filas.iter().map(|f| f.get(0)).collect();
+        for clave in &claves {
+            let rel = clave.strip_prefix(&staging).unwrap_or(clave);
+            promover_objeto(c, b, clave, &format!("{base}{rel}"))?;
         }
-    }
-
-    let mut promoted_keys: Vec<String> = Vec::new();
-    for src_key in &staged_keys {
-        let rel = match src_key.strip_prefix(&staging_prefix) {
-            Some(r) if !r.is_empty() => r,
-            _ => continue,
-        };
-        let final_key = format!("{}{}", base_prefix, rel);
-
-        let res = match bucket.get_object(src_key) {
-            Ok(r) if r.status_code() == 200 => r,
-            Ok(r) => {
-                for pk in &promoted_keys {
-                    let _ = bucket.delete_object(pk);
-                }
-                return Err(format!(
-                    "Código HTTP {} leyendo objeto staging en RustFS ({})",
-                    r.status_code(),
-                    src_key
-                ));
-            }
-            Err(e) => {
-                for pk in &promoted_keys {
-                    let _ = bucket.delete_object(pk);
-                }
-                return Err(format!(
-                    "Error leyendo objeto staging en RustFS ({}): {}",
-                    src_key, e
-                ));
-            }
-        };
-
-        if let Err(e) = bucket.put_object(&final_key, res.bytes()) {
-            for pk in &promoted_keys {
-                let _ = bucket.delete_object(pk);
-            }
-            return Err(format!(
-                "Error promoviendo archivo definitivo en RustFS ({}): {}",
-                final_key, e
-            ));
-        }
-
-        promoted_keys.push(final_key);
-    }
-
-    for src_key in &staged_keys {
-        let _ = bucket.delete_object(src_key);
-    }
-
-    Ok(promoted_keys.len())
+        Ok(claves.len())
+    })
 }
 
-/// Fase 4B (Rollback en `rustfs`): Elimina inmediatamente cualquier archivo temporal o parcial
-/// creado bajo `.staging_<batch_id>/...` cuando ocurre un error en la base de datos o en el sistema.
+/// Descarta los archivos de `.staging_<lote>/` (error en la base o en la carga).
 pub fn rollback_staging_files_in_rustfs(
     cliente: &str,
     rp: &str,
@@ -422,371 +413,99 @@ pub fn rollback_staging_files_in_rustfs(
     subfolder: &str,
     batch_id: &str,
 ) -> Result<usize, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let clean_r = sanitize_path_component(revision);
-    let clean_batch = sanitize_path_component(batch_id);
-
-    let staging_prefix = format!(
-        "{}/{}/{}/{}/.staging_{}/",
-        clean_c, clean_rp, clean_r, subfolder, clean_batch
-    );
-
-    let list_res = bucket
-        .list(staging_prefix.clone(), None)
-        .map_err(|e| format!("Error listando staging para rollback en RustFS ({}): {}", staging_prefix, e))?;
-
-    let mut deleted = 0usize;
-    for page in list_res {
-        for obj in page.contents {
-            if bucket.delete_object(&obj.key).is_ok() {
-                deleted += 1;
-            }
-        }
-    }
-
-    log::warn!(
-        "Rollback de staging ejecutado en RustFS ({}): {} objetos temporales eliminados.",
-        staging_prefix,
-        deleted
-    );
-    Ok(deleted)
+    let staging =
+        format!("{}{}/.staging_{}/", prefijo_revision(cliente, rp, revision), subfolder, sanitize_path_component(batch_id));
+    let n = con_boveda(|c, b| descartar_staging(c, b, &staging))?;
+    log::warn!("Rollback de staging en la bóveda ({staging}): {n} archivos descartados.");
+    Ok(n)
 }
 
-/// Lista los archivos en RustFS bajo la carpeta dada (recursivo, preservando subcarpetas pero omitiendo "Trash" y ".staging_")
-pub fn list_rustfs_files(
-    cliente: &str,
-    rp: &str,
-    revision: &str,
-    subfolder: &str,
-) -> Result<Vec<RustfsFileInfo>, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let clean_r = sanitize_path_component(revision);
-
-    let prefix = format!("{}/{}/{}/{}/", clean_c, clean_rp, clean_r, subfolder);
-
-    let mut results = Vec::new();
-    let list_res = bucket
-        .list(prefix.clone(), None)
-        .map_err(|e| format!("Error listando archivos en RustFS con prefijo {}: {}", prefix, e))?;
-
-    for list_page in list_res {
-        for obj in list_page.contents {
-            if obj.key.ends_with("/.keep") || obj.key.ends_with('/') {
-                continue;
-            }
-            if is_trash_key(&obj.key) || is_staging_key(&obj.key) {
-                continue;
-            }
-            let rel = obj.key.strip_prefix(&prefix).unwrap_or(&obj.key);
-            if rel.is_empty() || rel == ".keep" {
-                continue;
-            }
-
-            results.push(RustfsFileInfo {
-                key: obj.key.clone(),
-                filename: rel.to_string(),
-                size: obj.size,
-            });
-        }
-    }
-
-    Ok(results)
+/// Lista los archivos de la subcarpeta (recursivo, sin papelera ni staging).
+pub fn list_rustfs_files(cliente: &str, rp: &str, revision: &str, subfolder: &str) -> Result<Vec<RustfsFileInfo>, String> {
+    let prefijo = format!("{}{}/", prefijo_revision(cliente, rp, revision), subfolder);
+    con_boveda(|c, _| listar_objetos(c, &prefijo))
 }
 
-/// Mueve un archivo dentro de RustFS hacia la subcarpeta "Trash":
-/// Correciones -> <Nombre del cliente> -> <Registro Patronal> -> <Revision> -> <Subcarpeta> -> Trash -> <Archivo>
-pub fn move_file_to_trash(
-    cliente: &str,
-    rp: &str,
-    revision: &str,
-    subfolder: &str,
-    filename: &str,
-) -> Result<String, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let clean_r = sanitize_path_component(revision);
-    let clean_fn = sanitize_path_component(filename);
-
-    let expected_src_key = format!("{}/{}/{}/{}/{}", clean_c, clean_rp, clean_r, subfolder, clean_fn);
-    let expected_dst_key = format!("{}/{}/{}/{}/Trash/{}", clean_c, clean_rp, clean_r, subfolder, clean_fn);
-
-    let mut actual_src_key = expected_src_key.clone();
-    let mut actual_dst_key = expected_dst_key.clone();
-    let mut file_data: Option<Vec<u8>> = None;
-
-    if let Ok(res) = bucket.get_object(&expected_src_key) {
-        if res.status_code() == 200 {
-            file_data = Some(res.bytes().to_vec());
-        }
-    }
-
-    if file_data.is_none() {
-        // Fallback: buscar dentro de la subcarpeta de esta revisión específica
-        let search_prefix = format!("{}/{}/{}/{}/", clean_c, clean_rp, clean_r, subfolder);
-        if let Ok(all_pages) = bucket.list(search_prefix, None) {
-            'outer: for page in all_pages {
-                for obj in page.contents {
-                    let k = &obj.key;
-                    if !is_trash_key(k) && (k.ends_with(&clean_fn) || k.ends_with(filename)) {
-                        if let Ok(res) = bucket.get_object(k) {
-                            if res.status_code() == 200 {
-                                actual_src_key = k.clone();
-                                let target_needle = format!("/{}/", subfolder);
-                                let target_replacement = format!("/{}/Trash/", subfolder);
-                                actual_dst_key = k.replacen(&target_needle, &target_replacement, 1);
-                                file_data = Some(res.bytes().to_vec());
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let bytes = match file_data {
-        Some(b) => b,
-        None => {
-            return Err(format!(
-                "No se encontró el archivo '{}' en RustFS bajo {}/{}/{}/{}",
-                filename, clean_c, clean_rp, clean_r, subfolder
-            ));
-        }
-    };
-
-    // Subir a la carpeta Trash
-    bucket
-        .put_object(&actual_dst_key, &bytes)
-        .map_err(|e| format!("Error guardando archivo en Trash de RustFS ({}): {}", actual_dst_key, e))?;
-
-    // Eliminar de la carpeta original
-    bucket
-        .delete_object(&actual_src_key)
-        .map_err(|e| format!("Error eliminando archivo original en RustFS ({}): {}", actual_src_key, e))?;
-
-    log::info!(
-        "Archivo movido a Trash en RustFS exitosamente: {} -> {}",
-        actual_src_key, actual_dst_key
-    );
-
-    Ok(actual_dst_key)
+/// Manda un archivo a la papelera de su subcarpeta: `.../<Subcarpeta>/Trash/<archivo>`. Si no está en la ruta
+/// esperada, se busca por nombre dentro de la subcarpeta de la revisión.
+pub fn move_file_to_trash(cliente: &str, rp: &str, revision: &str, subfolder: &str, filename: &str) -> Result<String, String> {
+    let carpeta = format!("{}{}/", prefijo_revision(cliente, rp, revision), subfolder);
+    let esperada = format!("{carpeta}{}", sanitize_path_component(filename));
+    con_boveda(|c, _| {
+        let clave = if existe_objeto(c, &esperada)? {
+            esperada.clone()
+        } else {
+            let limpio = sanitize_path_component(filename);
+            listar_objetos(c, &carpeta)?
+                .into_iter()
+                .find(|f| f.key.ends_with(&limpio) || f.key.ends_with(filename))
+                .map(|f| f.key)
+                .ok_or_else(|| format!("No se encontró el archivo '{filename}' en {carpeta}"))?
+        };
+        let destino = clave.replacen(&format!("/{subfolder}/"), &format!("/{subfolder}/Trash/"), 1);
+        a_papelera(c, &clave, &destino)?;
+        log::info!("Archivo a la papelera: {clave} -> {destino}");
+        Ok(destino)
+    })
 }
 
-/// Mueve todos los archivos de una subcarpeta en RustFS a su respectiva subcarpeta "Trash",
-/// conservando su estructura interna y eliminándolos de la ubicación activa.
-pub fn move_all_files_to_trash(
-    cliente: &str,
-    rp: &str,
-    revision: &str,
-    subfolder: &str,
-) -> Result<usize, String> {
-    let files = list_rustfs_files(cliente, rp, revision, subfolder)?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-    let mut moved_count = 0;
-
-    for f in files {
-        let actual_src_key = f.key;
-        let target_needle = format!("/{}/", subfolder);
-        let target_replacement = format!("/{}/Trash/", subfolder);
-        let actual_dst_key = actual_src_key.replacen(&target_needle, &target_replacement, 1);
-
-        if let Ok(res) = bucket.get_object(&actual_src_key) {
-            if res.status_code() == 200 {
-                let bytes = res.bytes();
-                if bucket.put_object(&actual_dst_key, bytes).is_ok() {
-                    let _ = bucket.delete_object(&actual_src_key);
-                    moved_count += 1;
-                    log::info!("Archivo movido a Trash en RustFS: {} -> {}", actual_src_key, actual_dst_key);
-                }
-            }
-        }
-    }
-    Ok(moved_count)
+/// Manda a la papelera todos los archivos de una subcarpeta, conservando su estructura interna.
+pub fn move_all_files_to_trash(cliente: &str, rp: &str, revision: &str, subfolder: &str) -> Result<usize, String> {
+    let prefijo = format!("{}{}/", prefijo_revision(cliente, rp, revision), subfolder);
+    con_boveda(|c, _| {
+        prefijo_a_papelera(c, &prefijo, |k| k.replacen(&format!("/{subfolder}/"), &format!("/{subfolder}/Trash/"), 1))
+    })
 }
 
-/// Mueve todos los archivos de un cliente a la carpeta "Trash" en la raíz del bucket:
-/// <Cliente>/... -> Trash/<Cliente>/...
+/// Cliente completo a la papelera: `<Cliente>/... -> Trash/<Cliente>/...`.
 pub fn move_client_to_trash(cliente: &str) -> Result<usize, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-    let clean_c = sanitize_path_component(cliente);
-    let prefix = format!("{}/", clean_c);
-
-    let list_res = bucket
-        .list(prefix.clone(), None)
-        .map_err(|e| format!("Error listando archivos para mover cliente a Trash: {}", e))?;
-
-    let mut moved_count = 0;
-    for list_page in list_res {
-        for obj in list_page.contents {
-            if obj.key.to_lowercase().starts_with("trash/") {
-                continue;
-            }
-            let actual_src_key = obj.key;
-            let actual_dst_key = format!("Trash/{}", actual_src_key);
-
-            if let Ok(res) = bucket.get_object(&actual_src_key) {
-                if res.status_code() == 200 {
-                    let bytes = res.bytes();
-                    if bucket.put_object(&actual_dst_key, bytes).is_ok() {
-                        let _ = bucket.delete_object(&actual_src_key);
-                        moved_count += 1;
-                        log::info!("Cliente movido a Trash en RustFS: {} -> {}", actual_src_key, actual_dst_key);
-                    }
-                }
-            }
-        }
-    }
-    Ok(moved_count)
+    let prefijo = format!("{}/", sanitize_path_component(cliente));
+    con_boveda(|c, _| prefijo_a_papelera(c, &prefijo, |k| format!("Trash/{k}")))
 }
 
-/// Mueve todos los archivos de un Registro Patronal a la carpeta "Trash" dentro del cliente:
-/// <Cliente>/<RP>/... -> <Cliente>/Trash/<RP>/...
+/// Registro patronal a la papelera del cliente: `<Cliente>/<RP>/... -> <Cliente>/Trash/<RP>/...`.
 pub fn move_rp_to_trash(cliente: &str, rp: &str) -> Result<usize, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let prefix = format!("{}/{}/", clean_c, clean_rp);
-
-    let list_res = bucket
-        .list(prefix.clone(), None)
-        .map_err(|e| format!("Error listando archivos para mover RP a Trash: {}", e))?;
-
-    let mut moved_count = 0;
-    for list_page in list_res {
-        for obj in list_page.contents {
-            if is_trash_key(&obj.key) {
-                continue;
-            }
-            let actual_src_key = obj.key;
-            let rel = match actual_src_key.strip_prefix(&format!("{}/", clean_c)) {
-                Some(r) => r,
-                None => continue,
-            };
-            let actual_dst_key = format!("{}/Trash/{}", clean_c, rel);
-
-            if let Ok(res) = bucket.get_object(&actual_src_key) {
-                if res.status_code() == 200 {
-                    let bytes = res.bytes();
-                    if bucket.put_object(&actual_dst_key, bytes).is_ok() {
-                        let _ = bucket.delete_object(&actual_src_key);
-                        moved_count += 1;
-                        log::info!("RP movido a Trash en RustFS: {} -> {}", actual_src_key, actual_dst_key);
-                    }
-                }
-            }
-        }
-    }
-    Ok(moved_count)
+    let cl = sanitize_path_component(cliente);
+    let prefijo = format!("{cl}/{}/", sanitize_path_component(rp));
+    con_boveda(|c, _| {
+        prefijo_a_papelera(c, &prefijo, |k| format!("{cl}/Trash/{}", k.strip_prefix(&format!("{cl}/")).unwrap_or(k)))
+    })
 }
 
-/// Mueve todos los archivos de una Revisión a la carpeta "Trash" dentro de su RP:
-/// <Cliente>/<RP>/<Revision>/... -> <Cliente>/<RP>/Trash/<Revision>/...
+/// Revisión a la papelera de su RP: `<Cliente>/<RP>/<Revisión>/... -> <Cliente>/<RP>/Trash/<Revisión>/...`.
 pub fn move_revision_to_trash(cliente: &str, rp: &str, revision: &str) -> Result<usize, String> {
-    ensure_bucket_exists()?;
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-    let clean_c = sanitize_path_component(cliente);
-    let clean_rp = sanitize_path_component(rp);
-    let clean_r = sanitize_path_component(revision);
-    let prefix = format!("{}/{}/{}/", clean_c, clean_rp, clean_r);
-
-    let list_res = bucket
-        .list(prefix.clone(), None)
-        .map_err(|e| format!("Error listando archivos para mover revisión a Trash: {}", e))?;
-
-    let mut moved_count = 0;
-    for list_page in list_res {
-        for obj in list_page.contents {
-            if is_trash_key(&obj.key) {
-                continue;
-            }
-            let actual_src_key = obj.key;
-            let rel = match actual_src_key.strip_prefix(&format!("{}/{}/", clean_c, clean_rp)) {
-                Some(r) => r,
-                None => continue,
-            };
-            let actual_dst_key = format!("{}/{}/Trash/{}", clean_c, clean_rp, rel);
-
-            if let Ok(res) = bucket.get_object(&actual_src_key) {
-                if res.status_code() == 200 {
-                    let bytes = res.bytes();
-                    if bucket.put_object(&actual_dst_key, bytes).is_ok() {
-                        let _ = bucket.delete_object(&actual_src_key);
-                        moved_count += 1;
-                        log::info!("Revisión movida a Trash en RustFS: {} -> {}", actual_src_key, actual_dst_key);
-                    }
-                }
-            }
-        }
-    }
-    Ok(moved_count)
+    let base = format!("{}/{}/", sanitize_path_component(cliente), sanitize_path_component(rp));
+    let prefijo = prefijo_revision(cliente, rp, revision);
+    con_boveda(|c, _| prefijo_a_papelera(c, &prefijo, |k| format!("{base}Trash/{}", k.strip_prefix(&base).unwrap_or(k))))
 }
 
-/// Alcance de eliminación segura hacia la papelera (`Trash`) en RustFS (`correcciones`).
+/// Alcance de eliminación segura hacia la papelera (`Trash`).
 #[derive(Debug, Clone)]
 pub enum TrashScope<'a> {
-    /// Mueve toda la carpeta del cliente a `/correcciones/Trash/<Nombre_Empresa>/`
+    /// Todo el cliente a `Trash/<Nombre_Empresa>/`
     Cliente { cliente: &'a str },
-    /// Mueve el Registro Patronal a `/correcciones/<Nombre_Empresa>/Trash/<Registro_Patronal>/`
+    /// El registro patronal a `<Nombre_Empresa>/Trash/<Registro_Patronal>/`
     RegistroPatronal { cliente: &'a str, rp: &'a str },
-    /// Mueve la revisión a `/correcciones/<Nombre_Empresa>/<Registro_Patronal>/Trash/<Nombre_Revision>/`
-    Revision {
-        cliente: &'a str,
-        rp: &'a str,
-        revision: &'a str,
-    },
-    /// Mueve todas las Cédulas de Cuotas de una revisión a:
-    /// `/correcciones/<Nombre_Empresa>/<Registro_Patronal>/<Nombre_Revision>/Cedulas_de_cuotas/Trash/`
-    CedulasRevision {
-        cliente: &'a str,
-        rp: &'a str,
-        revision: &'a str,
-    },
-    /// Mueve un archivo individual de una categoría (p. ej. `"Cedulas_de_cuotas"`) a su `Trash/`
-    ArchivoCategoria {
-        cliente: &'a str,
-        rp: &'a str,
-        revision: &'a str,
-        categoria: &'a str,
-        filename: &'a str,
-    },
+    /// La revisión a `<Nombre_Empresa>/<Registro_Patronal>/Trash/<Nombre_Revision>/`
+    Revision { cliente: &'a str, rp: &'a str, revision: &'a str },
+    /// Todas las cédulas de una revisión a `.../Cedulas_de_cuotas/Trash/`
+    CedulasRevision { cliente: &'a str, rp: &'a str, revision: &'a str },
+    /// Un archivo de una categoría (p. ej. `"Cedulas_de_cuotas"`) a su `Trash/`
+    ArchivoCategoria { cliente: &'a str, rp: &'a str, revision: &'a str, categoria: &'a str, filename: &'a str },
 }
 
-/// Punto de entrada unificado para borrado seguro en RustFS (`Trash`).
-/// Garantiza que ningún archivo sea destruido directamente, reubicándolo en su carpeta `Trash` correspondiente.
+/// Punto de entrada unificado para borrado seguro: ningún archivo se destruye, se manda a su papelera.
 pub fn move_to_trash(scope: TrashScope<'_>) -> Result<usize, String> {
     match scope {
         TrashScope::Cliente { cliente } => move_client_to_trash(cliente),
         TrashScope::RegistroPatronal { cliente, rp } => move_rp_to_trash(cliente, rp),
-        TrashScope::Revision {
-            cliente,
-            rp,
-            revision,
-        } => move_revision_to_trash(cliente, rp, revision),
-        TrashScope::CedulasRevision {
-            cliente,
-            rp,
-            revision,
-        } => move_all_files_to_trash(cliente, rp, revision, "Cedulas_de_cuotas"),
-        TrashScope::ArchivoCategoria {
-            cliente,
-            rp,
-            revision,
-            categoria,
-            filename,
-        } => move_file_to_trash(cliente, rp, revision, categoria, filename).map(|_| 1),
+        TrashScope::Revision { cliente, rp, revision } => move_revision_to_trash(cliente, rp, revision),
+        TrashScope::CedulasRevision { cliente, rp, revision } => {
+            move_all_files_to_trash(cliente, rp, revision, "Cedulas_de_cuotas")
+        }
+        TrashScope::ArchivoCategoria { cliente, rp, revision, categoria, filename } => {
+            move_file_to_trash(cliente, rp, revision, categoria, filename).map(|_| 1)
+        }
     }
 }
 
@@ -797,13 +516,8 @@ pub fn move_local_path_to_trash(src: &Path, trash_dir: &Path) -> Result<PathBuf,
     if !src.exists() {
         return Err(format!("La ruta de origen no existe: {}", src.display()));
     }
-    fs::create_dir_all(trash_dir).map_err(|e| {
-        format!(
-            "No se pudo crear el directorio Trash ({}): {}",
-            trash_dir.display(),
-            e
-        )
-    })?;
+    fs::create_dir_all(trash_dir)
+        .map_err(|e| format!("No se pudo crear el directorio Trash ({}): {}", trash_dir.display(), e))?;
 
     let file_name = src
         .file_name()
@@ -813,43 +527,26 @@ pub fn move_local_path_to_trash(src: &Path, trash_dir: &Path) -> Result<PathBuf,
     if fs::rename(src, &dst).is_err() {
         if src.is_file() {
             fs::copy(src, &dst).map_err(|e| {
-                format!(
-                    "Error copiando archivo hacia Trash ({} -> {}): {}",
-                    src.display(),
-                    dst.display(),
-                    e
-                )
+                format!("Error copiando archivo hacia Trash ({} -> {}): {}", src.display(), dst.display(), e)
             })?;
             fs::remove_file(src).map_err(|e| {
-                format!(
-                    "Error removiendo archivo original tras copia a Trash ({}): {}",
-                    src.display(),
-                    e
-                )
+                format!("Error removiendo archivo original tras copia a Trash ({}): {}", src.display(), e)
             })?;
         } else {
-            return Err(format!(
-                "No se pudo mover el directorio hacia Trash ({} -> {})",
-                src.display(),
-                dst.display()
-            ));
+            return Err(format!("No se pudo mover el directorio hacia Trash ({} -> {})", src.display(), dst.display()));
         }
     }
 
     Ok(dst)
 }
 
-/// Descarga un archivo de RustFS por su key
+/// Contenido de un archivo por su clave (descifrado; lo baja del servidor si aún no está en este equipo).
 pub fn download_rustfs_file(key: &str) -> Result<Vec<u8>, String> {
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-    let response = bucket
-        .get_object(key)
-        .map_err(|e| format!("Error descargando archivo de RustFS ({}): {}", key, e))?;
-    Ok(response.bytes().to_vec())
+    con_boveda(|c, b| leer_objeto(c, b, key, &almacen_remoto))
 }
 
-/// Sincroniza y descarga las cédulas desde RustFS hacia un directorio local de caché,
-/// generando los `CedulaFileCardInfo` correspondientes para restaurar la vista de archivos analizados.
+/// Descifra las cédulas de la revisión en `cache_dir` (dentro de los temporales protegidos del perfil, ver
+/// [`crate::temporales`]) y genera sus `CedulaFileCardInfo` para restaurar la vista de archivos analizados.
 pub fn sync_and_load_cedulas_view_files(
     cliente: &str,
     rp: &str,
@@ -870,26 +567,17 @@ pub fn sync_and_load_cedulas_view_files(
         if let Some(parent) = local_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-
-        let mut download_needed = true;
-        if local_path.exists() {
-            if let Ok(meta) = fs::metadata(&local_path) {
-                if meta.len() == f.size {
-                    download_needed = false;
-                }
-            }
-        }
-
-        if download_needed {
+        let vigente = f.size > 0 && fs::metadata(&local_path).map(|m| m.len() == f.size).unwrap_or(false);
+        if !vigente {
             match download_rustfs_file(&f.key) {
                 Ok(bytes) => {
                     if let Err(e) = fs::write(&local_path, bytes) {
-                        log::error!("Error escribiendo caché local de {}: {}", f.filename, e);
+                        log::error!("Error escribiendo el temporal de {}: {}", f.filename, e);
                         continue;
                     }
                 }
                 Err(e) => {
-                    log::error!("Error descargando {} desde RustFS: {}", f.key, e);
+                    log::error!("Error leyendo {} de la bóveda: {}", f.key, e);
                     continue;
                 }
             }
@@ -909,49 +597,23 @@ pub fn sync_and_load_cedulas_view_files(
     Ok(cards)
 }
 
-/// Sincroniza todas las revisiones y registros patronales existentes en la base de datos
-/// para asegurar que tengan su jerarquía de carpetas en RustFS
-pub fn ensure_all_existing_structures_in_rustfs(pool: &DbPool) {
-    let mut client = match pool.get() {
-        Ok(c) => c,
-        Err(e) => {
-            log::warn!("No se pudo conectar a la base de datos para sincronizar estructuras en RustFS: {}", e);
-            return;
-        }
-    };
-
-    if let Err(e) = ensure_bucket_exists() {
-        log::warn!("RustFS no disponible para crear bucket: {}", e);
-        return;
-    }
-
-    // 1. Clientes con registros patronales y revisiones
-    let rows = match client.query(
-        r#"
-        SELECT 
-            c.nombre AS cliente_nombre,
-            rp.registro AS rp_registro,
-            r.nombre AS revision_nombre
-        FROM revisiones r
-        JOIN registros_patronales rp ON r.id_registro_patronal = rp.id
-        JOIN clientes c ON rp.id_cliente = c.id
-        "#,
-        &[],
-    ) {
-        Ok(r) => r,
-        Err(e) => {
-            log::warn!("Error consultando revisiones para RustFS: {}", e);
-            return;
-        }
-    };
-
-    for row in rows {
-        let c_nombre: String = row.get(0);
-        let rp_reg: String = row.get(1);
-        let r_nom: String = row.get(2);
-        let _ = ensure_revision_structure(&c_nombre, &rp_reg, &r_nom);
-    }
+/// Claves de todas las cédulas PDF activas de la bóveda (para las herramientas de reconciliación).
+fn claves_cedulas_activas() -> Result<Vec<String>, String> {
+    con_boveda(|c, _| {
+        let filas = c
+            .query(
+                "SELECT s3_key FROM vault_objects WHERE estado = 'ACTIVO' AND categoria = $1 ORDER BY s3_key",
+                &[&CATEGORIA_CEDULAS],
+            )
+            .map_err(err_bd)?;
+        Ok(filas
+            .iter()
+            .map(|f| f.get::<_, String>(0))
+            .filter(|k| !docu_local::boveda::llave_ignorada(k) && k.to_lowercase().ends_with(".pdf"))
+            .collect())
+    })
 }
+
 
 #[derive(Debug, Default, Clone)]
 pub struct ReconcileStats {
@@ -965,42 +627,27 @@ pub struct ReconcileStats {
 }
 
 /// Reconcilia y repara todas las vinculaciones de liquidaciones (tablas maestras y tablas de reportes)
-/// basándose 100% en los archivos originales de cédulas almacenados en RustFS (S3).
+/// basándose 100% en los archivos originales de cédulas guardados en la bóveda cifrada.
 pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
-    client: &mut postgres::Client,
+    client: &mut crate::db::local::Client,
 ) -> Result<ReconcileStats, String> {
     let mut stats = ReconcileStats::default();
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
     let patterns = std::sync::Arc::new(
         crate::cedulas::regex_expressions::initialize_patterns()
             .map_err(|e| format!("Error inicializando patrones regex: {}", e))?,
     );
 
-    let pages = bucket
-        .list("".to_string(), None)
-        .map_err(|e| format!("Error listando bucket RustFS: {}", e))?;
-
-    let mut cedula_keys = Vec::new();
-    for page in pages {
-        for obj in page.contents {
-            if !obj.key.contains("Trash")
-                && obj.key.contains("Cedulas_de_cuotas")
-                && obj.key.ends_with(".pdf")
-            {
-                cedula_keys.push(obj.key);
-            }
-        }
-    }
+    let mut cedula_keys = claves_cedulas_activas()?;
     cedula_keys.sort();
     stats.total_files_inspected = cedula_keys.len();
-    log::info!("Reconciliando {} cédulas PDF encontradas en RustFS...", cedula_keys.len());
+    log::info!("Reconciliando {} cédulas PDF de la bóveda...", cedula_keys.len());
 
-    let temp_dir = std::env::temp_dir().join("docu_ffacd_reconcile");
-    let _ = fs::create_dir_all(&temp_dir);
+    // Los PDF se descifran en memoria uno a uno; no se escriben en disco.
+    let bov = crate::db::client::boveda()?;
 
     let rp_rows = client
         .query(
-            "SELECT id, id_cliente, UPPER(TRIM(registro)) FROM public.registros_patronales",
+            "SELECT id, id_cliente, UPPER(TRIM(registro)) FROM registros_patronales",
             &[],
         )
         .map_err(|e| format!("Error consultando registros patronales: {}", e))?;
@@ -1013,8 +660,12 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
         rp_map.insert(clean, (id_rp, id_cl));
     }
 
+    // Solo las revisiones editables en este equipo (las del otro analista sin permiso se reparan en su equipo).
     let rev_rows = client
-        .query("SELECT id FROM public.revisiones", &[])
+        .query(
+            "SELECT r.id FROM revisiones r WHERE NOT EXISTS (SELECT 1 FROM revisiones_bloqueadas b WHERE b.id = r.id)",
+            &[],
+        )
         .map_err(|e| format!("Error consultando revisiones: {}", e))?;
     let all_revisions: Vec<Uuid> = rev_rows.iter().map(|r| r.get(0)).collect();
 
@@ -1023,7 +674,8 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
         .map_err(|e| format!("Error iniciando transacción de reconciliación: {}", e))?;
 
     for key in &cedula_keys {
-        let bytes = match download_rustfs_file(key) {
+        // Se lee con la misma transacción: otra conexión no podría escribir mientras ésta está abierta.
+        let bytes = match leer_objeto(&mut tx, &bov.boveda, key, &almacen_remoto) {
             Ok(b) => b,
             Err(e) => {
                 log::warn!("No se pudo descargar {}: {}", key, e);
@@ -1031,13 +683,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             }
         };
 
-        let tmp_file = temp_dir.join("current_reconcile.pdf");
-        if let Err(e) = fs::write(&tmp_file, &bytes) {
-            log::warn!("Error escribiendo temp {}: {}", key, e);
-            continue;
-        }
-
-        let raw_text = match crate::cedulas::pdf_extractor::extract_with_layout(&tmp_file) {
+        let raw_text = match crate::cedulas::pdf_extractor::extract_with_layout_bytes(&bytes) {
             Ok(t) => t,
             Err(e) => {
                 log::debug!("Error extrayendo layout de {}: {}", key, e);
@@ -1129,7 +775,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
 
         let rev_row = tx
             .query_opt(
-                "SELECT id FROM public.revisiones WHERE id_registro_patronal = $1 AND UPPER(TRIM(nombre)) = UPPER(TRIM($2)) LIMIT 1",
+                "SELECT id FROM revisiones WHERE id_registro_patronal = $1 AND UPPER(TRIM(nombre)) = UPPER(TRIM($2)) LIMIT 1",
                 &[&id_rp, &rev_name_from_key],
             )
             .ok()
@@ -1140,7 +786,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             None => {
                 let fallback_rev = tx
                     .query_opt(
-                        "SELECT id FROM public.revisiones WHERE id_registro_patronal = $1 ORDER BY created_at DESC LIMIT 1",
+                        "SELECT id FROM revisiones WHERE id_registro_patronal = $1 ORDER BY created_at DESC LIMIT 1",
                         &[&id_rp],
                     )
                     .ok()
@@ -1170,13 +816,13 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             let emp_row = tx
                 .query_opt(
                     r#"
-                    SELECT id FROM public.empleados
+                    SELECT id FROM empleados
                     WHERE id_cliente = $1
                       AND (
-                          ($2::varchar IS NOT NULL AND nss = $2)
-                          OR ($3::varchar IS NOT NULL AND rfc = $3)
-                          OR ($4::varchar IS NOT NULL AND curp = $4)
-                          OR ($5::varchar != '' AND TRIM(UPPER(nombre)) = $5)
+                          ($2 IS NOT NULL AND nss = $2)
+                          OR ($3 IS NOT NULL AND rfc = $3)
+                          OR ($4 IS NOT NULL AND curp = $4)
+                          OR ($5 != '' AND TRIM(UPPER(nombre)) = $5)
                       )
                     ORDER BY (nss = $2) DESC, (rfc = $3) DESC, (curp = $4) DESC
                     LIMIT 1
@@ -1192,11 +838,11 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             };
             stats.employees_matched += 1;
 
-            let file_name = key.split('/').last().unwrap_or(&key).to_string();
+            let file_name = key.split('/').next_back().unwrap_or(&key).to_string();
             let liq_row = tx
                 .query_opt(
                     r#"
-                    SELECT id FROM public.liquidaciones
+                    SELECT id FROM liquidaciones
                     WHERE id_registro_patronal = $1
                       AND id_empleado = $2
                       AND anio_periodo = $3
@@ -1242,7 +888,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
             // Limpiamos vinculaciones previas de esta liquidación para garantizar coincidencia exacta con el PDF
             let del_cnt = tx
                 .execute(
-                    "DELETE FROM public.vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1",
+                    "DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion = $1",
                     &[&id_liquidacion],
                 )
                 .unwrap_or(0);
@@ -1276,19 +922,18 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
                 let obra_row = tx
                     .query_one(
                         r#"
-                        INSERT INTO public.registros_obras (
+                        INSERT INTO registros_obras (
                             id, id_revision, id_registro_patronal, numero, tipo_obra, fecha_inicio, fecha_fin, creado_usuario
                         ) VALUES (
                             uuidv7(), $1, $2, $3, 'REGISTRO DE OBRA CÉDULA', $4, $5, false
                         )
-                        ON CONFLICT (id_revision, numero) DO UPDATE SET
-                            fecha_inicio = CASE
-                                WHEN COALESCE(public.registros_obras.creado_usuario, false) THEN public.registros_obras.fecha_inicio
-                                ELSE LEAST(public.registros_obras.fecha_inicio, EXCLUDED.fecha_inicio)
+                        ON CONFLICT (id_revision, numero) DO UPDATE SET fecha_inicio = CASE
+                                WHEN COALESCE(registros_obras.creado_usuario, false) THEN registros_obras.fecha_inicio
+                                ELSE LEAST(registros_obras.fecha_inicio, EXCLUDED.fecha_inicio)
                             END,
                             fecha_fin = CASE
-                                WHEN COALESCE(public.registros_obras.creado_usuario, false) THEN public.registros_obras.fecha_fin
-                                ELSE GREATEST(public.registros_obras.fecha_fin, EXCLUDED.fecha_fin)
+                                WHEN COALESCE(registros_obras.creado_usuario, false) THEN registros_obras.fecha_fin
+                                ELSE GREATEST(registros_obras.fecha_fin, EXCLUDED.fecha_fin)
                             END
                         RETURNING id
                         "#,
@@ -1300,7 +945,7 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
                 let id_v = Uuid::now_v7();
                 tx.execute(
                     r#"
-                    INSERT INTO public.vinculaciones_obras_liquidaciones (
+                    INSERT INTO vinculaciones_obras_liquidaciones (
                         id, id_registro_obra, id_liquidacion, dias_registro_obra
                     ) VALUES ($1, $2, $3, $4)
                     "#,
@@ -1316,17 +961,19 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
     let cleanup_ghosts = tx
         .execute(
             r#"
-            DELETE FROM public.vinculaciones_obras_liquidaciones vol
-            USING public.liquidaciones l, public.empleados e, public.registros_obras ro
-            WHERE vol.id_liquidacion = l.id
-              AND l.id_empleado = e.id
-              AND vol.id_registro_obra = ro.id
-              AND vol.dias_registro_obra = 30
-              AND TRIM(UPPER(ro.numero)) = LEFT(TRIM(UPPER(e.clave_ubicacion)), 15)
-              AND COALESCE(ro.creado_usuario, false) = false
-              AND NOT EXISTS (
-                  SELECT 1 FROM public.detalles_liquidaciones dl
-                  WHERE dl.id_liquidacion = l.id AND dl.dias = 30
+            DELETE FROM vinculaciones_obras_liquidaciones AS vol
+            WHERE vol.dias_registro_obra = 30
+              AND EXISTS (
+                  SELECT 1 FROM liquidaciones l
+                  JOIN empleados e ON e.id = l.id_empleado
+                  JOIN registros_obras ro ON ro.id = vol.id_registro_obra
+                  WHERE l.id = vol.id_liquidacion
+                    AND TRIM(UPPER(ro.numero)) = LEFT(TRIM(UPPER(e.clave_ubicacion)), 15)
+                    AND COALESCE(ro.creado_usuario, false) = false
+                    AND NOT EXISTS (
+                        SELECT 1 FROM detalles_liquidaciones dl
+                        WHERE dl.id_liquidacion = l.id AND dl.dias = 30
+                    )
               )
             "#,
             &[],
@@ -1347,7 +994,6 @@ pub fn reconcile_all_liquidaciones_vinculaciones_from_rustfs(
     tx.commit()
         .map_err(|e| format!("Error haciendo commit de reconciliacion: {}", e))?;
 
-    let _ = fs::remove_dir_all(&temp_dir);
     log::info!("Reconciliación completada con éxito: {:?}", stats);
     Ok(stats)
 }
@@ -1367,27 +1013,25 @@ pub struct ClaveCleaningStats {
 }
 
 pub fn clean_and_repair_detalles_liquidaciones_database(
-    client: &mut postgres::Client,
+    client: &mut crate::db::local::Client,
 ) -> Result<ClaveCleaningStats, String> {
     let mut stats = ClaveCleaningStats::default();
 
-    // 1. Obtener nombres de archivos bimestrales desde RustFS
-    let bucket = get_rustfs_bucket(BUCKET_NAME)?;
-    let pages = bucket.list("".to_string(), None).map_err(|e| e.to_string())?;
+    // 1. Nombres de las cédulas bimestrales de la bóveda
+    let bov = crate::db::client::boveda()?;
     let mut bimestral_fnames: Vec<String> = Vec::new();
-    for page in pages {
-        for obj in page.contents {
-            if !obj.key.contains("Trash") && obj.key.ends_with(".pdf") {
-                let data = download_rustfs_file(&obj.key).unwrap_or_default();
-                if let Ok(mut temp) = tempfile::NamedTempFile::new() {
-                    let _ = std::io::Write::write_all(&mut temp, &data);
-                    if let Ok(raw_text) = crate::cedulas::pdf_extractor::extract_with_layout(temp.path()) {
-                        if crate::cedulas::ema::is_bimestral_document(&raw_text) {
-                            if let Some(fname) = Path::new(&obj.key).file_name().and_then(|n| n.to_str()) {
-                                bimestral_fnames.push(fname.to_string());
-                            }
-                        }
-                    }
+    for key in claves_cedulas_activas()? {
+        let data = match leer_objeto(client, &bov.boveda, &key, &almacen_remoto) {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("No se pudo leer {key}: {e}");
+                continue;
+            }
+        };
+        if let Ok(raw_text) = crate::cedulas::pdf_extractor::extract_with_layout_bytes(&data) {
+            if crate::cedulas::ema::is_bimestral_document(&raw_text) {
+                if let Some(fname) = Path::new(&key).file_name().and_then(|n| n.to_str()) {
+                    bimestral_fnames.push(fname.to_string());
                 }
             }
         }
@@ -1399,9 +1043,9 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
     let bimestral_rows = tx.query(
         r#"
         SELECT DISTINCT l.id
-        FROM public.liquidaciones l
-        LEFT JOIN public.detalles_liquidaciones dl ON dl.id_liquidacion = l.id
-        WHERE l.nombre_archivo = ANY($1)
+        FROM liquidaciones l
+        LEFT JOIN detalles_liquidaciones dl ON dl.id_liquidacion = l.id
+        WHERE l.nombre_archivo IN (SELECT value FROM json_each($1))
            OR dl.dias > 31
         "#,
         &[&bimestral_fnames],
@@ -1411,9 +1055,9 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
     if !bimestral_ids.is_empty() {
         let r_del = tx.execute(
             r#"
-            DELETE FROM public.reportes_detalles_liquidaciones
+            DELETE FROM reportes_detalles_liquidaciones
             WHERE id_reporte_liquidacion IN (
-                SELECT id FROM public.reportes_liquidaciones WHERE id_liquidacion = ANY($1)
+                SELECT id FROM reportes_liquidaciones WHERE id_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
             )
             "#,
             &[&bimestral_ids],
@@ -1421,54 +1065,54 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
         stats.bimestral_reportes_detalles_removed = r_del as usize;
 
         tx.execute(
-            "DELETE FROM public.reportes_liquidaciones WHERE id_liquidacion = ANY($1)",
+            "DELETE FROM reportes_liquidaciones WHERE id_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&bimestral_ids],
         ).map_err(|e| format!("Error eliminando reportes_liquidaciones bimestrales: {}", e))?;
 
         tx.execute(
-            "DELETE FROM public.vinculaciones_obras_liquidaciones WHERE id_liquidacion = ANY($1)",
+            "DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&bimestral_ids],
         ).map_err(|e| format!("Error eliminando vinculaciones bimestrales: {}", e))?;
 
         let d_del = tx.execute(
-            "DELETE FROM public.detalles_liquidaciones WHERE id_liquidacion = ANY($1)",
+            "DELETE FROM detalles_liquidaciones WHERE id_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&bimestral_ids],
         ).unwrap_or(0);
         stats.bimestral_detalles_removed = d_del as usize;
 
         let l_del = tx.execute(
-            "DELETE FROM public.liquidaciones WHERE id = ANY($1)",
+            "DELETE FROM liquidaciones WHERE id IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
             &[&bimestral_ids],
         ).unwrap_or(0);
         stats.bimestral_liquidaciones_removed = l_del as usize;
     }
 
     // 3. Normalizar claves aceptadas
-    let n_baja = tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'baja' WHERE TRIM(UPPER(clave)) IN ('B', 'BAJA')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'baja' WHERE TRIM(UPPER(clave)) IN ('B', 'BAJA')", &[]).unwrap_or(0);
+    let n_baja = tx.execute("UPDATE detalles_liquidaciones SET clave = 'baja' WHERE TRIM(UPPER(clave)) IN ('B', 'BAJA')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'baja' WHERE TRIM(UPPER(clave)) IN ('B', 'BAJA')", &[]).unwrap_or(0);
     stats.detalles_normalized_baja = n_baja as usize;
 
-    let n_reing = tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'reing' WHERE TRIM(UPPER(clave)) IN ('R', 'REIN', 'REING', 'REINGRESO')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'reing' WHERE TRIM(UPPER(clave)) IN ('R', 'REIN', 'REING', 'REINGRESO')", &[]).unwrap_or(0);
+    let n_reing = tx.execute("UPDATE detalles_liquidaciones SET clave = 'reing' WHERE TRIM(UPPER(clave)) IN ('R', 'REIN', 'REING', 'REINGRESO')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'reing' WHERE TRIM(UPPER(clave)) IN ('R', 'REIN', 'REING', 'REINGRESO')", &[]).unwrap_or(0);
     stats.detalles_normalized_reing = n_reing as usize;
 
-    let n_alta = tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'alta' WHERE TRIM(UPPER(clave)) IN ('A', 'ALTA')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'alta' WHERE TRIM(UPPER(clave)) IN ('A', 'ALTA')", &[]).unwrap_or(0);
+    let n_alta = tx.execute("UPDATE detalles_liquidaciones SET clave = 'alta' WHERE TRIM(UPPER(clave)) IN ('A', 'ALTA')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'alta' WHERE TRIM(UPPER(clave)) IN ('A', 'ALTA')", &[]).unwrap_or(0);
     stats.detalles_normalized_alta = n_alta as usize;
 
-    let n_ms = tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'm/s' WHERE LOWER(TRIM(clave)) IN ('ms', 'm/s', 'm.s', 'ism', 'mod', 'mod.sal')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'm/s' WHERE LOWER(TRIM(clave)) IN ('ms', 'm/s', 'm.s', 'ism', 'mod', 'mod.sal')", &[]).unwrap_or(0);
+    let n_ms = tx.execute("UPDATE detalles_liquidaciones SET clave = 'm/s' WHERE LOWER(TRIM(clave)) IN ('ms', 'm/s', 'm.s', 'ism', 'mod', 'mod.sal')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'm/s' WHERE LOWER(TRIM(clave)) IN ('ms', 'm/s', 'm.s', 'ism', 'mod', 'mod.sal')", &[]).unwrap_or(0);
     stats.detalles_normalized_ms = n_ms as usize;
 
-    tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'inc' WHERE LOWER(TRIM(clave)) IN ('inc', 'incap', 'incapacidad')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'inc' WHERE LOWER(TRIM(clave)) IN ('inc', 'incap', 'incapacidad')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.detalles_liquidaciones SET clave = 'aus' WHERE LOWER(TRIM(clave)) IN ('aus', 'ausentismo')", &[]).unwrap_or(0);
-    tx.execute("UPDATE public.reportes_detalles_liquidaciones SET clave = 'aus' WHERE LOWER(TRIM(clave)) IN ('aus', 'ausentismo')", &[]).unwrap_or(0);
+    tx.execute("UPDATE detalles_liquidaciones SET clave = 'inc' WHERE LOWER(TRIM(clave)) IN ('inc', 'incap', 'incapacidad')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'inc' WHERE LOWER(TRIM(clave)) IN ('inc', 'incap', 'incapacidad')", &[]).unwrap_or(0);
+    tx.execute("UPDATE detalles_liquidaciones SET clave = 'aus' WHERE LOWER(TRIM(clave)) IN ('aus', 'ausentismo')", &[]).unwrap_or(0);
+    tx.execute("UPDATE reportes_detalles_liquidaciones SET clave = 'aus' WHERE LOWER(TRIM(clave)) IN ('aus', 'ausentismo')", &[]).unwrap_or(0);
 
     // 4. Limpiar claves corruptas (fechas, salarios, enteros, o cualquier valor fuera de catálogo) poniéndolos en NULL
     let c_dl = tx.execute(
         r#"
-        UPDATE public.detalles_liquidaciones
+        UPDATE detalles_liquidaciones
         SET clave = NULL,
             fecha = CASE WHEN LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus') THEN NULL ELSE fecha END
         WHERE clave IS NOT NULL AND LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus')
@@ -1479,7 +1123,7 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
 
     let c_rdl = tx.execute(
         r#"
-        UPDATE public.reportes_detalles_liquidaciones
+        UPDATE reportes_detalles_liquidaciones
         SET clave = NULL,
             fecha = CASE WHEN LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus') THEN NULL ELSE fecha END
         WHERE clave IS NOT NULL AND LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus')
@@ -1489,7 +1133,7 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
     stats.reportes_cleaned_null = c_rdl as usize;
 
     // 5. Consultar todas las revisiones existentes antes del commit
-    let all_rev_rows = tx.query("SELECT id FROM public.revisiones", &[])
+    let all_rev_rows = tx.query("SELECT id FROM revisiones", &[])
         .map_err(|e| format!("Error consultando revisiones: {}", e))?;
     let all_rev_ids: Vec<Uuid> = all_rev_rows.into_iter().map(|r| r.get(0)).collect();
 
@@ -1512,280 +1156,142 @@ pub fn clean_and_repair_detalles_liquidaciones_database(
 }
 
 #[cfg(test)]
-mod pruebas_conexion_rustfs {
-    use super::*;
-
-    fn archivo(e: Option<&str>, a: Option<&str>, s: Option<&str>) -> RustfsConfigArchivo {
-        RustfsConfigArchivo {
-            endpoint: e.map(String::from),
-            access_key: a.map(String::from),
-            secret_key: s.map(String::from),
-        }
-    }
-
-    #[test]
-    fn sin_credenciales_es_error() {
-        let r = resolver_conexion(RustfsConfigArchivo::default(), |_| None);
-        assert!(r.is_err());
-    }
-
-    #[test]
-    fn usa_archivo_y_endpoint_predeterminado() {
-        let c = resolver_conexion(archivo(None, Some("k"), Some("s")), |_| None).unwrap();
-        assert_eq!(c.endpoint, RUSTFS_ENDPOINT_PREDETERMINADO);
-        assert_eq!((c.access_key.as_str(), c.secret_key.as_str()), ("k", "s"));
-    }
-
-    #[test]
-    fn el_entorno_tiene_prioridad_y_se_ignoran_vacios() {
-        let env = |k: &str| match k {
-            "RUSTFS_ACCESS_KEY" => Some("env_k".to_string()),
-            "RUSTFS_SECRET_KEY" => Some("  ".to_string()),
-            "RUSTFS_ENDPOINT" => Some("http://servidor:9000".to_string()),
-            _ => None,
-        };
-        let c = resolver_conexion(archivo(Some("http://otro:9000"), Some("k"), Some("s")), env).unwrap();
-        assert_eq!(c.endpoint, "http://servidor:9000");
-        assert_eq!(c.access_key, "env_k");
-        assert_eq!(c.secret_key, "s");
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::local::pruebas::conectar;
+    use docu_local::crypto::Llave;
 
-    #[test]
+    fn boveda_temporal() -> (tempfile::TempDir, Boveda) {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Boveda::new(dir.path().join("vault"), &Llave::aleatoria());
+        (dir, b)
+    }
 
-    #[ignore]
-
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
-    fn test_rustfs_full_flow() {
-        let res = ensure_bucket_exists();
-        if let Err(e) = res {
-            eprintln!("RustFS no disponible para test (skipping): {}", e);
-            return;
-        }
-
-        // 1. Ensure revision structure
-        let struct_res = ensure_revision_structure("TEST_CLIENTE", "A1234567890", "REV_2026_01");
-        assert!(struct_res.is_ok(), "ensure_revision_structure failed: {:?}", struct_res.err());
-
-        // 2. Upload sample file
-        let sample_data = b"CONTENIDO DE PRUEBA CEDULA SUA";
-        let upload_res = upload_file_to_rustfs(
-            "TEST_CLIENTE",
-            "A1234567890",
-            "REV_2026_01",
-            "Cedulas_de_cuotas",
-            "cedula_ejemplo.pdf",
-            sample_data,
-        );
-        assert!(upload_res.is_ok(), "upload_file_to_rustfs failed: {:?}", upload_res.err());
-
-        // 3. List files
-        let list_res = list_rustfs_files(
-            "TEST_CLIENTE",
-            "A1234567890",
-            "REV_2026_01",
-            "Cedulas_de_cuotas",
-        );
-        assert!(list_res.is_ok(), "list_rustfs_files failed: {:?}", list_res.err());
-        let files = list_res.unwrap();
-        assert!(files.iter().any(|f| f.filename == "cedula_ejemplo.pdf"), "Uploaded file not found in list");
-
-        // 4. Download file
-        let key = format!("{}/{}/{}/Cedulas_de_cuotas/cedula_ejemplo.pdf", "TEST_CLIENTE", "A1234567890", "REV_2026_01");
-        let dl_res = download_rustfs_file(&key);
-        assert!(dl_res.is_ok(), "download_rustfs_file failed: {:?}", dl_res.err());
-        assert_eq!(dl_res.unwrap(), sample_data);
-
-        // 5. Move to trash
-        let trash_res = move_file_to_trash(
-            "TEST_CLIENTE",
-            "A1234567890",
-            "REV_2026_01",
-            "Cedulas_de_cuotas",
-            "cedula_ejemplo.pdf",
-        );
-        assert!(trash_res.is_ok(), "move_file_to_trash failed: {:?}", trash_res.err());
-        let trash_key = trash_res.unwrap();
-        assert!(trash_key.contains("/Trash/cedula_ejemplo.pdf"));
-
-        // 6. Verify list_rustfs_files does NOT include the file anymore
-        let list_after = list_rustfs_files(
-            "TEST_CLIENTE",
-            "A1234567890",
-            "REV_2026_01",
-            "Cedulas_de_cuotas",
-        ).unwrap();
-        assert!(!list_after.iter().any(|f| f.filename == "cedula_ejemplo.pdf"), "Deleted file should NOT be in list_rustfs_files");
-
-        // 7. Cleanup test objects
-        let bucket = get_rustfs_bucket(BUCKET_NAME).unwrap();
-        let _ = bucket.delete_object(&trash_key);
-        let _ = bucket.delete_object(&format!("{}/{}/{}/Cedulas_de_cuotas/.keep", "TEST_CLIENTE", "A1234567890", "REV_2026_01"));
-        let _ = bucket.delete_object(&format!("{}/{}/{}/Nominas/.keep", "TEST_CLIENTE", "A1234567890", "REV_2026_01"));
+    fn sin_remoto() -> Result<Box<dyn docu_local::remoto::AlmacenObjetos>, String> {
+        Err("sin servidor en la prueba".into())
     }
 
     #[test]
-
-    #[ignore]
-
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
-    fn test_upload_nested_structure_and_move_all_to_trash() {
-        if let Err(e) = ensure_bucket_exists() {
-            eprintln!("RustFS no disponible para test (skipping): {}", e);
-            return;
-        }
-
-        let cl = "TEST_NESTED";
-        let rp = "B9988776655";
-        let rev = "REV_ESTRUCTURA_2026";
-        let _ = ensure_revision_structure(cl, rp, rev);
-
-        // Subir con subdirectorios
-        let f1 = "obras/fase_1/cedula_semana_1.pdf";
-        let f2 = "resumen_bimestral.pdf";
-        let up1 = upload_file_to_rustfs(cl, rp, rev, "Cedulas_de_cuotas", f1, b"DATA 1");
-        let up2 = upload_file_to_rustfs(cl, rp, rev, "Cedulas_de_cuotas", f2, b"DATA 2");
-        assert!(up1.is_ok(), "{:?}", up1.err());
-        assert!(up2.is_ok(), "{:?}", up2.err());
-
-        // Verificar que list_rustfs_files encuentra ambos con sus rutas relativas
-        let list1 = list_rustfs_files(cl, rp, rev, "Cedulas_de_cuotas").unwrap();
-        assert_eq!(list1.len(), 2);
-        assert!(list1.iter().any(|f| f.filename == f1));
-        assert!(list1.iter().any(|f| f.filename == f2));
-
-        // Mover todos a Trash
-        let moved = move_all_files_to_trash(cl, rp, rev, "Cedulas_de_cuotas").unwrap();
-        assert_eq!(moved, 2);
-
-        // Verificar que list_rustfs_files ahora devuelve 0 porque omite Trash
-        let list_after = list_rustfs_files(cl, rp, rev, "Cedulas_de_cuotas").unwrap();
-        assert_eq!(list_after.len(), 0);
-
-        // Limpiar objetos de prueba
-        let bucket = get_rustfs_bucket(BUCKET_NAME).unwrap();
-        let _ = bucket.delete_object(&format!("{}/{}/{}/Cedulas_de_cuotas/Trash/{}", cl, rp, rev, f1));
-        let _ = bucket.delete_object(&format!("{}/{}/{}/Cedulas_de_cuotas/Trash/{}", cl, rp, rev, f2));
-        let _ = bucket.delete_object(&format!("{}/{}/{}/Cedulas_de_cuotas/.keep", cl, rp, rev));
-        let _ = bucket.delete_object(&format!("{}/{}/{}/Nominas/.keep", cl, rp, rev));
+    fn guardar_listar_leer_y_reemplazar() {
+        let mut c = conectar();
+        let (_d, b) = boveda_temporal();
+        let pre = prefijo_revision("CLIENTE / X", "A123", "REV 1");
+        assert_eq!(pre, "CLIENTE _ X/A123/REV 1/");
+        let k1 = format!("{pre}Cedulas_de_cuotas/2025/enero.pdf");
+        guardar_objeto(&mut *c, &b, &k1, CATEGORIA_CEDULAS, "ACTIVO", &b"pdf-1"[..]).unwrap();
+        guardar_objeto(&mut *c, &b, &format!("{pre}Nominas/a.xml"), CATEGORIA_NOMINAS, "ACTIVO", &b"x"[..]).unwrap();
+        let l = listar_objetos(&mut *c, &format!("{pre}Cedulas_de_cuotas/")).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].filename.as_str(), l[0].size), ("2025/enero.pdf", 5));
+        assert_eq!(leer_objeto(&mut *c, &b, &k1, &sin_remoto).unwrap(), b"pdf-1");
+        // Misma clave: se reemplaza el contenido y la copia cifrada anterior se borra.
+        let id1: Uuid = c.query_one("SELECT id FROM vault_objects WHERE s3_key = $1", &[&k1]).unwrap().get(0);
+        guardar_objeto(&mut *c, &b, &k1, CATEGORIA_CEDULAS, "ACTIVO", &b"pdf-2"[..]).unwrap();
+        assert!(!b.existe(&id1));
+        assert_eq!(leer_objeto(&mut *c, &b, &k1, &sin_remoto).unwrap(), b"pdf-2");
+        let (estado, sync): (String, String) = {
+            let f = c.query_one("SELECT estado, sync_state FROM vault_objects WHERE s3_key = $1", &[&k1]).unwrap();
+            (f.get(0), f.get(1))
+        };
+        assert_eq!((estado.as_str(), sync.as_str()), ("ACTIVO", "PENDIENTE_SUBIDA"));
     }
 
     #[test]
+    fn staging_se_promueve_o_se_descarta() {
+        let mut c = conectar();
+        let (_d, b) = boveda_temporal();
+        let st = "C/RP/R/Cedulas_de_cuotas/.staging_L1/a.pdf";
+        let fin = "C/RP/R/Cedulas_de_cuotas/a.pdf";
+        guardar_objeto(&mut *c, &b, st, CATEGORIA_CEDULAS, "STAGED", &b"a"[..]).unwrap();
+        // Lo que está en staging no se lista ni se sube.
+        assert!(listar_objetos(&mut *c, "C/RP/R/Cedulas_de_cuotas/").unwrap().is_empty());
+        promover_objeto(&mut *c, &b, st, fin).unwrap();
+        assert!(existe_objeto(&mut *c, fin).unwrap() && !existe_objeto(&mut *c, st).unwrap());
+        promover_objeto(&mut *c, &b, st, fin).unwrap(); // idempotente
+        assert_eq!(listar_objetos(&mut *c, "C/RP/R/Cedulas_de_cuotas/").unwrap().len(), 1);
 
-    #[ignore]
-
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
-    fn test_list_gondesa_files() {
-        let files = list_rustfs_files(
-            "GONDESA",
-            "A3677458103",
-            "CONTRATO SIVESA OBRA CIVIL",
-            "Cedulas_de_cuotas",
-        );
-        if let Ok(f_list) = files {
-            println!("GONDESA files count: {}", f_list.len());
-            for f in &f_list {
-                println!(" - {} ({} bytes)", f.filename, f.size);
-            }
-        }
+        let st2 = "C/RP/R/Cedulas_de_cuotas/.staging_L2/b.pdf";
+        let g = guardar_objeto(&mut *c, &b, st2, CATEGORIA_CEDULAS, "STAGED", &b"b"[..]).unwrap();
+        let id: Uuid = c.query_one("SELECT id FROM vault_objects WHERE s3_key = $1", &[&st2]).unwrap().get(0);
+        assert_eq!(g.size_bytes, 1);
+        assert_eq!(descartar_staging(&mut *c, &b, "C/RP/R/Cedulas_de_cuotas/.staging_L2/").unwrap(), 1);
+        assert!(!existe_objeto(&mut *c, st2).unwrap() && !b.existe(&id));
     }
 
     #[test]
+    fn papelera_libera_la_clave_y_descartar_respeta_lo_subido() {
+        let mut c = conectar();
+        let (_d, b) = boveda_temporal();
+        let k = "C/RP/R/Nominas/a.xml";
+        let papelera = "C/RP/R/Nominas/Trash/a.xml";
+        guardar_objeto(&mut *c, &b, k, CATEGORIA_NOMINAS, "ACTIVO", &b"1"[..]).unwrap();
+        assert!(a_papelera(&mut *c, k, papelera).unwrap());
+        assert!(!a_papelera(&mut *c, k, papelera).unwrap());
+        // La clave original queda libre; un segundo archivo a la papelera no pisa al primero.
+        guardar_objeto(&mut *c, &b, k, CATEGORIA_NOMINAS, "ACTIVO", &b"2"[..]).unwrap();
+        assert!(a_papelera(&mut *c, k, papelera).unwrap());
+        let n: i64 = c
+            .query_one("SELECT COUNT(*) FROM vault_objects WHERE estado = 'TRASH' AND sync_state = 'PENDIENTE_TRASH' AND trash_s3_key = $1", &[&k])
+            .unwrap()
+            .get(0);
+        assert_eq!(n, 2);
+        // En la papelera se puede seguir leyendo (p. ej. para restaurar).
+        assert_eq!(leer_objeto(&mut *c, &b, papelera, &sin_remoto).unwrap(), b"1");
 
-    #[ignore]
-
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
-    fn test_sync_and_load_gondesa_view_files() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let cards = sync_and_load_cedulas_view_files(
-            "GONDESA",
-            "A3677458103",
-            "CONTRATO SIVESA OBRA CIVIL",
-            temp_dir.path(),
-        );
-        assert!(cards.is_ok(), "sync_and_load failed: {:?}", cards.err());
-        let list = cards.unwrap();
-        println!("GONDESA inspected cards count: {}", list.len());
-        for c in &list {
-            println!("Card: {} | Type: {} | Pages: {} | Status: {}", c.filename, c.file_type, c.pages_detected, c.status_badge);
-        }
-        assert!(list.len() >= 9, "Expected at least 9 cards, got {}", list.len());
+        // Descartar: lo que nunca se subió se borra aquí; lo ya subido se marca para borrarlo en el servidor.
+        guardar_objeto(&mut *c, &b, "C/x.pdf", CATEGORIA_CEDULAS, "ACTIVO", &b"x"[..]).unwrap();
+        descartar_objeto(&mut *c, &b, "C/x.pdf").unwrap();
+        assert!(c.query_opt("SELECT 1 FROM vault_objects WHERE s3_key = 'C/x.pdf'", &[]).unwrap().is_none());
+        guardar_objeto(&mut *c, &b, "C/y.pdf", CATEGORIA_CEDULAS, "ACTIVO", &b"y"[..]).unwrap();
+        c.execute(
+            "UPDATE vault_objects SET sync_state = 'SINCRONIZADO', remote_synced_at = '2026-01-01T00:00:00Z' WHERE s3_key = 'C/y.pdf'",
+            &[],
+        )
+        .unwrap();
+        descartar_objeto(&mut *c, &b, "C/y.pdf").unwrap();
+        let f = c.query_one("SELECT estado, sync_state FROM vault_objects WHERE s3_key = 'C/y.pdf'", &[]).unwrap();
+        assert_eq!((f.get::<_, String>(0), f.get::<_, String>(1)), ("ELIMINADO".into(), "PENDIENTE_BORRADO".into()));
     }
 
     #[test]
-
-    #[ignore]
-
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
-    fn test_move_revision_rp_client_to_trash() {
-        if let Err(e) = ensure_bucket_exists() {
-            eprintln!("RustFS no disponible para test (skipping): {}", e);
-            return;
-        }
-
-        let cl = "TEST_TRASH_SCOPES";
-        let rp = "C1122334455";
-        let rev = "REV_2026_TEST";
-
-        // 1. Upload files
-        let _ = upload_file_to_rustfs(cl, rp, rev, "Nominas", "nomina1.xml", b"<xml>1</xml>");
-        let _ = upload_file_to_rustfs(cl, rp, rev, "Cedulas_de_cuotas", "cedula1.pdf", b"pdf");
-
-        // 2. Move revision to trash: <Cliente>/<RP>/Trash/<Revision>/...
-        let moved_rev = move_revision_to_trash(cl, rp, rev).unwrap();
-        assert!(moved_rev >= 2);
-        let list_rev = list_rustfs_files(cl, rp, rev, "Nominas").unwrap();
-        assert_eq!(list_rev.len(), 0);
-
-        // Upload another file under RP for testing move_rp_to_trash
-        let rev2 = "REV_2026_TEST_2";
-        let _ = upload_file_to_rustfs(cl, rp, rev2, "Nominas", "nomina2.xml", b"<xml>2</xml>");
-        let moved_rp = move_rp_to_trash(cl, rp).unwrap();
-        assert!(moved_rp >= 1);
-        let list_rp = list_rustfs_files(cl, rp, rev2, "Nominas").unwrap();
-        assert_eq!(list_rp.len(), 0);
-
-        // Upload another file under client for testing move_client_to_trash
-        let rp2 = "D9988776655";
-        let _ = upload_file_to_rustfs(cl, rp2, "REV_3", "Nominas", "nomina3.xml", b"<xml>3</xml>");
-        let moved_client = move_client_to_trash(cl).unwrap();
-        assert!(moved_client >= 1);
-        let list_client = list_rustfs_files(cl, rp2, "REV_3", "Nominas").unwrap();
-        assert_eq!(list_client.len(), 0);
-
-        // Cleanup
-        let bucket = get_rustfs_bucket(BUCKET_NAME).unwrap();
-        if let Ok(pages) = bucket.list(format!("{}/", cl), None) {
-            for page in pages {
-                for obj in page.contents {
-                    let _ = bucket.delete_object(&obj.key);
-                }
-            }
-        }
-        if let Ok(pages) = bucket.list(format!("Trash/{}/", cl), None) {
-            for page in pages {
-                for obj in page.contents {
-                    let _ = bucket.delete_object(&obj.key);
-                }
-            }
-        }
+    fn pendiente_de_bajada_se_baja_al_leerlo() {
+        let mut c = conectar();
+        let (_d, b) = boveda_temporal();
+        let k = "C/RP/R/Cedulas_de_cuotas/remoto.pdf";
+        c.execute(
+            "INSERT INTO vault_objects (id, s3_key, categoria, sha256, size_bytes, nombre_original, estado, sync_state, local_present)
+             VALUES ($1, $2, $3, '', 0, 'remoto.pdf', 'ACTIVO', 'PENDIENTE_BAJADA', 0)",
+            &[&Uuid::now_v7(), &k, &CATEGORIA_CEDULAS],
+        )
+        .unwrap();
+        assert!(leer_objeto(&mut *c, &b, k, &sin_remoto).unwrap_err().contains("no se pudo bajar"));
+        let remoto = || -> Result<Box<dyn docu_local::remoto::AlmacenObjetos>, String> {
+            let m = docu_local::remoto::AlmacenMemoria::default();
+            m.0.lock().unwrap().insert("C/RP/R/Cedulas_de_cuotas/remoto.pdf".into(), b"del otro equipo".to_vec());
+            Ok(Box::new(m))
+        };
+        assert_eq!(leer_objeto(&mut *c, &b, k, &remoto).unwrap(), b"del otro equipo");
+        // Ya quedó cifrado aquí: la segunda lectura no necesita el servidor.
+        assert_eq!(leer_objeto(&mut *c, &b, k, &sin_remoto).unwrap(), b"del otro equipo");
+        let f = c.query_one("SELECT sync_state, size_bytes FROM vault_objects WHERE s3_key = $1", &[&k]).unwrap();
+        assert_eq!((f.get::<_, String>(0), f.get::<_, i64>(1)), ("SINCRONIZADO".into(), 15));
     }
 
+    #[test]
+    fn rutas_sanitizadas_y_categorias() {
+        assert_eq!(sanitize_relative_path("../a\\b:c/./d.pdf"), "a/b_c/d.pdf");
+        assert_eq!(sanitize_path_component("  "), "GENERAL");
+        assert!(is_trash_key("C/Trash/x") && is_staging_key("C/RP/R/Nominas/.staging_1/a"));
+        assert_eq!(categoria_de("Nominas"), CATEGORIA_NOMINAS);
+        assert_eq!(categoria_de("Entregables"), CATEGORIA_ENTREGABLES);
+        assert_eq!(categoria_de("Cedulas_de_cuotas"), CATEGORIA_CEDULAS);
+    }
 
+    // ── Herramientas de investigación sobre los datos reales del perfil ──
 
     #[test]
-
-
-
     #[ignore]
-
-
-
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
+    // Usa la base y la bóveda del perfil de este equipo: ejecutar solo explícitamente con --ignored
     fn test_reconcile_and_verify_database() {
         let mut client = match crate::db::client::create_client() {
             Ok(c) => c,
@@ -1803,7 +1309,7 @@ mod tests {
         // Verificar que reportes_vinculaciones_obras_liquidaciones ahora tiene registros
         let rep_vinc_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.reportes_vinculaciones_obras_liquidaciones",
+                "SELECT COUNT(*) FROM reportes_vinculaciones_obras_liquidaciones",
                 &[],
             )
             .unwrap()
@@ -1817,10 +1323,10 @@ mod tests {
         println!("\n=== INSPECTING ALMANZA MARTINEZ LIQUIDACIONES ===");
         for r in client.query(
             "SELECT l.id, l.nombre_archivo, l.mes_periodo, l.anio_periodo,
-                    (SELECT COUNT(*) FROM public.vinculaciones_obras_liquidaciones vol WHERE vol.id_liquidacion = l.id) as vinc_cnt
-             FROM public.liquidaciones l
-             JOIN public.empleados e ON e.id = l.id_empleado
-             WHERE e.nombre ILIKE '%ALMANZA MARTINEZ%'
+                    (SELECT COUNT(*) FROM vinculaciones_obras_liquidaciones vol WHERE vol.id_liquidacion = l.id) as vinc_cnt
+             FROM liquidaciones l
+             JOIN empleados e ON e.id = l.id_empleado
+             WHERE e.nombre LIKE '%ALMANZA MARTINEZ%'
              ORDER BY l.anio_periodo, l.mes_periodo_int",
             &[],
         ).unwrap() {
@@ -1836,13 +1342,13 @@ mod tests {
         let almanza_vincs: Vec<(String, i16)> = client
             .query(
                 "SELECT DISTINCT TRIM(UPPER(ro.numero)), vol.dias_registro_obra
-                 FROM public.empleados e
-                 JOIN public.liquidaciones l ON l.id_empleado = e.id
-                 JOIN public.vinculaciones_obras_liquidaciones vol ON vol.id_liquidacion = l.id
-                 JOIN public.registros_obras ro ON ro.id = vol.id_registro_obra
-                 WHERE e.nombre ILIKE '%ALMANZA MARTINEZ%' AND (
-                     (l.mes_periodo ILIKE '%MARZO%' AND l.anio_periodo = 2024)
-                     OR (l.mes_periodo ILIKE '%ABRIL%' AND l.anio_periodo = 2025)
+                 FROM empleados e
+                 JOIN liquidaciones l ON l.id_empleado = e.id
+                 JOIN vinculaciones_obras_liquidaciones vol ON vol.id_liquidacion = l.id
+                 JOIN registros_obras ro ON ro.id = vol.id_registro_obra
+                 WHERE e.nombre LIKE '%ALMANZA MARTINEZ%' AND (
+                     (l.mes_periodo LIKE '%MARZO%' AND l.anio_periodo = 2024)
+                     OR (l.mes_periodo LIKE '%ABRIL%' AND l.anio_periodo = 2025)
                  )
                  ORDER BY TRIM(UPPER(ro.numero))",
                 &[],
@@ -1865,10 +1371,10 @@ mod tests {
         let mismatches: Vec<(String, Option<String>, Option<chrono::NaiveDate>, Option<f64>, Option<f64>)> = client
             .query(
                 "SELECT e.nombre, rdl.clave, rdl.fecha, rdl.subtotal, dl.subtotal
-                 FROM public.reportes_detalles_liquidaciones rdl
-                 JOIN public.reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
-                 JOIN public.empleados e ON e.id = rl.id_empleado
-                 JOIN public.detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
+                 FROM reportes_detalles_liquidaciones rdl
+                 JOIN reportes_liquidaciones rl ON rl.id = rdl.id_reporte_liquidacion
+                 JOIN empleados e ON e.id = rl.id_empleado
+                 JOIN detalles_liquidaciones dl ON dl.id_liquidacion = rl.id_liquidacion
                       AND (dl.clave = rdl.clave OR (dl.clave IS NULL AND rdl.clave IS NULL))
                       AND (dl.fecha = rdl.fecha OR (dl.fecha IS NULL AND rdl.fecha IS NULL))
                  WHERE rdl.id_registro_obra IS NOT NULL
@@ -1899,10 +1405,8 @@ mod tests {
     }
 
     #[test]
-
     #[ignore]
-
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
+    // Usa la base y la bóveda del perfil de este equipo: ejecutar solo explícitamente con --ignored
     fn test_clean_and_verify_detalles_liquidaciones_database() {
         let mut client = match crate::db::client::create_client() {
             Ok(c) => c,
@@ -1921,7 +1425,7 @@ mod tests {
         let rows = client
             .query(
                 "SELECT clave, COUNT(*) as cnt
-                 FROM public.detalles_liquidaciones
+                 FROM detalles_liquidaciones
                  GROUP BY clave
                  ORDER BY cnt DESC",
                 &[],
@@ -1937,7 +1441,7 @@ mod tests {
         let r_rows = client
             .query(
                 "SELECT clave, COUNT(*) as cnt
-                 FROM public.reportes_detalles_liquidaciones
+                 FROM reportes_detalles_liquidaciones
                  GROUP BY clave
                  ORDER BY cnt DESC",
                 &[],
@@ -1952,7 +1456,7 @@ mod tests {
         // Verificaciones formales
         let bad_dl_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.detalles_liquidaciones
+                "SELECT COUNT(*) FROM detalles_liquidaciones
                  WHERE clave IS NOT NULL
                    AND LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus')",
                 &[],
@@ -1961,12 +1465,12 @@ mod tests {
             .get(0);
         assert_eq!(
             bad_dl_count, 0,
-            "No deben existir claves inválidas en public.detalles_liquidaciones"
+            "No deben existir claves inválidas en detalles_liquidaciones"
         );
 
         let bad_rdl_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.reportes_detalles_liquidaciones
+                "SELECT COUNT(*) FROM reportes_detalles_liquidaciones
                  WHERE clave IS NOT NULL
                    AND LOWER(TRIM(clave)) NOT IN ('alta', 'baja', 'reing', 'rein', 'ms', 'm/s', 'inc', 'aus')",
                 &[],
@@ -1975,12 +1479,12 @@ mod tests {
             .get(0);
         assert_eq!(
             bad_rdl_count, 0,
-            "No deben existir claves inválidas en public.reportes_detalles_liquidaciones"
+            "No deben existir claves inválidas en reportes_detalles_liquidaciones"
         );
 
         let b_dl_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.detalles_liquidaciones WHERE TRIM(UPPER(clave)) = 'B'",
+                "SELECT COUNT(*) FROM detalles_liquidaciones WHERE TRIM(UPPER(clave)) = 'B'",
                 &[],
             )
             .unwrap()
@@ -1989,7 +1493,7 @@ mod tests {
 
         let b_rdl_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.reportes_detalles_liquidaciones WHERE TRIM(UPPER(clave)) = 'B'",
+                "SELECT COUNT(*) FROM reportes_detalles_liquidaciones WHERE TRIM(UPPER(clave)) = 'B'",
                 &[],
             )
             .unwrap()
@@ -1998,7 +1502,7 @@ mod tests {
 
         let specific_bad_count: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.detalles_liquidaciones
+                "SELECT COUNT(*) FROM detalles_liquidaciones
                  WHERE TRIM(clave) IN ('218.00', '217.67', '220.00', '09/08/2023', '31/07/2023', '24/07/2023', '61', '62')",
                 &[],
             )
@@ -2008,7 +1512,7 @@ mod tests {
 
         let bimestral_gt31: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM public.detalles_liquidaciones WHERE dias > 31",
+                "SELECT COUNT(*) FROM detalles_liquidaciones WHERE dias > 31",
                 &[],
             )
             .unwrap()
@@ -2019,10 +1523,8 @@ mod tests {
     }
 
     #[test]
-
     #[ignore]
-
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
+    // Usa la base y la bóveda del perfil de este equipo: ejecutar solo explícitamente con --ignored
     fn test_comprehensive_vinculaciones_comparison_rustfs_vs_db() {
         let mut client = match crate::db::client::create_client() {
             Ok(c) => c,
@@ -2032,33 +1534,13 @@ mod tests {
             }
         };
 
-        let bucket = match get_rustfs_bucket(BUCKET_NAME) {
-            Ok(b) => b,
-            Err(e) => {
-                println!("Cannot connect to RustFS: {}", e);
-                return;
-            }
-        };
-
         let patterns = crate::cedulas::regex_expressions::initialize_patterns().unwrap();
-        let pages = bucket.list("".to_string(), None).unwrap();
-
-        let mut cedula_keys = Vec::new();
-        for page in pages {
-            for obj in page.contents {
-                if !obj.key.contains("Trash")
-                    && obj.key.contains("Cedulas_de_cuotas")
-                    && obj.key.ends_with(".pdf")
-                {
-                    cedula_keys.push(obj.key);
-                }
-            }
-        }
+        let mut cedula_keys = claves_cedulas_activas().unwrap();
         cedula_keys.sort();
 
         let rp_rows = client
             .query(
-                "SELECT id, id_cliente, UPPER(TRIM(registro)) FROM public.registros_patronales",
+                "SELECT id, id_cliente, UPPER(TRIM(registro)) FROM registros_patronales",
                 &[],
             )
             .unwrap();
@@ -2184,13 +1666,13 @@ mod tests {
                 let emp_row = client
                     .query_opt(
                         r#"
-                        SELECT id FROM public.empleados
+                        SELECT id FROM empleados
                         WHERE id_cliente = $1
                           AND (
-                              ($2::varchar IS NOT NULL AND nss = $2)
-                              OR ($3::varchar IS NOT NULL AND rfc = $3)
-                              OR ($4::varchar IS NOT NULL AND curp = $4)
-                              OR ($5::varchar != '' AND TRIM(UPPER(nombre)) = $5)
+                              ($2 IS NOT NULL AND nss = $2)
+                              OR ($3 IS NOT NULL AND rfc = $3)
+                              OR ($4 IS NOT NULL AND curp = $4)
+                              OR ($5 != '' AND TRIM(UPPER(nombre)) = $5)
                           )
                         ORDER BY (nss = $2) DESC, (rfc = $3) DESC, (curp = $4) DESC
                         LIMIT 1
@@ -2206,11 +1688,11 @@ mod tests {
                 };
                 matched_emp_count += 1;
 
-                let file_name = key.split('/').last().unwrap_or(key).to_string();
+                let file_name = key.split('/').next_back().unwrap_or(key).to_string();
                 let liq_row = client
                     .query_opt(
                         r#"
-                        SELECT id FROM public.liquidaciones
+                        SELECT id FROM liquidaciones
                         WHERE id_registro_patronal = $1
                           AND id_empleado = $2
                           AND anio_periodo = $3
@@ -2261,8 +1743,8 @@ mod tests {
                     .query(
                         r#"
                         SELECT TRIM(UPPER(ro.numero)), vol.dias_registro_obra
-                        FROM public.vinculaciones_obras_liquidaciones vol
-                        JOIN public.registros_obras ro ON ro.id = vol.id_registro_obra
+                        FROM vinculaciones_obras_liquidaciones vol
+                        JOIN registros_obras ro ON ro.id = vol.id_registro_obra
                         WHERE vol.id_liquidacion = $1
                         "#,
                         &[&id_liquidacion],
@@ -2347,10 +1829,8 @@ mod tests {
     }
 
     #[test]
-
     #[ignore]
-
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
+    // Usa la base y la bóveda del perfil de este equipo: ejecutar solo explícitamente con --ignored
     fn test_diagnose_unlinked_pdfs() {
         let key = "INDUSTRIAS VC DEL DESIERTO/A3673455103/REVISION 1_2024/Cedulas_de_cuotas/septiembre 24.pdf";
         let b = download_rustfs_file(key).unwrap();

@@ -1,6 +1,6 @@
 [package]
 name = "docu_ffacd"
-version = "0.6.3"
+version = "0.6.5"
 edition = "2024"
 authors = ["Firma Fiscal ACD <soporte@firmafiscalacd.com>"]
 description = "DocuUpload - Procesamiento concurrente y validación de nóminas CFDI (SAT SOAP) y cédulas SUA IMSS"
@@ -10,7 +10,12 @@ repository = "https://github.com/Ivan395/docupload"
 keywords = ["sat", "cfdi", "sua", "imss", "nominas"]
 categories = ["office-software", "gui"]
 
+[workspace]
+members = [".", "crates/docu_local"]
+
 [dependencies]
+# Capa local nueva: SQLite cifrado, bóveda, llaves, logs cifrados y sincronización con el servidor central
+docu_local = { path = "crates/docu_local" }
 # Aritmética decimal exacta para el prorrateo de cuotas IMSS (redondeo igual a ROUND(numeric, 2) de PostgreSQL)
 rust_decimal = "1.36"
 # Lectura de Excel (.xlsx) para importar asignaciones de obra desde la plantilla del analista
@@ -32,19 +37,11 @@ tempfile = "3"
 anyhow = "1.0"
 arboard = "3"
 mupdf = { git = "https://github.com/messense/mupdf-rs", default-features = false, features = ["base14-fonts"] }
-postgres = { version = "0.19", features = ["with-chrono-0_4", "with-uuid-1"] }
 uuid = { version = "1.10", features = ["v7"] }
-r2d2 = "0.8.10"
-r2d2_postgres = "0.18.2"
 sha2 = "0.10"
-rust-s3 = { version = "0.37.2", default-features = false, features = ["sync-rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 semver = "1.0"
-# TLS para PostgreSQL con rustls (sin depender de OpenSSL del sistema en Linux)
-tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-webpki-roots = "1"
 # Descompresión RAR integrada (compila el código de UnRAR; ya no se necesita 7z/unrar instalado)
 unrar = "0.5"
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
@@ -64,7 +61,7 @@ winres = "0.1"
 name = "DocUpload"
 identifier = "com.docuffacd.docupload"
 icon = ["ui/assets/app_icon.png", "ui/assets/app_icon_256.png", "ui/assets/app_icon.ico", "ui/assets/app_icon.icns"]
-version = "0.6.3"
+version = "0.6.5"
 copyright = "Copyright © 2026 Firma Fiscal ACD. Todos los derechos reservados."
 category = "Business"
 short_description = "DocUpload Fiscal & Nóminas"

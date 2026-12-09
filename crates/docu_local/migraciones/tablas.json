@@ -1,0 +1,5692 @@
+{
+ "generado_desde": "servidor central (scripts/servidor/04_metadatos_esquema.sql)",
+ "orden": [
+  "analistas",
+  "clases",
+  "fracciones",
+  "clasificaciones_registros_patronales",
+  "regimenes_fiscales",
+  "tipos_personas",
+  "clasificaciones_clientes",
+  "clientes",
+  "entidades_federativas",
+  "delegaciones",
+  "subdelegaciones",
+  "rel_delegacion_subdelegacion",
+  "registros_patronales",
+  "tipos_conceptos",
+  "conceptos",
+  "estatus",
+  "revisiones",
+  "alertas",
+  "archivos_cedulas",
+  "cfdis",
+  "conceptos_cfdis",
+  "contratos",
+  "empleados",
+  "liquidaciones",
+  "detalles_liquidaciones",
+  "nominas",
+  "detalles_nominas",
+  "empleados_duplicados_descartados",
+  "empleados_nss_equivalencias",
+  "exportaciones_reportes",
+  "imss_inhabiles",
+  "lista_conceptos_cfdis",
+  "registros_obras",
+  "reportes_liquidaciones",
+  "reportes_cambios",
+  "reportes_detalles_liquidaciones",
+  "reportes_nominas",
+  "reportes_detalles_nominas",
+  "reportes_vinculaciones_obras_liquidaciones",
+  "respaldo_depuracion",
+  "revisiones_permisos",
+  "subdelegacion",
+  "vinculaciones_obras_liquidaciones"
+ ],
+ "tablas": [
+  {
+   "tabla": "analistas",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(150)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "activo",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": false,
+     "defecto": "1"
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "usuario_pg",
+     "tipo": "text",
+     "tipo_pg": "character varying(63)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "analistas_nombre_key",
+     "unico": true,
+     "columnas": [
+      "nombre"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_analistas_usuario_pg",
+     "unico": true,
+     "columnas": [
+      "usuario_pg"
+     ],
+     "nulls_not_distinct": false,
+     "where": "(usuario_pg IS NOT NULL)"
+    }
+   ]
+  },
+  {
+   "tabla": "clases",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character(3)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "descripcion",
+     "tipo": "text",
+     "tipo_pg": "character(9)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "uq_clases_nombre",
+     "unico": true,
+     "columnas": [
+      "nombre"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "fracciones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "codigo",
+     "tipo": "text",
+     "tipo_pg": "character(4)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "actividad",
+     "tipo": "text",
+     "tipo_pg": "character varying(60)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "uq_fracciones_codigo",
+     "unico": true,
+     "columnas": [
+      "codigo"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "clasificaciones_registros_patronales",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_clase",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_fraccion",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_clase"
+     ],
+     "tabla_ref": "clases",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_fraccion"
+     ],
+     "tabla_ref": "fracciones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_clasificacion_riesgos_id_clase_id_fraccion",
+     "unico": true,
+     "columnas": [
+      "id_clase",
+      "id_fraccion"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "regimenes_fiscales",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "clave",
+     "tipo": "text",
+     "tipo_pg": "character(3)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "uq_regimenes_fiscales_clave",
+     "unico": true,
+     "columnas": [
+      "clave"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "tipos_personas",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo",
+     "tipo": "text",
+     "tipo_pg": "character(6)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "uq_tipos_personas_tipo",
+     "unico": true,
+     "columnas": [
+      "tipo"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "clasificaciones_clientes",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_regimen_fiscal",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_tipo_persona",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_regimen_fiscal"
+     ],
+     "tabla_ref": "regimenes_fiscales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_tipo_persona"
+     ],
+     "tabla_ref": "tipos_personas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_crps_id_regimen_fiscal_id_tipo_persona",
+     "unico": true,
+     "columnas": [
+      "id_regimen_fiscal",
+      "id_tipo_persona"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "clientes",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_clasificacion_cliente",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(300)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "razon_social",
+     "tipo": "text",
+     "tipo_pg": "character varying(300)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "rfc",
+     "tipo": "text",
+     "tipo_pg": "character(13)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "curp",
+     "tipo": "text",
+     "tipo_pg": "character(18)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "representante_legal",
+     "tipo": "text",
+     "tipo_pg": "character varying(150)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_clasificacion_cliente"
+     ],
+     "tabla_ref": "clasificaciones_clientes",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_clientes_curp",
+     "unico": true,
+     "columnas": [
+      "curp"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_clientes_nombre",
+     "unico": true,
+     "columnas": [
+      "nombre"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_clientes_rfc",
+     "unico": true,
+     "columnas": [
+      "rfc"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "entidades_federativas",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(150)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": []
+  },
+  {
+   "tabla": "delegaciones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "clave",
+     "tipo": "text",
+     "tipo_pg": "character(2)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(150)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "uq_delegaciones_clave",
+     "unico": true,
+     "columnas": [
+      "clave"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "subdelegaciones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "clave",
+     "tipo": "text",
+     "tipo_pg": "character(2)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(150)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "uq_subdelegaciones_clave",
+     "unico": true,
+     "columnas": [
+      "clave"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "rel_delegacion_subdelegacion",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_delegacion",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_subdelegacion",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_delegacion"
+     ],
+     "tabla_ref": "delegaciones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_subdelegacion"
+     ],
+     "tabla_ref": "subdelegaciones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_rel_del_sub_id_del",
+     "unico": false,
+     "columnas": [
+      "id_delegacion"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_rel_del_sub_id_subdel",
+     "unico": false,
+     "columnas": [
+      "id_subdelegacion"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "registros_patronales",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_cliente",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_clasificacion_regimen_persona",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "registro",
+     "tipo": "text",
+     "tipo_pg": "character(11)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "actividad",
+     "tipo": "text",
+     "tipo_pg": "character varying(300)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "domicilio",
+     "tipo": "text",
+     "tipo_pg": "character varying(500)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "codigo_postal",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "entidad",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "area_geografica",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "delegacion",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "subdelegacion",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "prima_riesgo",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "codigo_delegacion",
+     "tipo": "text",
+     "tipo_pg": "character varying(10)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "codigo_subdelegacion",
+     "tipo": "text",
+     "tipo_pg": "character varying(10)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_rel_del_sub",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_entidad_federativa",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_clasificacion_regimen_persona"
+     ],
+     "tabla_ref": "clasificaciones_registros_patronales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_cliente"
+     ],
+     "tabla_ref": "clientes",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_rel_del_sub"
+     ],
+     "tabla_ref": "rel_delegacion_subdelegacion",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_entidad_federativa"
+     ],
+     "tabla_ref": "entidades_federativas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_registros_patronales_id_cliente_registro",
+     "unico": true,
+     "columnas": [
+      "id_cliente",
+      "registro"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_registros_patronales_id_rel_del_sub",
+     "unico": true,
+     "columnas": [
+      "id",
+      "id_rel_del_sub"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_registros_patronales_id_cliente",
+     "unico": false,
+     "columnas": [
+      "id_cliente"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_registros_patronales_id_entidad_fed",
+     "unico": false,
+     "columnas": [
+      "id_entidad_federativa"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_registros_patronales_id_rel_del_sub",
+     "unico": false,
+     "columnas": [
+      "id_rel_del_sub"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_registros_patronales_registro",
+     "unico": false,
+     "columnas": [
+      "registro"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "tipos_conceptos",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character(12)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "uq_tipos_conceptos_nombre",
+     "unico": true,
+     "columnas": [
+      "nombre"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "conceptos",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_tipo_concepto",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo",
+     "tipo": "text",
+     "tipo_pg": "character(3)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(250)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_tipo_concepto"
+     ],
+     "tabla_ref": "tipos_conceptos",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_conceptos_id_tipo_concepto_tipo",
+     "unico": true,
+     "columnas": [
+      "id_tipo_concepto",
+      "tipo"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "estatus",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(150)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "uq_estatus_nombre",
+     "unico": true,
+     "columnas": [
+      "nombre"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "revisiones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_registro_patronal",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_concepto_diferencia",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_estatus_imss",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_estatus",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(150)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "folio",
+     "tipo": "text",
+     "tipo_pg": "character(20)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_entrega_imss",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_aprobacion_imss",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_maxima_aprobacion_imss",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_maxima_entrega_revision",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_maxima_entrega_imss",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_entrega_revision",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_aprobacion_prorroga",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_entrega_con_prorroga",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "pidio_prorroga",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "periodo_inicio",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "periodo_fin",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_by",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_analista_responsable",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_concepto_diferencia"
+     ],
+     "tabla_ref": "conceptos",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_estatus"
+     ],
+     "tabla_ref": "estatus",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_estatus_imss"
+     ],
+     "tabla_ref": "estatus",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "tabla_ref": "registros_patronales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "created_by"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "id_analista_responsable"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_revisiones_id_registro_patronal_folio",
+     "unico": true,
+     "columnas": [
+      "id_registro_patronal",
+      "folio"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_revisiones_id_registro_patronal_nombre",
+     "unico": true,
+     "columnas": [
+      "id_registro_patronal",
+      "nombre"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_revisiones_id_concepto_diferencia",
+     "unico": false,
+     "columnas": [
+      "id_concepto_diferencia"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_revisiones_id_registro_patronal",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "alertas",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo",
+     "tipo": "text",
+     "tipo_pg": "character varying(30)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_analista_destino",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_analista_autor",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_registro_patronal",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "resumen",
+     "tipo": "text",
+     "tipo_pg": "text",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "detalle",
+     "tipo": "json",
+     "tipo_pg": "jsonb",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "leida",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": false,
+     "defecto": "0"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_analista_autor"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "id_analista_destino"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "tabla_ref": "registros_patronales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_alertas_destino_no_leidas",
+     "unico": false,
+     "columnas": [
+      "id_analista_destino"
+     ],
+     "nulls_not_distinct": false,
+     "where": "(NOT leida)"
+    }
+   ]
+  },
+  {
+   "tabla": "archivos_cedulas",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_registro_patronal",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision_carga",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "sha256",
+     "tipo": "text",
+     "tipo_pg": "character(64)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre_original",
+     "tipo": "text",
+     "tipo_pg": "character varying(350)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "rustfs_key",
+     "tipo": "text",
+     "tipo_pg": "character varying(700)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo",
+     "tipo": "text",
+     "tipo_pg": "character varying(10)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "anio_periodo",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "mes_periodo_int",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "paginas",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "trabajadores",
+     "tipo": "int",
+     "tipo_pg": "integer",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "estado",
+     "tipo": "text",
+     "tipo_pg": "character varying(20)",
+     "nulo": false,
+     "defecto": "'STAGED'"
+    },
+    {
+     "nombre": "reemplazado_por",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "staging_key",
+     "tipo": "text",
+     "tipo_pg": "character varying(700)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_by",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "created_by"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "tabla_ref": "registros_patronales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_revision_carga"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "reemplazado_por"
+     ],
+     "tabla_ref": "archivos_cedulas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_archivos_cedulas_rp_sha",
+     "unico": true,
+     "columnas": [
+      "id_registro_patronal",
+      "sha256"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_archivos_cedulas_rp_periodo",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal",
+      "anio_periodo",
+      "mes_periodo_int"
+     ],
+     "nulls_not_distinct": false,
+     "where": "((estado)::text = 'ACTIVO'::text)"
+    },
+    {
+     "nombre": "idx_archivos_cedulas_staged",
+     "unico": false,
+     "columnas": [
+      "created_at"
+     ],
+     "nulls_not_distinct": false,
+     "where": "((estado)::text = 'STAGED'::text)"
+    }
+   ]
+  },
+  {
+   "tabla": "cfdis",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "version_cfdi",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_emision",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "numero_certificado",
+     "tipo": "text",
+     "tipo_pg": "character varying(50)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "moneda",
+     "tipo": "text",
+     "tipo_pg": "character(3)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo_comprobante",
+     "tipo": "text",
+     "tipo_pg": "character(1)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "exportacion",
+     "tipo": "text",
+     "tipo_pg": "character(2)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "metodo_pago",
+     "tipo": "text",
+     "tipo_pg": "character(3)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "serie",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "folio",
+     "tipo": "text",
+     "tipo_pg": "character varying(20)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "lugar_expedicion",
+     "tipo": "text",
+     "tipo_pg": "character(20)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "subtotal",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "descuento",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": []
+  },
+  {
+   "tabla": "conceptos_cfdis",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "clave_prod_serv",
+     "tipo": "text",
+     "tipo_pg": "character(8)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "clave_unidad",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "descripcion",
+     "tipo": "text",
+     "tipo_pg": "character varying(150)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": []
+  },
+  {
+   "tabla": "contratos",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_cfdi",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "domicilio_fiscal",
+     "tipo": "text",
+     "tipo_pg": "character varying(300)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "regimen_fiscal",
+     "tipo": "text",
+     "tipo_pg": "character(3)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "uso_cfdi",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_inicio_relacion_laboral",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "antiguedad",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "cod_antiguedad",
+     "tipo": "text",
+     "tipo_pg": "character(10)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo_contrato",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "es_sindicalizado",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo_jornada",
+     "tipo": "text",
+     "tipo_pg": "character(2)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo_regimen",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "num_empleado",
+     "tipo": "text",
+     "tipo_pg": "character(20)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "departamento",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "puesto",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "riesgo_puesto",
+     "tipo": "text",
+     "tipo_pg": "character(2)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "periodicidad_pago",
+     "tipo": "text",
+     "tipo_pg": "character(2)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "clave_entidad_federativa",
+     "tipo": "text",
+     "tipo_pg": "character(3)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_cfdi"
+     ],
+     "tabla_ref": "cfdis",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_contratos_id_cfdi",
+     "unico": false,
+     "columnas": [
+      "id_cfdi"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "empleados",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_cliente",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "rfc",
+     "tipo": "text",
+     "tipo_pg": "character(13)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "curp",
+     "tipo": "text",
+     "tipo_pg": "character(18)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "nss",
+     "tipo": "text",
+     "tipo_pg": "character(11)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "esta_activo",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "clave_ubicacion",
+     "tipo": "text",
+     "tipo_pg": "character varying(50)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "pensionado",
+     "tipo": "text",
+     "tipo_pg": "character(10)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "estado_manual",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": false,
+     "defecto": "0"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_cliente"
+     ],
+     "tabla_ref": "clientes",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_empleados_cliente_curp",
+     "unico": false,
+     "columnas": [
+      "id_cliente",
+      "curp"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_cliente_nombre",
+     "unico": false,
+     "columnas": [
+      "id_cliente",
+      "nombre"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_cliente_nss",
+     "unico": false,
+     "columnas": [
+      "id_cliente",
+      "nss"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_cliente_rfc",
+     "unico": false,
+     "columnas": [
+      "id_cliente",
+      "rfc"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_curp",
+     "unico": false,
+     "columnas": [
+      "curp"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_id_cliente",
+     "unico": false,
+     "columnas": [
+      "id_cliente"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_nombre",
+     "unico": false,
+     "columnas": [
+      "nombre"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_nss",
+     "unico": false,
+     "columnas": [
+      "nss"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_rfc",
+     "unico": false,
+     "columnas": [
+      "rfc"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_empleados_cliente_nss",
+     "unico": true,
+     "columnas": [
+      "id_cliente",
+      "nss"
+     ],
+     "nulls_not_distinct": false,
+     "where": "((nss IS NOT NULL) AND (btrim((nss)::text) <> ''::text))"
+    }
+   ]
+  },
+  {
+   "tabla": "liquidaciones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_empleado",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "mes_periodo",
+     "tipo": "text",
+     "tipo_pg": "character(15)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "anio_periodo",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre_archivo",
+     "tipo": "text",
+     "tipo_pg": "character varying(350)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "id_registro_patronal",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "mes_periodo_int",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_archivo",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "origen",
+     "tipo": "text",
+     "tipo_pg": "character varying(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_empleado"
+     ],
+     "tabla_ref": "empleados",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "tabla_ref": "registros_patronales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_archivo"
+     ],
+     "tabla_ref": "archivos_cedulas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_liquidaciones_rp_emp_periodo",
+     "unico": true,
+     "columnas": [
+      "id_registro_patronal",
+      "id_empleado",
+      "anio_periodo",
+      "mes_periodo_int"
+     ],
+     "nulls_not_distinct": true,
+     "where": null
+    },
+    {
+     "nombre": "idx_liquidaciones_emp_rp",
+     "unico": false,
+     "columnas": [
+      "id_empleado",
+      "id_registro_patronal"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_liquidaciones_empleado",
+     "unico": false,
+     "columnas": [
+      "id_empleado"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_liquidaciones_id_empleado",
+     "unico": false,
+     "columnas": [
+      "id_empleado"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_liquidaciones_id_rp",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_liquidaciones_rp_periodo",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal",
+      "anio_periodo",
+      "mes_periodo"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_liquidaciones_rp_periodo_int",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal",
+      "anio_periodo",
+      "mes_periodo_int"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "detalles_liquidaciones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_liquidacion",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "clave",
+     "tipo": "text",
+     "tipo_pg": "character(17)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "dias",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "sdi",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "lic",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inc",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "aus",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "cf",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "exc_pat",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "exc_obr",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "pd_pat",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "pd_obr",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "gmp_pat",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "gmp_obr",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "rt",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "iv_pat",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "iv_obr",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "gps",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "patronal",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "obrera",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "subtotal",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_liquidacion"
+     ],
+     "tabla_ref": "liquidaciones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_detalles_liq_id_clave_fecha",
+     "unico": false,
+     "columnas": [
+      "id_liquidacion",
+      "clave",
+      "fecha"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_detalles_liquidaciones_id_liquidacion",
+     "unico": false,
+     "columnas": [
+      "id_liquidacion"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "nominas",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_cfdi",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_empleado",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "version_nomina",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo_nomina",
+     "tipo": "text",
+     "tipo_pg": "character(3)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_pago",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_inicial_pago",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_final_pago",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "num_dias_pagados",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_sueldos",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_gravado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_exento",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_otras_deducciones",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_impuestos_retenidos",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_base_cotizacion_aportacion",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_diario_integrado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_diario_calculado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_base_cotizacion_aportacion_calculado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_diario_integrado_calculado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_version",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_numero_cert_sat",
+     "tipo": "text",
+     "tipo_pg": "character varying(50)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_rfc_proveedor_cert",
+     "tipo": "text",
+     "tipo_pg": "character(13)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_uuid",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_fecha",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre_archivo",
+     "tipo": "text",
+     "tipo_pg": "character varying(350)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "id_registro_patronal",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_cfdi"
+     ],
+     "tabla_ref": "cfdis",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_empleado"
+     ],
+     "tabla_ref": "empleados",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "tabla_ref": "registros_patronales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_nominas_emp_fecha",
+     "unico": false,
+     "columnas": [
+      "id_empleado",
+      "fecha_pago DESC NULLS LAST"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_nominas_emp_rev",
+     "unico": false,
+     "columnas": [
+      "id_empleado",
+      "id_revision"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_nominas_emp_rp",
+     "unico": false,
+     "columnas": [
+      "id_empleado",
+      "id_registro_patronal"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_nominas_id_cfdi",
+     "unico": false,
+     "columnas": [
+      "id_cfdi"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_nominas_id_empleado",
+     "unico": false,
+     "columnas": [
+      "id_empleado"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_nominas_id_registro_patronal",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_nominas_id_revision",
+     "unico": false,
+     "columnas": [
+      "id_revision"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_nominas_timbre_uuid",
+     "unico": true,
+     "columnas": [
+      "timbre_uuid"
+     ],
+     "nulls_not_distinct": false,
+     "where": "(timbre_uuid IS NOT NULL)"
+    }
+   ]
+  },
+  {
+   "tabla": "detalles_nominas",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_nomina",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_concepto",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "clave",
+     "tipo": "text",
+     "tipo_pg": "character(10)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "concepto",
+     "tipo": "text",
+     "tipo_pg": "character varying(250)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "importe_gravado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "importe_exento",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "importe",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_concepto"
+     ],
+     "tabla_ref": "conceptos",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_nomina"
+     ],
+     "tabla_ref": "nominas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_detalles_nominas_id_concepto",
+     "unico": false,
+     "columnas": [
+      "id_concepto"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_detalles_nominas_id_nomina",
+     "unico": false,
+     "columnas": [
+      "id_nomina"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "empleados_duplicados_descartados",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_cliente",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_empleado_a",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_empleado_b",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_cliente"
+     ],
+     "tabla_ref": "clientes",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_empleado_a"
+     ],
+     "tabla_ref": "empleados",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_empleado_b"
+     ],
+     "tabla_ref": "empleados",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_empleados_duplicados_descartados",
+     "unico": true,
+     "columnas": [
+      "id_empleado_a",
+      "id_empleado_b"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_duplicados_descartados_cliente",
+     "unico": false,
+     "columnas": [
+      "id_cliente"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "empleados_nss_equivalencias",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_cliente",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "nss_alterno",
+     "tipo": "text",
+     "tipo_pg": "character varying(11)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_empleado",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "motivo",
+     "tipo": "text",
+     "tipo_pg": "text",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_cliente"
+     ],
+     "tabla_ref": "clientes",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_empleado"
+     ],
+     "tabla_ref": "empleados",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_empleados_nss_equivalencias_cliente_nss",
+     "unico": true,
+     "columnas": [
+      "id_cliente",
+      "nss_alterno"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_empleados_nss_equivalencias_empleado",
+     "unico": false,
+     "columnas": [
+      "id_empleado"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "exportaciones_reportes",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo",
+     "tipo": "text",
+     "tipo_pg": "character varying(10)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "version",
+     "tipo": "int",
+     "tipo_pg": "integer",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "sha256",
+     "tipo": "text",
+     "tipo_pg": "character(64)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "rustfs_key",
+     "tipo": "text",
+     "tipo_pg": "character varying(700)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "resumen",
+     "tipo": "json",
+     "tipo_pg": "jsonb",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_export_rev_tipo_version",
+     "unico": true,
+     "columnas": [
+      "id_revision",
+      "tipo",
+      "version"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "imss_inhabiles",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "dia",
+     "tipo": "text",
+     "tipo_pg": "character(9)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "motivo",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "es_sistema",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": true,
+     "defecto": "0"
+    },
+    {
+     "nombre": "creado_sistema",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": true,
+     "defecto": "1"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "uq_imss_inhabiles_fecha",
+     "unico": true,
+     "columnas": [
+      "fecha"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "lista_conceptos_cfdis",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_cfdi",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_concepto_cfdi",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "cantidad",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "valor_unitario",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "importe",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "descuento",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "objeto_imp",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_cfdi"
+     ],
+     "tabla_ref": "cfdis",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_concepto_cfdi"
+     ],
+     "tabla_ref": "conceptos_cfdis",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_lista_conceptos_cfdis_id_cfdi",
+     "unico": false,
+     "columnas": [
+      "id_cfdi"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_lista_conceptos_cfdis_id_concepto_cfdi",
+     "unico": false,
+     "columnas": [
+      "id_concepto_cfdi"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "registros_obras",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_registro_patronal",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "numero",
+     "tipo": "text",
+     "tipo_pg": "character(15)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "clase",
+     "tipo": "text",
+     "tipo_pg": "character(15)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo_obra",
+     "tipo": "text",
+     "tipo_pg": "character varying(150)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_inicio",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_fin",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "ubicacion",
+     "tipo": "text",
+     "tipo_pg": "character varying(500)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "superficie_construido",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "monto",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "delegacion",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "subdelegacion",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "creado_usuario",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": true,
+     "defecto": "0"
+    },
+    {
+     "nombre": "activa",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": false,
+     "defecto": "1"
+    },
+    {
+     "nombre": "desactivada_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_by",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "updated_by",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "tabla_ref": "registros_patronales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "created_by"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "updated_by"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_registros_obras_id_revision_numero",
+     "unico": true,
+     "columnas": [
+      "id_revision",
+      "numero"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_registros_obras_id_registro_patronal",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_registros_obras_id_revision",
+     "unico": false,
+     "columnas": [
+      "id_revision"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_registros_obras_rev_activa",
+     "unico": false,
+     "columnas": [
+      "id_revision"
+     ],
+     "nulls_not_distinct": false,
+     "where": "activa"
+    }
+   ]
+  },
+  {
+   "tabla": "reportes_liquidaciones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_liquidacion",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_empleado",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "mes_periodo",
+     "tipo": "text",
+     "tipo_pg": "character(15)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "anio_periodo",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre_archivo",
+     "tipo": "text",
+     "tipo_pg": "character varying(350)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "id_registro_patronal",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "mes_periodo_int",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "estado",
+     "tipo": "text",
+     "tipo_pg": "character varying(20)",
+     "nulo": false,
+     "defecto": "'ACTIVO'"
+    },
+    {
+     "nombre": "editado_usuario",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": false,
+     "defecto": "0"
+    },
+    {
+     "nombre": "cedula_actualizada",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": false,
+     "defecto": "0"
+    },
+    {
+     "nombre": "version",
+     "tipo": "int",
+     "tipo_pg": "integer",
+     "nulo": false,
+     "defecto": "0"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_empleado"
+     ],
+     "tabla_ref": "empleados",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_liquidacion"
+     ],
+     "tabla_ref": "liquidaciones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "tabla_ref": "registros_patronales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "uq_rl_rev_emp_periodo",
+     "unico": true,
+     "columnas": [
+      "id_revision",
+      "id_empleado",
+      "anio_periodo",
+      "mes_periodo_int"
+     ],
+     "nulls_not_distinct": true,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_liquidaciones_empleado",
+     "unico": false,
+     "columnas": [
+      "id_empleado"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_liquidaciones_id_liq",
+     "unico": false,
+     "columnas": [
+      "id_liquidacion"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_liquidaciones_id_revision",
+     "unico": false,
+     "columnas": [
+      "id_revision"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_liquidaciones_id_rp",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_liquidaciones_rp_emp",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal",
+      "id_empleado"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_liquidaciones_rp_periodo",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal",
+      "anio_periodo",
+      "mes_periodo"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_liquidaciones_rp_rev_periodo_int",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal",
+      "id_revision",
+      "anio_periodo",
+      "mes_periodo_int"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "reportes_cambios",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_reporte_liquidacion",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "lote_id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "accion",
+     "tipo": "text",
+     "tipo_pg": "character varying(30)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "antes",
+     "tipo": "json",
+     "tipo_pg": "jsonb",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "despues",
+     "tipo": "json",
+     "tipo_pg": "jsonb",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "usuario",
+     "tipo": "text",
+     "tipo_pg": "character varying(100)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "deshecho_por",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_registro_obra",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_analista",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_reporte_liquidacion"
+     ],
+     "tabla_ref": "reportes_liquidaciones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "id_analista"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_reportes_cambios_lote",
+     "unico": false,
+     "columnas": [
+      "lote_id"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_cambios_rev",
+     "unico": false,
+     "columnas": [
+      "id_revision",
+      "created_at DESC"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "reportes_detalles_liquidaciones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_reporte_liquidacion",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "clave",
+     "tipo": "text",
+     "tipo_pg": "character(17)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "dias",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "sdi",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "lic",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inc",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "aus",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "cf",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "exc_pat",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "exc_obr",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "pd_pat",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "pd_obr",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "gmp_pat",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "gmp_obr",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "rt",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "iv_pat",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "iv_obr",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "gps",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "patronal",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "obrera",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "subtotal",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "id_registro_obra",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "dias_registro_obra",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "tiene_inconsistencia",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": false,
+     "defecto": "0"
+    },
+    {
+     "nombre": "observacion_validacion",
+     "tipo": "text",
+     "tipo_pg": "text",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_reporte_liquidacion"
+     ],
+     "tabla_ref": "reportes_liquidaciones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_registro_obra"
+     ],
+     "tabla_ref": "registros_obras",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_reportes_detalles_liq_combo",
+     "unico": false,
+     "columnas": [
+      "id_reporte_liquidacion",
+      "id_registro_obra"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_detalles_liq_id_clave_fecha",
+     "unico": false,
+     "columnas": [
+      "id_reporte_liquidacion",
+      "clave",
+      "fecha"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_detalles_liq_id_obra",
+     "unico": false,
+     "columnas": [
+      "id_registro_obra"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_detalles_liq_id_rep",
+     "unico": false,
+     "columnas": [
+      "id_reporte_liquidacion"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "reportes_nominas",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_nomina",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_empleado",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "version_nomina",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo_nomina",
+     "tipo": "text",
+     "tipo_pg": "character(3)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_pago",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_inicial_pago",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_final_pago",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "num_dias_pagados",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_sueldos",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_gravado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_exento",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_otras_deducciones",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "total_impuestos_retenidos",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_base_cotizacion_aportacion",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_diario_integrado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_diario_calculado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_base_cotizacion_aportacion_calculado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "salario_diario_integrado_calculado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_version",
+     "tipo": "text",
+     "tipo_pg": "character(5)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_numero_cert_sat",
+     "tipo": "text",
+     "tipo_pg": "character varying(50)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_rfc_proveedor_cert",
+     "tipo": "text",
+     "tipo_pg": "character(13)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_uuid",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "timbre_fecha",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "nombre_archivo",
+     "tipo": "text",
+     "tipo_pg": "character varying(350)",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "id_registro_patronal",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "estado",
+     "tipo": "text",
+     "tipo_pg": "character varying(20)",
+     "nulo": false,
+     "defecto": "'ACTIVO'"
+    },
+    {
+     "nombre": "editado_usuario",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": false,
+     "defecto": "0"
+    },
+    {
+     "nombre": "sintetica",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": false,
+     "defecto": "0"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_empleado"
+     ],
+     "tabla_ref": "empleados",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_nomina"
+     ],
+     "tabla_ref": "nominas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "tabla_ref": "registros_patronales",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_reportes_nominas_id_empleado",
+     "unico": false,
+     "columnas": [
+      "id_empleado"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_nominas_id_nomina",
+     "unico": false,
+     "columnas": [
+      "id_nomina"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_nominas_id_revision",
+     "unico": false,
+     "columnas": [
+      "id_revision"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_nominas_id_rp",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_nominas_rev_estado",
+     "unico": false,
+     "columnas": [
+      "id_revision",
+      "estado"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_reportes_nominas_rev_nomina",
+     "unico": true,
+     "columnas": [
+      "id_revision",
+      "id_nomina"
+     ],
+     "nulls_not_distinct": false,
+     "where": "(id_nomina IS NOT NULL)"
+    }
+   ]
+  },
+  {
+   "tabla": "reportes_detalles_nominas",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_reporte_nomina",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_concepto",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "clave",
+     "tipo": "text",
+     "tipo_pg": "character(10)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "concepto",
+     "tipo": "text",
+     "tipo_pg": "character varying(250)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "importe_gravado",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "importe_exento",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "importe",
+     "tipo": "real",
+     "tipo_pg": "double precision",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_concepto"
+     ],
+     "tabla_ref": "conceptos",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_reporte_nomina"
+     ],
+     "tabla_ref": "reportes_nominas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_reportes_detalles_nom_rep",
+     "unico": false,
+     "columnas": [
+      "id_reporte_nomina",
+      "id_concepto"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_detalles_nominas_id_rep",
+     "unico": false,
+     "columnas": [
+      "id_reporte_nomina"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "reportes_vinculaciones_obras_liquidaciones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_registro_obra",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_reporte_liquidacion",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "dias_registro_obra",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_registro_obra"
+     ],
+     "tabla_ref": "registros_obras",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_reporte_liquidacion"
+     ],
+     "tabla_ref": "reportes_liquidaciones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_reportes_vinc_obras_id_obra",
+     "unico": false,
+     "columnas": [
+      "id_registro_obra"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_reportes_vinc_obras_id_rep",
+     "unico": false,
+     "columnas": [
+      "id_reporte_liquidacion"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "respaldo_depuracion",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "proceso",
+     "tipo": "text",
+     "tipo_pg": "character varying(60)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "tabla",
+     "tipo": "text",
+     "tipo_pg": "character varying(80)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_registro",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_sobreviviente",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "datos",
+     "tipo": "json",
+     "tipo_pg": "jsonb",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": [
+    {
+     "nombre": "idx_respaldo_depuracion_proceso",
+     "unico": false,
+     "columnas": [
+      "proceso",
+      "tabla"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "revisiones_permisos",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_analista_dueno",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_analista_solicitante",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo",
+     "tipo": "text",
+     "tipo_pg": "character varying(25)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "estado",
+     "tipo": "text",
+     "tipo_pg": "character varying(20)",
+     "nulo": false,
+     "defecto": "'PENDIENTE'"
+    },
+    {
+     "nombre": "vigencia_horas",
+     "tipo": "int",
+     "tipo_pg": "integer",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "aprobado_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "expira_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "motivo",
+     "tipo": "text",
+     "tipo_pg": "text",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_analista_dueno"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "NO ACTION"
+    },
+    {
+     "columnas": [
+      "id_analista_solicitante"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "NO ACTION"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_revisiones_permisos_revision",
+     "unico": false,
+     "columnas": [
+      "id_revision",
+      "estado"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
+   "tabla": "subdelegacion",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [],
+   "indices": []
+  },
+  {
+   "tabla": "vinculaciones_obras_liquidaciones",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_registro_obra",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_liquidacion",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "dias_registro_obra",
+     "tipo": "int",
+     "tipo_pg": "smallint",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "created_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_liquidacion"
+     ],
+     "tabla_ref": "liquidaciones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_registro_obra"
+     ],
+     "tabla_ref": "registros_obras",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_vinculaciones_obras_id_liq",
+     "unico": false,
+     "columnas": [
+      "id_liquidacion"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_vinculaciones_obras_id_obra",
+     "unico": false,
+     "columnas": [
+      "id_registro_obra"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_vinculaciones_obras_id_registro_obra",
+     "unico": false,
+     "columnas": [
+      "id_registro_obra"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_vol_liq_obra_id",
+     "unico": true,
+     "columnas": [
+      "id_liquidacion",
+      "id_registro_obra"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  }
+ ]
+}

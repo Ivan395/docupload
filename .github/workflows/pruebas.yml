@@ -1,0 +1,142 @@
+# Flujo de pruebas de las ramas de trabajo (no master; master lo cubre release.yml).
+#
+# - compilar: cargo check, clippy y pruebas de docu_local en Linux, Windows y macOS. En Linux también
+#   corren las pruebas del binario docu_ffacd.
+# - punta_a_punta: levanta PostgreSQL 19 como servicio, prepara el servidor de prueba con
+#   scripts/desarrollo/servidor_de_prueba.sh y corre las pruebas ignoradas de docu_local que hablan con PostgreSQL.
+
+name: Pruebas
+
+on:
+  pull_request:
+  push:
+    branches-ignore:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Evita dos ejecuciones simultáneas para la misma referencia.
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Compilación, lint y pruebas por sistema operativo.
+  # ---------------------------------------------------------------------------
+  compilar:
+    name: Compilar y probar (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust con clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # Mismas dependencias de sistema que release.yml (perl compila OpenSSL y SQLCipher dentro del crate docu_local).
+      - name: Instalar dependencias del sistema (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev clang libclang-dev perl pkg-config build-essential xvfb libxkbcommon-x11-0
+
+      # Configura el entorno MSVC para que las herramientas de compilación estén en PATH (como en release.yml).
+      - name: Configurar entorno MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cachear dependencias de cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-pruebas-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Comprobar el workspace con pruebas
+        run: cargo check --workspace --tests
+
+      - name: Clippy de docu_local
+        run: cargo clippy -p docu_local --tests -- -D warnings
+
+      - name: Pruebas de docu_local
+        run: cargo test -p docu_local
+
+      # Las pruebas de la interfaz crean ventanas de Slint: necesitan una pantalla. xvfb da una virtual y el
+      # renderizador por software evita depender de OpenGL en el runner.
+      - name: Pruebas del binario docu_ffacd (Linux)
+        if: runner.os == 'Linux'
+        env:
+          SLINT_BACKEND: winit-software
+        run: xvfb-run -a cargo test --bin docu_ffacd
+
+  # ---------------------------------------------------------------------------
+  # Pruebas de punta a punta contra un PostgreSQL 19 desechable.
+  # ---------------------------------------------------------------------------
+  punta_a_punta:
+    name: Pruebas de punta a punta (PostgreSQL 19)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_PASSWORD: prueba
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Instalar cliente PostgreSQL si falta
+        shell: bash
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+
+      - name: Instalar dependencias del sistema
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev clang libclang-dev perl pkg-config build-essential
+
+      - name: Cachear dependencias de cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-punta-a-punta-cargo-${{ hashFiles('Cargo.lock') }}
+
+      # Crea roles, base, esquema y analistas de prueba; exporta las variables DOCU_PRUEBA_* al resto del job.
+      - name: Preparar servidor de prueba
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/desarrollo/servidor_de_prueba.sh postgres://postgres:prueba@127.0.0.1:5432/postgres > "$RUNNER_TEMP/servidor_de_prueba.log"
+          cat "$RUNNER_TEMP/servidor_de_prueba.log"
+          grep '^export DOCU_PRUEBA_' "$RUNNER_TEMP/servidor_de_prueba.log" | sed 's/^export //' >> "$GITHUB_ENV"
+
+      - name: Pruebas ignoradas de punta a punta
+        run: cargo test -p docu_local -- --ignored hidrata_desde_servidor_de_prueba dos_equipos_convergen cambia_la_contrasena_con_scram --nocapture

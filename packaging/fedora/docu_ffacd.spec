@@ -21,7 +21,14 @@ Requires:       libwayland-egl
 Requires:       libglvnd-egl
 Requires:       libglvnd-glx
 Requires:       xdg-utils
+# Sincronización cada hora (systemd), cuentas en el grupo nordvpn (shadow-utils) y descarga de NordVPN (curl)
+Requires:       systemd
+Requires:       shadow-utils
+Requires:       curl
+Requires:       ca-certificates
 Recommends:     xdg-desktop-portal
+# Llavero del usuario (Secret Service) para la llave de la base local
+Recommends:     (gnome-keyring or kf6-kwallet or kf5-kwallet)
 
 %description
 DocuUpload Fiscal & Nóminas ACD
@@ -41,6 +48,12 @@ install -m 644 %{_sourcedir}/app_icon_256.png %{buildroot}%{_datadir}/icons/hico
 install -m 644 %{_sourcedir}/app_icon_64.png %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/docu_ffacd.png
 install -m 644 %{_sourcedir}/app_icon_32.png %{buildroot}%{_datadir}/icons/hicolor/32x32/apps/docu_ffacd.png
 install -m 644 %{_sourcedir}/app_icon.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/docu_ffacd.svg
+install -Dm755 %{_sourcedir}/instalar-dependencias.sh %{buildroot}/usr/lib/docu_ffacd/instalar-dependencias
+install -Dm755 %{_sourcedir}/postinstalar.sh %{buildroot}/usr/lib/docu_ffacd/postinstalar
+install -Dm755 %{_sourcedir}/prequitar.sh %{buildroot}/usr/lib/docu_ffacd/prequitar
+install -Dm644 %{_sourcedir}/docu-ffacd-sync.service %{buildroot}/usr/lib/systemd/system/docu-ffacd-sync.service
+install -Dm644 %{_sourcedir}/docu-ffacd-sync.timer %{buildroot}/usr/lib/systemd/system/docu-ffacd-sync.timer
+install -Dm644 %{_sourcedir}/docu-ffacd-dependencias.service %{buildroot}/usr/lib/systemd/system/docu-ffacd-dependencias.service
 
 %files
 %{_bindir}/docu_ffacd
@@ -49,12 +62,23 @@ install -m 644 %{_sourcedir}/app_icon.svg %{buildroot}%{_datadir}/icons/hicolor/
 %{_datadir}/icons/hicolor/64x64/apps/docu_ffacd.png
 %{_datadir}/icons/hicolor/32x32/apps/docu_ffacd.png
 %{_datadir}/icons/hicolor/scalable/apps/docu_ffacd.svg
+/usr/lib/docu_ffacd/
+/usr/lib/systemd/system/docu-ffacd-sync.service
+/usr/lib/systemd/system/docu-ffacd-sync.timer
+/usr/lib/systemd/system/docu-ffacd-dependencias.service
 
 %post
 /bin/touch --no-create %{_datadir}/icons/hicolor &>/dev/null || :
-%{_bindir}/update-desktop-database &>/dev/null || :
+# Carpetas de máquina, temporizador de sincronización e instalación de NordVPN en segundo plano.
+/usr/lib/docu_ffacd/postinstalar || :
+
+%preun
+if [ $1 -eq 0 ] ; then
+    /usr/lib/docu_ffacd/prequitar || :
+fi
 
 %postun
+[ -d /run/systemd/system ] && systemctl daemon-reload &>/dev/null || :
 if [ $1 -eq 0 ] ; then
     /bin/touch --no-create %{_datadir}/icons/hicolor &>/dev/null || :
     %{_bindir}/gtk-update-icon-cache %{_datadir}/icons/hicolor &>/dev/null || :
@@ -62,6 +86,9 @@ if [ $1 -eq 0 ] ; then
 fi
 
 %changelog
+* Tue Dec 08 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.5-1
+- Base local SQLite cifrada con sincronización de dos vías al servidor central, bóveda cifrada de archivos, permisos y alertas entre analistas, rehidratación y cambio de contraseña.
+
 * Mon Dec 07 2026 Firma Fiscal ACD <soporte@firmafiscalacd.com> - 0.6.3-1
 - Credenciales de PostgreSQL y RustFS fuera del código: se leen de db_config.json, rustfs_config.json o variables de entorno.
 

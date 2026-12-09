@@ -6,3 +6,7 @@ db_config.json
 credenciales.env
 *.env
 rustfs_config.json
+
+# Archivos de conexión por analista (contienen contraseñas)
+conexion_docu*.json
+cred-server-remote*.json

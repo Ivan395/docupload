@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use calamine::{open_workbook_auto, Data, Reader};
-use postgres::Client;
+use crate::db::local::Client;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use uuid::Uuid;
 
@@ -636,8 +636,8 @@ struct EstadoAsistente {
 fn consultar_revisiones_rp(client: &mut Client, rev: Uuid) -> Result<Vec<(Uuid, Option<String>)>, String> {
     let filas = client
         .query(
-            "SELECT r.id, r.nombre FROM public.revisiones r \
-             WHERE r.id_registro_patronal = (SELECT id_registro_patronal FROM public.revisiones WHERE id = $1) \
+            "SELECT r.id, r.nombre FROM revisiones r \
+             WHERE r.id_registro_patronal = (SELECT id_registro_patronal FROM revisiones WHERE id = $1) \
                AND r.id <> $1 ORDER BY r.created_at DESC",
             &[&rev],
         )
@@ -651,9 +651,9 @@ fn consultar_asignaciones(client: &mut Client, origen: Uuid) -> Result<Vec<Asign
         .query(
             "SELECT rl.id_empleado, rl.anio_periodo, rl.mes_periodo_int, \
                     array_agg(DISTINCT BTRIM(UPPER(ro.numero))) \
-             FROM public.reportes_liquidaciones rl \
-             JOIN public.reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id \
-             JOIN public.registros_obras ro ON ro.id = d.id_registro_obra \
+             FROM reportes_liquidaciones rl \
+             JOIN reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id \
+             JOIN registros_obras ro ON ro.id = d.id_registro_obra \
              WHERE rl.id_revision = $1 \
              GROUP BY 1, 2, 3",
             &[&origen],
@@ -1048,7 +1048,7 @@ mod tests {
             }
         };
         let revs: Vec<uuid::Uuid> = client
-            .query("SELECT DISTINCT id_revision FROM public.reportes_liquidaciones", &[])
+            .query("SELECT DISTINCT id_revision FROM reportes_liquidaciones", &[])
             .expect("revisiones")
             .iter()
             .map(|r| r.get(0))

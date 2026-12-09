@@ -548,6 +548,7 @@ fn aplicar_segun_so(file: &Path, kind: &InstallKind) -> Result<(), String> {
                 ])
                 .spawn()
                 .map_err(|e| format!("Error ejecutando el instalador de Windows: {e}"))?;
+            crate::db::cerrar_global_pool();
             std::process::exit(0);
         }
         InstallKind::WindowsPortable { exe } => {
@@ -555,6 +556,7 @@ fn aplicar_segun_so(file: &Path, kind: &InstallKind) -> Result<(), String> {
             Command::new(exe)
                 .spawn()
                 .map_err(|e| format!("Error ejecutando la nueva versión: {e}"))?;
+            crate::db::cerrar_global_pool();
             std::process::exit(0);
         }
         _ => Err(INSTALACION_NO_RECONOCIDA.to_string()),
@@ -620,6 +622,7 @@ fn aplicar_segun_so(file: &Path, kind: &InstallKind) -> Result<(), String> {
             Command::new(path)
                 .spawn()
                 .map_err(|e| format!("Error ejecutando la nueva versión: {e}"))?;
+            crate::db::cerrar_global_pool();
             std::process::exit(0);
         }
         InstallKind::Deb => instalar_con_pkexec(&["apt-get", "install", "-y"], file),
@@ -729,6 +732,7 @@ fn instalar_con_pkexec(comando: &[&str], file: &Path) -> Result<(), String> {
     Command::new(actual)
         .spawn()
         .map_err(|e| format!("Error reiniciando la aplicación: {e}"))?;
+    crate::db::cerrar_global_pool();
     std::process::exit(0);
 }
 
@@ -788,6 +792,7 @@ fn reemplazar_app_macos(dmg: &Path, bundle: &Path) -> Result<(), String> {
         .arg(bundle)
         .spawn()
         .map_err(|e| format!("Error reiniciando la aplicación: {e}"))?;
+    crate::db::cerrar_global_pool();
     std::process::exit(0);
 }
 
@@ -892,6 +897,8 @@ mod tests {
             "docu_ffacd-0.6.0-1.x86_64.rpm",
             "docu_ffacd-0.6.0-1-x86_64.pkg.tar.zst",
             "DocuUpload-0.6.0-macos-universal.dmg",
+            // Instalador inicial de macOS: el actualizador debe seguir eligiendo el .dmg.
+            "DocuUpload-0.6.0-macos-universal.pkg",
             "SHA256SUMS",
         ]
         .iter()

@@ -1,0 +1,838 @@
+//! Ciclo de sincronización de dos vías con el servidor central (Fase 6, sección 10.3).
+//!
+//! Orden de un ciclo:
+//! 1. **Subida**: la cola `sync_salida` va en lotes a `sync_aplicar_lote`. Cada resultado se aplica en local:
+//!    `fusionado` cambia el id local por el del servidor (9.4); `descartado`/`rechazado`/`parcial` vuelven a
+//!    leer la fila del servidor para quedar iguales; `error` se reintenta en el siguiente ciclo (hasta 5 veces).
+//! 2. **Bajada**: `sync_cambios_desde` con el cursor `(xid, seq)` guardado; cada cambio se aplica con LWW por
+//!    campo ([`crate::aplicar::aplicar_cambio`]) sin volver a encolarse.
+//! 3. **Archivos**: se suben los objetos `PENDIENTE_SUBIDA` de la bóveda y se bajan (cifrándolos) los que
+//!    están en RustFS y faltan en este equipo.
+//!
+//! Solo se sale a la red aquí: el resto del programa trabaja con la base y la bóveda locales.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use serde_json::{json, Map, Value};
+use sqlx::postgres::PgPool;
+use sqlx::types::Json;
+use sqlx::{Connection, Row, SqliteConnection};
+use uuid::Uuid;
+
+use crate::aplicar::{aplicar_cambio, fusionar_local, marcar_bajada, tabla, upsert_fila};
+use crate::boveda::Boveda;
+use crate::esquema::{self, catalogo};
+use crate::remoto::AlmacenObjetos;
+use crate::valores::campos_hacia_pg;
+use crate::{BaseLocal, Error, Resultado};
+
+/// Filas de la cola por lote de subida.
+const LOTE_SUBIDA: i64 = 500;
+/// Cambios por página de bajada.
+const LOTE_BAJADA: i32 = 1000;
+/// Intentos de una entrada con `error` antes de dejarla en `ERROR`.
+const MAX_INTENTOS: i64 = 5;
+
+/// Resumen de un ciclo.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ResumenSync {
+    pub subidos: u64,
+    pub fusionados: u64,
+    pub rechazados: u64,
+    pub con_error: u64,
+    pub bajados: u64,
+    pub archivos_subidos: u64,
+    pub archivos_bajados: u64,
+    pub archivos_con_error: u64,
+    /// Archivos de este equipo replicados en la papelera o borrados en RustFS.
+    pub archivos_retirados: u64,
+    /// Archivos que el otro equipo mandó a la papelera o borró (aquí pasan a la papelera local).
+    pub archivos_retirados_remotos: u64,
+}
+
+impl ResumenSync {
+    pub fn texto(&self) -> String {
+        format!(
+            "subidos {} (fusionados {}, rechazados {}, con error {}), bajados {}, archivos subidos {}, archivos bajados {}{}",
+            self.subidos,
+            self.fusionados,
+            self.rechazados,
+            self.con_error,
+            self.bajados,
+            self.archivos_subidos,
+            self.archivos_bajados,
+            if self.archivos_con_error > 0 { format!(", archivos con error {}", self.archivos_con_error) } else { String::new() }
+        ) + &if self.archivos_retirados + self.archivos_retirados_remotos > 0 {
+            format!(
+                ", archivos a la papelera: {} de este equipo, {} del otro",
+                self.archivos_retirados, self.archivos_retirados_remotos
+            )
+        } else {
+            String::new()
+        }
+    }
+}
+
+/// Identificador de este equipo (lo crea [`esquema::aplicar_esquema`]).
+pub async fn dispositivo(base: &BaseLocal) -> Resultado<Uuid> {
+    let d = esquema::estado(&base.lectura, "dispositivo").await?.ok_or_else(|| Error::otro("la base local no tiene dispositivo"))?;
+    Uuid::parse_str(&d).map_err(|e| Error::otro(format!("dispositivo inválido: {e}")))
+}
+
+/// Ciclo completo: subida, bajada y archivos.
+pub async fn sincronizar(
+    base: &BaseLocal,
+    pg: &PgPool,
+    almacen: Arc<dyn AlmacenObjetos>,
+    boveda: &Boveda,
+) -> Resultado<ResumenSync> {
+    crate::remoto::verificar_version_servidor(pg).await?;
+    let disp = dispositivo(base).await?;
+    let mut r = ResumenSync::default();
+    subir(base, pg, &disp, &mut r).await?;
+    bajar(base, pg, &disp, &mut r).await?;
+    sincronizar_archivos(base, almacen, boveda, &mut r).await?;
+    let ahora = chrono::Utc::now().to_rfc3339();
+    esquema::fijar_estado(&base.escritura, "ultima_sync", Some(&ahora)).await?;
+    Ok(r)
+}
+
+// ---------------------------------------------------------------------------
+// Subida
+// ---------------------------------------------------------------------------
+
+struct Entrada {
+    seq: i64,
+    tabla: String,
+    id: Uuid,
+    op: String,
+}
+
+async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) -> Resultado<()> {
+    let mut desde: i64 = 0;
+    loop {
+        let filas = sqlx::query(
+            "SELECT seq, tabla, id, op, campos, hlc FROM sync_salida WHERE estado = 'PENDIENTE' AND seq > ? ORDER BY seq LIMIT ?",
+        )
+        .bind(desde)
+        .bind(LOTE_SUBIDA)
+        .fetch_all(&base.escritura)
+        .await?;
+        if filas.is_empty() {
+            return Ok(());
+        }
+        let mut entradas = Vec::with_capacity(filas.len());
+        let mut lote = Vec::with_capacity(filas.len());
+        for f in &filas {
+            let e = Entrada { seq: f.try_get("seq")?, tabla: f.try_get("tabla")?, id: f.try_get("id")?, op: f.try_get("op")? };
+            let campos: Option<String> = f.try_get("campos")?;
+            let hlc: String = f.try_get("hlc")?;
+            let t = tabla(&e.tabla)?;
+            let campos = match campos.as_deref().map(serde_json::from_str::<Value>) {
+                Some(Ok(v)) => campos_hacia_pg(t, &v),
+                Some(Err(err)) => return Err(Error::otro(format!("sync_salida {}: campos inválidos: {err}", e.seq))),
+                None => Value::Null,
+            };
+            lote.push(json!({"tabla": e.tabla, "id": e.id.to_string(), "op": e.op, "campos": campos, "hlc": hlc}));
+            desde = e.seq;
+            entradas.push(e);
+        }
+        let resp: Value = sqlx::query_scalar("SELECT public.sync_aplicar_lote($1, $2)")
+            .bind(disp)
+            .bind(Json(Value::Array(lote)))
+            .fetch_one(pg)
+            .await?;
+        let resultados = resp["resultados"].as_array().cloned().unwrap_or_default();
+
+        // Filas que hay que volver a leer del servidor (el servidor no aceptó todo lo que mandamos).
+        let mut releer: BTreeSet<(String, Uuid)> = BTreeSet::new();
+        let mut con = base.escritura.acquire().await?;
+        let mut tx = con.begin().await?;
+        sqlx::query("PRAGMA defer_foreign_keys = ON").execute(&mut *tx).await?;
+        marcar_bajada(&mut tx, true).await?;
+        for (pos, e) in entradas.iter().enumerate() {
+            let res = resultados.iter().find(|x| x["i"].as_i64() == Some(pos as i64 + 1)).cloned().unwrap_or(Value::Null);
+            let estado = res["estado"].as_str().unwrap_or("error");
+            let mensaje = res["mensaje"].as_str().map(str::to_string);
+            match estado {
+                "error" => {
+                    r.con_error += 1;
+                    log::warn!("sync: el servidor no aplicó {} {} {}: {}", e.op, e.tabla, e.id, mensaje.as_deref().unwrap_or("?"));
+                    sqlx::query(
+                        "UPDATE sync_salida SET intentos = intentos + 1, ultimo_error = ?,
+                             estado = CASE WHEN intentos + 1 >= ? THEN 'ERROR' ELSE 'PENDIENTE' END WHERE seq = ?",
+                    )
+                    .bind(&mensaje)
+                    .bind(MAX_INTENTOS)
+                    .bind(e.seq)
+                    .execute(&mut *tx)
+                    .await?;
+                    continue;
+                }
+                "fusionado" => {
+                    r.fusionados += 1;
+                    if let Some(srv) = res["id_servidor"].as_str().and_then(|s| Uuid::parse_str(s).ok()) {
+                        fusionar_local(&mut tx, tabla(&e.tabla)?, &e.id, &srv).await?;
+                        if res.get("campos_descartados").is_some() {
+                            releer.insert((e.tabla.clone(), srv));
+                        }
+                    }
+                }
+                "rechazado" => {
+                    r.rechazados += 1;
+                    log::warn!("sync: cambio rechazado en {} {}: {}", e.tabla, e.id, mensaje.as_deref().unwrap_or(""));
+                    releer.insert((e.tabla.clone(), e.id));
+                }
+                "descartado" => {
+                    if res["eliminar_local"].as_bool() == Some(true) {
+                        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {} WHERE id = ?", q(&e.tabla))))
+                            .bind(e.id)
+                            .execute(&mut *tx)
+                            .await?;
+                    } else {
+                        releer.insert((e.tabla.clone(), e.id));
+                    }
+                }
+                "parcial" => {
+                    releer.insert((e.tabla.clone(), e.id));
+                }
+                _ => {}
+            }
+            if let Some(v) = res.get("version").filter(|v| !v.is_null()) {
+                // exportaciones_reportes: el servidor asignó la siguiente versión libre (9.4.6).
+                sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET version = ? WHERE id = ?", q(&e.tabla))))
+                    .bind(v.as_i64())
+                    .bind(e.id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            r.subidos += 1;
+            sqlx::query("UPDATE sync_salida SET estado = 'ENVIADO', ultimo_error = ? WHERE seq = ?")
+                .bind(&mensaje)
+                .bind(e.seq)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for (t, id) in &releer {
+            releer_fila(&mut tx, pg, t, id).await?;
+        }
+        if let Some(h) = resp["hlc_servidor"].as_str() {
+            esquema::observar_hlc(&mut *tx, h).await?;
+        }
+        marcar_bajada(&mut tx, false).await?;
+        tx.commit().await?;
+        drop(con);
+        // Las entradas ya enviadas no hacen falta (la versión de cada campo queda en sync_versiones_campo).
+        sqlx::query("DELETE FROM sync_salida WHERE estado = 'ENVIADO' AND seq <= ?").bind(desde).execute(&base.escritura).await?;
+    }
+}
+
+/// Deja la fila local igual a la del servidor (o la borra si en el servidor no existe).
+async fn releer_fila(con: &mut SqliteConnection, pg: &PgPool, t: &str, id: &Uuid) -> Resultado<()> {
+    let tb = tabla(t)?;
+    let fila: Option<Value> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT to_jsonb(t) FROM public.{} t WHERE t.id = $1", q(t))))
+            .bind(id)
+            .fetch_optional(pg)
+            .await?;
+    match fila.as_ref().and_then(Value::as_object) {
+        Some(obj) => upsert_fila(con, tb, obj).await?,
+        None => {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {} WHERE id = ?", q(t)))).bind(id).execute(&mut *con).await?;
+        }
+    }
+    Ok(())
+}
+
+fn q(id: &str) -> String {
+    format!("\"{}\"", id.replace('"', "\"\""))
+}
+
+// ---------------------------------------------------------------------------
+// Bajada
+// ---------------------------------------------------------------------------
+
+async fn bajar(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) -> Resultado<()> {
+    let mut cursor_xid = esquema::estado(&base.lectura, "cursor_xid").await?.unwrap_or_else(|| "0".into());
+    let mut cursor_seq: i64 = esquema::estado(&base.lectura, "cursor_seq").await?.and_then(|s| s.parse().ok()).unwrap_or(0);
+    loop {
+        let pagina: Value = sqlx::query_scalar("SELECT public.sync_cambios_desde($1::text::xid8, $2, $3, $4)")
+            .bind(&cursor_xid)
+            .bind(cursor_seq)
+            .bind(disp)
+            .bind(LOTE_BAJADA)
+            .fetch_one(pg)
+            .await?;
+        let cambios = pagina["cambios"].as_array().cloned().unwrap_or_default();
+        let mut con = base.escritura.acquire().await?;
+        let mut tx = con.begin().await?;
+        sqlx::query("PRAGMA defer_foreign_keys = ON").execute(&mut *tx).await?;
+        marcar_bajada(&mut tx, true).await?;
+        let mut rps: BTreeSet<Uuid> = BTreeSet::new();
+        for c in &cambios {
+            let nombre = c["tabla"].as_str().unwrap_or("");
+            let Some(t) = catalogo().tabla(nombre) else {
+                // Tablas que solo viven en el servidor (bitácoras, etc.).
+                continue;
+            };
+            let id = Uuid::parse_str(c["id"].as_str().unwrap_or("")).map_err(|e| Error::otro(format!("cambio sin id: {e}")))?;
+            let op = c["op"].as_str().unwrap_or("");
+            let hlc = c["hlc"].as_str().unwrap_or("");
+            let campos: Option<&Map<String, Value>> = c["campos"].as_object();
+            // Cambios hechos directo en el servidor (administración) no traen HLC: cuentan como de este momento.
+            let hlc = if hlc.is_empty() { hlc_ahora_servidor() } else { hlc.to_string() };
+            if TABLAS_CEDULAS.contains(&nombre) {
+                // Antes (la fila aún existe si es un cambio o un borrado) y después (si es nueva).
+                rps.extend(rp_de_cambio(&mut tx, nombre, &id, campos).await?);
+            }
+            aplicar_cambio(&mut tx, t, &id, op, campos, &hlc).await?;
+            if TABLAS_CEDULAS.contains(&nombre) {
+                rps.extend(rp_de_cambio(&mut tx, nombre, &id, campos).await?);
+            }
+            registrar_archivo_referido(&mut tx, nombre, op, campos).await?;
+            r.bajados += 1;
+        }
+        cursor_xid = pagina["cursor_xid"].as_str().unwrap_or(&cursor_xid).to_string();
+        cursor_seq = pagina["cursor_seq"].as_i64().unwrap_or(cursor_seq);
+        if !rps.is_empty() {
+            let mut todos: BTreeSet<String> = esquema::estado(&mut *tx, CLAVE_RP_POR_RECALCULAR)
+                .await?
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default();
+            todos.extend(rps.iter().map(|u| u.to_string()));
+            let j = serde_json::to_string(&todos).map_err(|e| Error::otro(e.to_string()))?;
+            esquema::fijar_estado(&mut *tx, CLAVE_RP_POR_RECALCULAR, Some(&j)).await?;
+        }
+        esquema::fijar_estado(&mut *tx, "cursor_xid", Some(&cursor_xid)).await?;
+        esquema::fijar_estado(&mut *tx, "cursor_seq", Some(&cursor_seq.to_string())).await?;
+        marcar_bajada(&mut tx, false).await?;
+        tx.commit().await?;
+        if pagina["hay_mas"].as_bool() != Some(true) {
+            return Ok(());
+        }
+    }
+}
+
+/// `sync_estado`: registros patronales (JSON, arreglo de UUID) cuyas cédulas cambiaron en una bajada. La app
+/// recalcula después las revisiones propias o con permiso de esos RP y vacía la lista (9.2).
+pub const CLAVE_RP_POR_RECALCULAR: &str = "rp_por_recalcular";
+
+/// Tablas de cédulas cuyo cambio obliga a recalcular los reportes de las revisiones del RP.
+const TABLAS_CEDULAS: [&str; 4] = ["liquidaciones", "detalles_liquidaciones", "vinculaciones_obras_liquidaciones", "archivos_cedulas"];
+
+/// Registro patronal de una fila de cédulas (por la fila local o por sus campos), si se puede saber.
+async fn rp_de_cambio(
+    con: &mut SqliteConnection,
+    tabla: &str,
+    id: &Uuid,
+    campos: Option<&Map<String, Value>>,
+) -> Resultado<Option<Uuid>> {
+    let uuid_campo = |c: &str| campos.and_then(|m| m.get(c)).and_then(|v| v.as_str()).and_then(|t| Uuid::parse_str(t).ok());
+    let (por_fila, liquidacion) = match tabla {
+        "liquidaciones" | "archivos_cedulas" => {
+            let r: Option<Option<Uuid>> =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT id_registro_patronal FROM {tabla} WHERE id = ?")))
+                    .bind(id)
+                    .fetch_optional(&mut *con)
+                    .await?;
+            (r.flatten().or_else(|| uuid_campo("id_registro_patronal")), None)
+        }
+        _ => {
+            let r: Option<Option<Uuid>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT l.id_registro_patronal FROM {tabla} x JOIN liquidaciones l ON l.id = x.id_liquidacion WHERE x.id = ?"
+            )))
+            .bind(id)
+            .fetch_optional(&mut *con)
+            .await?;
+            (r.flatten(), uuid_campo("id_liquidacion"))
+        }
+    };
+    if por_fila.is_some() {
+        return Ok(por_fila);
+    }
+    let Some(l) = liquidacion else { return Ok(None) };
+    let r: Option<Option<Uuid>> = sqlx::query_scalar("SELECT id_registro_patronal FROM liquidaciones WHERE id = ?")
+        .bind(l)
+        .fetch_optional(&mut *con)
+        .await?;
+    Ok(r.flatten())
+}
+
+/// HLC para un cambio sin HLC: la hora actual con el dispositivo "todo ceros" (el servidor).
+fn hlc_ahora_servidor() -> String {
+    format!("{:015}-{}", chrono::Utc::now().timestamp_millis(), "0".repeat(32))
+}
+
+/// Una fila nueva de `archivos_cedulas`/`exportaciones_reportes` apunta a un archivo que hay que bajar.
+async fn registrar_archivo_referido(
+    con: &mut SqliteConnection,
+    tabla: &str,
+    op: &str,
+    campos: Option<&Map<String, Value>>,
+) -> Resultado<()> {
+    if op == "DELETE" || !(tabla == "archivos_cedulas" || tabla == "exportaciones_reportes") {
+        return Ok(());
+    }
+    let Some(c) = campos else { return Ok(()) };
+    let Some(llave) = c.get("rustfs_key").and_then(Value::as_str).filter(|s| !s.is_empty()) else { return Ok(()) };
+    let categoria = if tabla == "archivos_cedulas" { crate::boveda::CATEGORIA_CEDULAS } else { crate::boveda::CATEGORIA_ENTREGABLES };
+    let nombre = llave.rsplit('/').next().unwrap_or(llave);
+    crate::boveda::registrar_pendiente_bajada(&mut *con, llave, categoria, c.get("sha256").and_then(Value::as_str), nombre).await
+}
+
+// ---------------------------------------------------------------------------
+// Archivos (bóveda ↔ RustFS)
+// ---------------------------------------------------------------------------
+
+/// Categoría según la ruta del objeto en RustFS (`<cliente>/<rp>/<revisión>/<categoría>/<archivo>`).
+fn categoria_de(llave: &str) -> &'static str {
+    let l = llave.to_lowercase();
+    if l.contains("/nominas/") {
+        crate::boveda::CATEGORIA_NOMINAS
+    } else if l.contains("entregable") || l.contains("/reportes/") {
+        crate::boveda::CATEGORIA_ENTREGABLES
+    } else {
+        crate::boveda::CATEGORIA_CEDULAS
+    }
+}
+
+async fn sincronizar_archivos(
+    base: &BaseLocal,
+    almacen: Arc<dyn AlmacenObjetos>,
+    boveda: &Boveda,
+    r: &mut ResumenSync,
+) -> Resultado<()> {
+    // 0. Papelera y bajas de este equipo, ANTES de subir: si se vuelve a subir un archivo con la misma clave, el
+    //    anterior ya está en la papelera de RustFS y no se pisa.
+    let a_papelera = sqlx::query(
+        "SELECT id, s3_key, trash_s3_key, local_present FROM vault_objects WHERE sync_state = 'PENDIENTE_TRASH'",
+    )
+    .fetch_all(&base.lectura)
+    .await?;
+    for f in a_papelera {
+        let (id, destino, origen, presente): (Uuid, String, Option<String>, bool) =
+            (f.try_get(0)?, f.try_get(1)?, f.try_get(2)?, f.try_get(3)?);
+        let origen = origen.unwrap_or_default();
+        let a = almacen.clone();
+        let (o2, d2) = (origen.clone(), destino.clone());
+        let mut res = tokio::task::spawn_blocking(move || if o2.is_empty() { Err(Error::otro("sin origen")) } else { a.mover(&o2, &d2) })
+            .await
+            .map_err(|e| Error::otro(e.to_string()))?;
+        if res.is_err() && presente {
+            // Nunca llegó a RustFS (o ya no está en su lugar): se sube la copia local directo a la papelera.
+            let datos = boveda.leer_bytes(&id)?.to_vec();
+            let a = almacen.clone();
+            let d2 = destino.clone();
+            res = tokio::task::spawn_blocking(move || a.subir(&d2, &datos)).await.map_err(|e| Error::otro(e.to_string()))?;
+        }
+        marcar_archivo(base, &id, res.as_ref().err(), "SINCRONIZADO").await?;
+        if res.is_ok() { r.archivos_retirados += 1 } else { r.archivos_con_error += 1 }
+    }
+    let a_borrar = sqlx::query("SELECT id, s3_key FROM vault_objects WHERE sync_state = 'PENDIENTE_BORRADO'")
+        .fetch_all(&base.lectura)
+        .await?;
+    for f in a_borrar {
+        let (id, llave): (Uuid, String) = (f.try_get(0)?, f.try_get(1)?);
+        let a = almacen.clone();
+        let res = tokio::task::spawn_blocking(move || a.borrar(&llave)).await.map_err(|e| Error::otro(e.to_string()))?;
+        match res {
+            Ok(()) => {
+                sqlx::query("DELETE FROM vault_objects WHERE id = ?").bind(id).execute(&base.escritura).await?;
+                boveda.eliminar(&id)?;
+                r.archivos_retirados += 1;
+            }
+            Err(e) => {
+                marcar_archivo(base, &id, Some(&e), "PENDIENTE_BORRADO").await?;
+                r.archivos_con_error += 1;
+            }
+        }
+    }
+
+    // 1. Subir lo nuevo de este equipo (en RustFS van en claro, con la jerarquía de siempre: D5).
+    let pendientes = sqlx::query("SELECT id, s3_key FROM vault_objects WHERE sync_state = 'PENDIENTE_SUBIDA' AND estado = 'ACTIVO'")
+        .fetch_all(&base.lectura)
+        .await?;
+    for f in pendientes {
+        let (id, llave): (Uuid, String) = (f.try_get(0)?, f.try_get(1)?);
+        let datos = boveda.leer_bytes(&id)?;
+        let a = almacen.clone();
+        let (l2, d2) = (llave.clone(), datos.to_vec());
+        let res = tokio::task::spawn_blocking(move || a.subir(&l2, &d2)).await.map_err(|e| Error::otro(e.to_string()))?;
+        marcar_archivo(base, &id, res.as_ref().err(), "SINCRONIZADO").await?;
+        if res.is_ok() { r.archivos_subidos += 1 } else { r.archivos_con_error += 1 }
+    }
+
+    // 2. Todo lo que hay en RustFS y aún no está registrado en este equipo queda pendiente de bajar.
+    let a = almacen.clone();
+    let remotos = tokio::task::spawn_blocking(move || a.listar()).await.map_err(|e| Error::otro(e.to_string()))??;
+    let conocidos: BTreeSet<String> =
+        sqlx::query_scalar::<_, String>("SELECT s3_key FROM vault_objects").fetch_all(&base.lectura).await?.into_iter().collect();
+    let remotos: BTreeSet<String> = remotos.into_iter().filter(|k| !crate::boveda::llave_ignorada(k)).collect();
+    for llave in remotos.iter().filter(|k| !conocidos.contains(*k)) {
+        let nombre = llave.rsplit('/').next().unwrap_or(llave).to_string();
+        crate::boveda::registrar_pendiente_bajada(&base.escritura, llave, categoria_de(llave), None, &nombre).await?;
+    }
+
+    // 2b. Lo que ya estaba sincronizado y desapareció de RustFS lo retiró el otro equipo: pasa a la papelera local
+    //     (no se borra: la copia cifrada se conserva).
+    let sincronizados = sqlx::query("SELECT id, s3_key FROM vault_objects WHERE estado = 'ACTIVO' AND sync_state = 'SINCRONIZADO'")
+        .fetch_all(&base.lectura)
+        .await?;
+    for f in sincronizados {
+        let (id, llave): (Uuid, String) = (f.try_get(0)?, f.try_get(1)?);
+        if remotos.contains(&llave) || crate::boveda::llave_ignorada(&llave) {
+            continue;
+        }
+        let mut destino = crate::boveda::llave_papelera(&llave);
+        if conocidos.contains(&destino) {
+            destino = format!("{destino}~{}", id.simple());
+        }
+        sqlx::query(
+            "UPDATE vault_objects SET estado = 'TRASH', trash_s3_key = s3_key, s3_key = ?,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+        )
+        .bind(&destino)
+        .bind(id)
+        .execute(&base.escritura)
+        .await?;
+        r.archivos_retirados_remotos += 1;
+    }
+
+    // 2c. Lo que estaba por bajar y ya no está en RustFS (el otro equipo lo retiró antes): no hay nada que bajar.
+    let por_bajar_ausentes: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, s3_key FROM vault_objects WHERE sync_state = 'PENDIENTE_BAJADA' AND local_present = 0")
+            .fetch_all(&base.lectura)
+            .await?;
+    for (id, llave) in por_bajar_ausentes {
+        if !remotos.contains(&llave) {
+            sqlx::query("DELETE FROM vault_objects WHERE id = ?").bind(id).execute(&base.escritura).await?;
+            r.archivos_retirados_remotos += 1;
+        }
+    }
+
+    // 3. Bajar y cifrar en la bóveda.
+    let por_bajar = sqlx::query("SELECT id, s3_key, sha256 FROM vault_objects WHERE sync_state = 'PENDIENTE_BAJADA'")
+        .fetch_all(&base.lectura)
+        .await?;
+    for f in por_bajar {
+        let (id, llave, sha): (Uuid, String, String) = (f.try_get(0)?, f.try_get(1)?, f.try_get(2)?);
+        let a = almacen.clone();
+        let l2 = llave.clone();
+        let datos = match tokio::task::spawn_blocking(move || a.bajar(&l2)).await.map_err(|e| Error::otro(e.to_string()))? {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("sync: no se pudo bajar '{llave}': {e}");
+                marcar_archivo(base, &id, Some(&e), "PENDIENTE_BAJADA").await?;
+                r.archivos_con_error += 1;
+                continue;
+            }
+        };
+        let g = boveda.guardar_bytes(&id, &datos)?;
+        if !sha.is_empty() && !sha.eq_ignore_ascii_case(&g.sha256) {
+            log::warn!("sync: '{llave}' en RustFS no coincide con el sha256 registrado; se conserva la versión de RustFS.");
+        }
+        sqlx::query(
+            "UPDATE vault_objects SET sha256 = ?, size_bytes = ?, sync_state = 'SINCRONIZADO', local_present = 1,
+                 remote_synced_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), last_sync_error = NULL,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+        )
+        .bind(&g.sha256)
+        .bind(g.size_bytes as i64)
+        .bind(id)
+        .execute(&base.escritura)
+        .await?;
+        r.archivos_bajados += 1;
+    }
+    Ok(())
+}
+
+async fn marcar_archivo(base: &BaseLocal, id: &Uuid, error: Option<&Error>, estado_ok: &str) -> Resultado<()> {
+    match error {
+        None => {
+            sqlx::query(
+                "UPDATE vault_objects SET sync_state = ?, remote_synced_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                     last_sync_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+            )
+            .bind(estado_ok)
+            .bind(id)
+            .execute(&base.escritura)
+            .await?;
+        }
+        Some(e) => {
+            sqlx::query("UPDATE vault_objects SET sync_attempts = sync_attempts + 1, last_sync_error = ? WHERE id = ?")
+                .bind(e.to_string())
+                .bind(id)
+                .execute(&base.escritura)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::Llave;
+    use crate::inicio::preparar_base_local;
+    use crate::perfil::RutasPerfil;
+    use crate::remoto::AlmacenMemoria;
+
+    async fn equipo(url: String, dir: &std::path::Path) -> (BaseLocal, PgPool, Boveda) {
+        let rutas = RutasPerfil::new(dir);
+        let dek = Llave::aleatoria();
+        let u = url.clone();
+        let conectar = || async move { sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&u).await.map_err(Error::from) };
+        let (base, _) = preparar_base_local(&rutas, &dek, conectar, &|_| {}).await.unwrap();
+        let pg = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url).await.unwrap();
+        (base, pg, Boveda::new(rutas.boveda(), &dek))
+    }
+
+    async fn cliente_por_rfc(base: &BaseLocal, rfc: &str) -> Vec<(Uuid, String)> {
+        sqlx::query_as("SELECT id, nombre FROM clientes WHERE upper(trim(rfc)) = ? ORDER BY id")
+            .bind(rfc)
+            .fetch_all(&base.lectura)
+            .await
+            .unwrap()
+    }
+
+    async fn razon_social(base: &BaseLocal, id: Uuid) -> Option<String> {
+        sqlx::query_scalar("SELECT razon_social FROM clientes WHERE id = ?").bind(id).fetch_one(&base.lectura).await.unwrap()
+    }
+
+    async fn base_con_esquema(dir: &std::path::Path) -> (BaseLocal, Boveda) {
+        let base = BaseLocal::abrir(&dir.join("db"), &crate::sqlite::LlaveBase::new([3; 32]), true).await.unwrap();
+        let mut c = base.escritura.acquire().await.unwrap();
+        crate::esquema::aplicar_esquema(&mut c, &Uuid::now_v7()).await.unwrap();
+        drop(c);
+        (base, Boveda::new(dir.join("vault"), &Llave::aleatoria()))
+    }
+
+    async fn estado_archivo(base: &BaseLocal, llave: &str) -> Option<(String, String)> {
+        sqlx::query_as("SELECT estado, sync_state FROM vault_objects WHERE s3_key = ?")
+            .bind(llave)
+            .fetch_optional(&base.lectura)
+            .await
+            .unwrap()
+    }
+
+    /// Archivos entre dos equipos con un RustFS en memoria: subida, bajada, papelera, borrado y claves ignoradas.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archivos_papelera_y_borrado_entre_equipos() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, bov_a) = base_con_esquema(&d.path().join("a")).await;
+        let (b, bov_b) = base_con_esquema(&d.path().join("b")).await;
+        let mem = Arc::new(AlmacenMemoria::default());
+        mem.subir("C/RP/R/Nominas/.keep", b"").unwrap();
+        mem.subir("C/RP/R/Nominas/Trash/viejo.xml", b"v").unwrap();
+        mem.subir("C/RP/R/Cedulas_de_cuotas/.staging_X/s.pdf", b"s").unwrap();
+        let almacen: Arc<dyn AlmacenObjetos> = mem.clone();
+        let k = "C/RP/R/Nominas/a.xml";
+        crate::boveda::registrar_nuevo(&a, &bov_a, k, crate::boveda::CATEGORIA_NOMINAS, "a.xml", &b"<a/>"[..]).await.unwrap();
+
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut r).await.unwrap();
+        assert_eq!((r.archivos_subidos, r.archivos_con_error), (1, 0));
+        // B baja solo el archivo real (no .keep, papelera ni staging).
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&b, almacen.clone(), &bov_b, &mut r).await.unwrap();
+        assert_eq!(r.archivos_bajados, 1);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vault_objects").fetch_one(&b.lectura).await.unwrap();
+        assert_eq!(n, 1);
+
+        // A lo manda a la papelera: RustFS lo mueve y B lo pasa a su papelera local.
+        let papelera = crate::boveda::llave_papelera(k);
+        crate::boveda::mover_a_papelera(&a, k, &papelera).await.unwrap();
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut r).await.unwrap();
+        assert_eq!(r.archivos_retirados, 1);
+        assert!(mem.bajar(k).is_err() && mem.bajar(&papelera).unwrap() == b"<a/>");
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&b, almacen.clone(), &bov_b, &mut r).await.unwrap();
+        assert_eq!(r.archivos_retirados_remotos, 1);
+        assert_eq!(estado_archivo(&b, &papelera).await, Some(("TRASH".into(), "SINCRONIZADO".into())));
+
+        // A la papelera sin haberse subido nunca: se sube la copia local directo a la papelera.
+        let k2 = "C/RP/R/Nominas/b.xml";
+        crate::boveda::registrar_nuevo(&a, &bov_a, k2, crate::boveda::CATEGORIA_NOMINAS, "b.xml", &b"<b/>"[..]).await.unwrap();
+        crate::boveda::mover_a_papelera(&a, k2, &crate::boveda::llave_papelera(k2)).await.unwrap();
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut r).await.unwrap();
+        assert_eq!((r.archivos_retirados, r.archivos_subidos), (1, 0));
+        assert!(mem.bajar(k2).is_err() && mem.bajar(&crate::boveda::llave_papelera(k2)).unwrap() == b"<b/>");
+
+        // Borrado de algo ya subido: se borra en RustFS y desaparece del índice y de la bóveda.
+        let k3 = "C/RP/R/Nominas/c.xml";
+        let g = crate::boveda::registrar_nuevo(&a, &bov_a, k3, crate::boveda::CATEGORIA_NOMINAS, "c.xml", &b"<c/>"[..])
+            .await
+            .unwrap();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut ResumenSync::default()).await.unwrap();
+        // B lo registra para bajar, pero A lo borra antes de que B lo baje.
+        sqlx::query("UPDATE vault_objects SET estado = 'ELIMINADO', sync_state = 'PENDIENTE_BORRADO' WHERE s3_key = ?")
+            .bind(k3)
+            .execute(&a.escritura)
+            .await
+            .unwrap();
+        crate::boveda::registrar_pendiente_bajada(&b.escritura, k3, crate::boveda::CATEGORIA_NOMINAS, None, "c.xml").await.unwrap();
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&a, almacen.clone(), &bov_a, &mut r).await.unwrap();
+        assert_eq!(r.archivos_retirados, 1);
+        assert!(mem.bajar(k3).is_err() && estado_archivo(&a, k3).await.is_none() && !bov_a.existe(&g.id));
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&b, almacen.clone(), &bov_b, &mut r).await.unwrap();
+        assert_eq!((r.archivos_con_error, r.archivos_retirados_remotos), (0, 1));
+        assert!(estado_archivo(&b, k3).await.is_none());
+        a.cerrar().await;
+        b.cerrar().await;
+    }
+
+    /// Dos equipos contra un PostgreSQL desechable con `05_funciones_sync.sql` aplicado:
+    /// `DOCU_PRUEBA_PG_URL_A=postgres://analista_banana:…@127.0.0.1:55439/firma_fiscal_acd \
+    ///  DOCU_PRUEBA_PG_URL_B=postgres://analista_arturo:…@127.0.0.1:55439/firma_fiscal_acd \
+    ///  cargo test -p docu_local -- --ignored dos_equipos_convergen --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_PG_URL_A y DOCU_PRUEBA_PG_URL_B"]
+    async fn dos_equipos_convergen() {
+        let (Ok(url_a), Ok(url_b)) = (std::env::var("DOCU_PRUEBA_PG_URL_A"), std::env::var("DOCU_PRUEBA_PG_URL_B")) else { return };
+        let d = tempfile::tempdir().unwrap();
+        let (a, pg_a, bov_a) = equipo(url_a, &d.path().join("a")).await;
+        let (b, pg_b, bov_b) = equipo(url_b, &d.path().join("b")).await;
+        let almacen: Arc<dyn AlmacenObjetos> = Arc::new(AlmacenMemoria::default());
+        almacen.subir("CLIENTE/RP/REV/Nominas/ya_en_servidor.xml", b"<xml/>").unwrap();
+        // Los archivos que mencionan las filas del servidor también están en "RustFS".
+        let referidos: Vec<String> = sqlx::query_scalar("SELECT s3_key FROM vault_objects").fetch_all(&a.lectura).await.unwrap();
+        for k in &referidos {
+            almacen.subir(k, b"contenido").unwrap();
+        }
+        // Valores únicos por corrida (el servidor de prueba conserva lo de corridas anteriores). En mayúsculas, como
+        // los manda la interfaz: si no, las reglas locales de 0003 encolan su corrección como cambios extra.
+        let sufijo = Uuid::now_v7().simple().to_string().to_uppercase();
+        let rfc = format!("X{}", &sufijo[sufijo.len() - 12..]).to_uppercase();
+        let razon = format!("CAMBIO DE A {sufijo}");
+        let ruta_pdf = format!("CLIENTE/RP/REV/Cedulas_de_cuotas/nueva-{sufijo}.pdf");
+
+        // Cliente existente que ambos ven.
+        let existente: Uuid = sqlx::query_scalar("SELECT id FROM clientes ORDER BY id LIMIT 1").fetch_one(&a.lectura).await.unwrap();
+
+        // A: alta de un cliente, edición de uno existente y un archivo nuevo en su bóveda.
+        let id_a = Uuid::now_v7();
+        sqlx::query("INSERT INTO clientes (id, nombre, rfc) VALUES (?, ?, ?)")
+            .bind(id_a)
+            .bind(format!("PRUEBA SYNC {sufijo}"))
+            .bind(&rfc)
+            .execute(&a.escritura)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE clientes SET razon_social = ? WHERE id = ?").bind(&razon).bind(existente).execute(&a.escritura).await.unwrap();
+        crate::boveda::registrar_nuevo(&a, &bov_a, &ruta_pdf, crate::boveda::CATEGORIA_CEDULAS, "nueva.pdf", &b"%PDF de A"[..])
+            .await
+            .unwrap();
+
+        // B, sin haber sincronizado: el mismo cliente con otro id y el RFC en minúsculas (debe fusionarse).
+        let id_b = Uuid::now_v7();
+        sqlx::query("INSERT INTO clientes (id, nombre, rfc) VALUES (?, ?, ?)")
+            .bind(id_b)
+            .bind(format!("prueba sync b {sufijo}"))
+            .bind(rfc.to_lowercase())
+            .execute(&b.escritura)
+            .await
+            .unwrap();
+
+        let cola_a: Vec<(String, String, String)> = sqlx::query_as("SELECT tabla, op, campos FROM sync_salida ORDER BY seq")
+            .fetch_all(&a.lectura)
+            .await
+            .unwrap();
+        println!("cola A: {cola_a:?}");
+        let ra = sincronizar(&a, &pg_a, almacen.clone(), &bov_a).await.unwrap();
+        println!("A: {}", ra.texto());
+        let errores: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT tabla, op, ultimo_error FROM sync_salida WHERE ultimo_error IS NOT NULL")
+            .fetch_all(&a.lectura)
+            .await
+            .unwrap();
+        println!("errores A: {errores:?}");
+        assert_eq!(ra.subidos, 2);
+        assert_eq!(ra.archivos_subidos, 1);
+        assert_eq!((ra.con_error, ra.archivos_con_error), (0, 0));
+        let rb = sincronizar(&b, &pg_b, almacen.clone(), &bov_b).await.unwrap();
+        println!("B: {}", rb.texto());
+        let errores: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT tabla, op, ultimo_error FROM sync_salida WHERE ultimo_error IS NOT NULL")
+            .fetch_all(&b.lectura)
+            .await
+            .unwrap();
+        println!("errores B: {errores:?}");
+        // El alta de B y la corrección a mayúsculas que encola la regla local (0003) van al mismo cliente: el servidor
+        // fusiona las dos con el de A.
+        assert_eq!(rb.fusionados, 2, "el alta de B y su corrección se fusionan con la de A");
+        assert!(rb.bajados >= 2);
+        assert_eq!(rb.archivos_bajados as usize, referidos.len() + 2, "los del servidor, el de A y el suelto de RustFS");
+        assert_eq!((rb.con_error, rb.archivos_con_error), (0, 0));
+        let ra2 = sincronizar(&a, &pg_a, almacen.clone(), &bov_a).await.unwrap();
+        println!("A (2): {}", ra2.texto());
+
+        // Los dos equipos quedan iguales.
+        for base in [&a, &b] {
+            let c = cliente_por_rfc(base, &rfc).await;
+            assert_eq!(c.len(), 1, "un solo cliente con ese RFC");
+            assert_eq!(c[0].0, id_a, "gana el id que llegó primero al servidor");
+            assert_eq!(razon_social(base, existente).await, Some(razon.clone()));
+            let cola: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(&base.lectura).await.unwrap();
+            assert_eq!(cola, 0, "nada pendiente de subir");
+            let fk: Vec<sqlx::sqlite::SqliteRow> = sqlx::query("PRAGMA foreign_key_check").fetch_all(&base.lectura).await.unwrap();
+            assert!(fk.is_empty());
+        }
+        assert_eq!(cliente_por_rfc(&a, &rfc).await, cliente_por_rfc(&b, &rfc).await);
+
+        // El archivo de A está cifrado en la bóveda de B.
+        let obj = crate::boveda::buscar_por_llave(&b, &ruta_pdf).await.unwrap().unwrap();
+        assert_eq!(obj.sync_state, "SINCRONIZADO");
+        assert_eq!(bov_b.leer_bytes(&obj.id).unwrap().as_slice(), b"%PDF de A");
+        let crudo = std::fs::read(bov_b.ruta_objeto(&obj.id)).unwrap();
+        assert!(!crudo.windows(4).any(|w| w == b"%PDF"), "en disco va cifrado");
+
+        // Un segundo ciclo sin cambios no mueve nada.
+        let rb2 = sincronizar(&b, &pg_b, almacen.clone(), &bov_b).await.unwrap();
+        assert_eq!((rb2.subidos, rb2.archivos_bajados, rb2.archivos_subidos), (0, 0, 0), "{}", rb2.texto());
+        for base in [a, b] {
+            base.cerrar().await;
+        }
+    }
+
+    /// `rp_de_cambio`: el RP de una liquidación y de su detalle por la fila, y de un detalle ya borrado por sus campos.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rp_de_cambio_por_fila_y_por_campos() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _boveda) = base_con_esquema(dir.path()).await;
+        let mut con = base.escritura.acquire().await.unwrap();
+        let (cliente, rp, emp, liq, det) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        sqlx::query("INSERT INTO clientes (id, nombre) VALUES (?, 'C')").bind(cliente).execute(&mut *con).await.unwrap();
+        sqlx::query("INSERT INTO registros_patronales (id, id_cliente, registro) VALUES (?, ?, 'R1')")
+            .bind(rp)
+            .bind(cliente)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO empleados (id, id_cliente, nombre) VALUES (?, ?, 'E')").bind(emp).bind(cliente).execute(&mut *con).await.unwrap();
+        sqlx::query("INSERT INTO liquidaciones (id, id_empleado, id_registro_patronal) VALUES (?, ?, ?)")
+            .bind(liq)
+            .bind(emp)
+            .bind(rp)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO detalles_liquidaciones (id, id_liquidacion, clave) VALUES (?, ?, 'ALTA')")
+            .bind(det)
+            .bind(liq)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+
+        assert_eq!(rp_de_cambio(&mut con, "liquidaciones", &liq, None).await.unwrap(), Some(rp));
+        assert_eq!(rp_de_cambio(&mut con, "detalles_liquidaciones", &det, None).await.unwrap(), Some(rp));
+        let borrado = Uuid::now_v7();
+        let campos = json!({ "id_liquidacion": liq.to_string() });
+        assert_eq!(rp_de_cambio(&mut con, "detalles_liquidaciones", &borrado, campos.as_object()).await.unwrap(), Some(rp));
+        assert_eq!(rp_de_cambio(&mut con, "liquidaciones", &Uuid::now_v7(), None).await.unwrap(), None);
+        drop(con);
+        base.cerrar().await;
+    }
+}

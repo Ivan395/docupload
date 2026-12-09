@@ -12,7 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 
-use postgres::GenericClient;
+use crate::db::local::GenericClient;
 use uuid::Uuid;
 
 use crate::db::config::DbConfig;
@@ -39,8 +39,20 @@ pub fn analista_actual() -> Option<Analista> {
 
 /// Fija (o limpia con `None`) el analista de la sesión.
 pub fn fijar_analista_actual(a: Option<Analista>) {
+    let a_id = a.as_ref().map(|x| x.id);
     if let Ok(mut g) = ACTUAL.write() {
         *g = a;
+    }
+    // La base local necesita saber quién está en sesión para aplicar los permisos de edición.
+    if let Some(pool) = crate::db::client::get_global_pool() {
+        match pool.get() {
+            Ok(mut client) => {
+                if let Err(e) = crate::db::permisos::registrar_analista_en_base(&mut *client, a_id) {
+                    log::warn!("No se pudo registrar el analista en la base local: {e}");
+                }
+            }
+            Err(e) => log::warn!("No se pudo registrar el analista en la base local: {e}"),
+        }
     }
 }
 
@@ -57,7 +69,7 @@ pub fn nombre_analista_actual() -> String {
 pub fn listar_analistas<C: GenericClient>(client: &mut C) -> Result<Vec<Analista>, String> {
     let filas = client
         .query(
-            "SELECT id, nombre FROM public.analistas WHERE activo ORDER BY nombre",
+            "SELECT id, nombre FROM analistas WHERE activo ORDER BY nombre",
             &[],
         )
         .map_err(|e| format!("listar_analistas: {}", format_pg_error(&e)))?;
@@ -79,7 +91,7 @@ pub fn crear_o_obtener_analista<C: GenericClient>(client: &mut C, nombre: &str) 
     }
     let fila = client
         .query_one(
-            "INSERT INTO public.analistas (nombre) VALUES ($1) \
+            "INSERT INTO analistas (nombre) VALUES ($1) \
              ON CONFLICT (nombre) DO UPDATE SET activo = true \
              RETURNING id, nombre",
             &[&nombre],

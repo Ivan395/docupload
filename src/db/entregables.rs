@@ -4,7 +4,7 @@
 //! se rellena con valores por defecto.
 
 use chrono::NaiveDate;
-use postgres::error::SqlState;
+use crate::db::local::SqlState;
 use uuid::Uuid;
 
 use crate::db::reporte_liquidaciones::ReporteFinalHeaderMeta;
@@ -48,7 +48,7 @@ fn limpia(valor: Option<String>) -> String {
 /// Prioridad del periodo: periodo de la revisión → vigencias (MIN/MAX) de las
 /// obras creadas por usuario → vacío.
 pub fn fetch_reporte_header_meta(
-    client: &mut postgres::Client,
+    client: &mut crate::db::local::Client,
     id_revision: Uuid,
 ) -> Result<ReporteFinalHeaderMeta, String> {
     let fila = client
@@ -61,16 +61,16 @@ pub fn fetch_reporte_header_meta(
                 rp.registro,
                 rp.delegacion,
                 rp.subdelegacion,
-                r.folio::text,
+                r.folio,
                 r.periodo_inicio,
                 r.periodo_fin,
-                (SELECT MIN(o.fecha_inicio) FROM public.registros_obras o
+                (SELECT MIN(o.fecha_inicio) FROM registros_obras o
                   WHERE o.id_revision = r.id AND o.creado_usuario AND o.activa) AS obras_inicio,
-                (SELECT MAX(o.fecha_fin) FROM public.registros_obras o
+                (SELECT MAX(o.fecha_fin) FROM registros_obras o
                   WHERE o.id_revision = r.id AND o.creado_usuario AND o.activa) AS obras_fin
-             FROM public.revisiones r
-             LEFT JOIN public.registros_patronales rp ON rp.id = r.id_registro_patronal
-             LEFT JOIN public.clientes c ON c.id = rp.id_cliente
+             FROM revisiones r
+             LEFT JOIN registros_patronales rp ON rp.id = r.id_registro_patronal
+             LEFT JOIN clientes c ON c.id = rp.id_cliente
              WHERE r.id = $1",
             &[&id_revision],
         )
@@ -118,7 +118,7 @@ fn validar_registro(tipo: &str, sha256: &str) -> Result<(), String> {
 
 /// Devuelve la siguiente versión disponible para (revisión, tipo).
 pub fn siguiente_version(
-    client: &mut postgres::Client,
+    client: &mut crate::db::local::Client,
     id_revision: Uuid,
     tipo: &str,
 ) -> Result<i32, String> {
@@ -128,7 +128,7 @@ pub fn siguiente_version(
     let fila = client
         .query_one(
             "SELECT COALESCE(MAX(version), 0) + 1
-             FROM public.exportaciones_reportes
+             FROM exportaciones_reportes
              WHERE id_revision = $1 AND tipo = $2",
             &[&id_revision, &tipo],
         )
@@ -141,7 +141,7 @@ pub fn siguiente_version(
 /// Si otra exportación ya tomó la misma versión (restricción única), devuelve
 /// un error indicando que hay que volver a generar.
 pub fn registrar_exportacion(
-    client: &mut postgres::Client,
+    client: &mut crate::db::local::Client,
     id_revision: Uuid,
     tipo: &str,
     version: i32,
@@ -150,14 +150,13 @@ pub fn registrar_exportacion(
     resumen: &serde_json::Value,
 ) -> Result<Uuid, String> {
     validar_registro(tipo, sha256)?;
-    // Se envía como texto y se castea en SQL: el crate postgres no tiene
-    // habilitado el soporte serde_json para jsonb.
+    // Se guarda como texto JSON (en la base local las columnas JSON son TEXT).
     let resumen_txt = resumen.to_string();
     let fila = client
         .query_one(
-            "INSERT INTO public.exportaciones_reportes
+            "INSERT INTO exportaciones_reportes
                 (id_revision, tipo, version, sha256, rustfs_key, resumen)
-             VALUES ($1, $2, $3, $4, $5, $6::text::jsonb)
+             VALUES ($1, $2, $3, $4, $5, $6)
              RETURNING id",
             &[&id_revision, &tipo, &version, &sha256, &rustfs_key, &resumen_txt],
         )
@@ -173,14 +172,14 @@ pub fn registrar_exportacion(
 
 /// Lista las exportaciones de una revisión, de la más reciente a la más antigua.
 pub fn listar_exportaciones(
-    client: &mut postgres::Client,
+    client: &mut crate::db::local::Client,
     id_revision: Uuid,
 ) -> Result<Vec<ExportacionInfo>, String> {
     let filas = client
         .query(
-            "SELECT id, tipo, version, sha256, rustfs_key, resumen::text,
+            "SELECT id, tipo, version, sha256, rustfs_key, resumen,
                     to_char(created_at, 'DD/MM/YYYY HH24:MI')
-             FROM public.exportaciones_reportes
+             FROM exportaciones_reportes
              WHERE id_revision = $1
              ORDER BY created_at DESC",
             &[&id_revision],
@@ -266,7 +265,7 @@ mod tests {
             }
         };
         let ids = client
-            .query("SELECT id FROM public.revisiones", &[])
+            .query("SELECT id FROM revisiones", &[])
             .expect("No se pudo listar revisiones");
         for fila in ids {
             let id: Uuid = fila.get(0);

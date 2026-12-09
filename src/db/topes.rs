@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
-use postgres::GenericClient;
+use crate::db::local::GenericClient;
 use uuid::Uuid;
 
 use crate::db::bitacora_reportes::{
@@ -60,26 +60,25 @@ pub struct ViolacionTope {
 }
 
 /// SQL de los tramos "después" de todos los reportes del lote.
-/// `clave`, `numero` y `nombre` se castean a text para quitar el relleno de los char(n).
-const SQL_TRAMOS_LOTE: &str = "SELECT rl.id, COALESCE(e.nombre, '')::text, rl.anio_periodo, rl.mes_periodo_int, \
-     COALESCE(d.clave, '')::text, d.fecha, COALESCE(d.dias, 0)::smallint, \
-     COALESCE(d.lic, 0)::float8, COALESCE(d.inc, 0)::float8, COALESCE(d.aus, 0)::float8, \
-     d.id_registro_obra, COALESCE(ro.numero, '')::text, COALESCE(d.dias_registro_obra, 0)::smallint, \
+const SQL_TRAMOS_LOTE: &str = "SELECT rl.id, COALESCE(e.nombre, ''), rl.anio_periodo, rl.mes_periodo_int, \
+     COALESCE(d.clave, ''), d.fecha, COALESCE(d.dias, 0), \
+     COALESCE(d.lic, 0), COALESCE(d.inc, 0), COALESCE(d.aus, 0), \
+     d.id_registro_obra, COALESCE(ro.numero, ''), COALESCE(d.dias_registro_obra, 0), \
      ro.fecha_inicio, ro.fecha_fin \
-     FROM public.reportes_liquidaciones rl \
-     JOIN public.reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id \
-     LEFT JOIN public.empleados e ON e.id = rl.id_empleado \
-     LEFT JOIN public.registros_obras ro ON ro.id = d.id_registro_obra \
-     WHERE rl.id IN (SELECT id_reporte_liquidacion FROM public.reportes_cambios \
+     FROM reportes_liquidaciones rl \
+     JOIN reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id \
+     LEFT JOIN empleados e ON e.id = rl.id_empleado \
+     LEFT JOIN registros_obras ro ON ro.id = d.id_registro_obra \
+     WHERE rl.id IN (SELECT id_reporte_liquidacion FROM reportes_cambios \
                      WHERE lote_id = $1 AND id_reporte_liquidacion IS NOT NULL) \
      ORDER BY rl.id, d.fecha NULLS FIRST, d.id";
 
 /// Días de obra "antes" del lote, sumados por (reporte, obra) desde la foto JSON.
-const SQL_ASIGNADOS_ANTES: &str = "SELECT rc.id_reporte_liquidacion, (t->>'id_registro_obra')::uuid, \
-     SUM(COALESCE((t->>'dias_registro_obra')::int, 0))::int \
-     FROM public.reportes_cambios rc \
-     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(rc.antes -> 'tramos', '[]'::jsonb)) t \
-     WHERE rc.lote_id = $1 AND rc.id_reporte_liquidacion IS NOT NULL AND t->>'id_registro_obra' IS NOT NULL \
+/// El id de la obra sale como texto de la foto JSON; la capa de datos lo lee como `Uuid`.
+const SQL_ASIGNADOS_ANTES: &str = "SELECT rc.id_reporte_liquidacion, t.value ->> 'id_registro_obra', \
+     SUM(COALESCE(t.value ->> 'dias_registro_obra', 0)) \
+     FROM reportes_cambios rc, json_each(COALESCE(rc.antes -> '$.tramos', '[]')) t \
+     WHERE rc.lote_id = $1 AND rc.id_reporte_liquidacion IS NOT NULL AND t.value ->> 'id_registro_obra' IS NOT NULL \
      GROUP BY 1, 2";
 
 /// Indica si una clave de tramo es una baja (mismo criterio que `es_baja_tramo` de la vista de asignación).
@@ -280,7 +279,7 @@ pub fn mensaje_violaciones(v: &[ViolacionTope]) -> String {
 pub fn validar_topes_lote<C: GenericClient>(c: &mut C, lote_id: Uuid) -> Result<(), String> {
     let accion: Option<String> = c
         .query_one(
-            "SELECT MIN(accion) FROM public.reportes_cambios WHERE lote_id = $1",
+            "SELECT MIN(accion) FROM reportes_cambios WHERE lote_id = $1",
             &[&lote_id],
         )
         .map_err(|e| format!("validar_topes (acción del lote): {}", format_pg_error(&e)))?

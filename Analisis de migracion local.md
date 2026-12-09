@@ -1,6 +1,6 @@
 # Análisis de migración a operación 100 % local (SQLite cifrado + bóveda cifrada) con sincronización horaria de dos vías a PostgreSQL y RustFS
 
-> **Versión 2 — 2026-12-07.** Reemplaza la versión 1 (generada con Gemini). Incorpora las tres rondas de decisiones del usuario, corrige los fallos de lógica detectados en la v1 (sección 16) y verifica las cifras contra el código de `v0.6.2`. **No se ha modificado código fuente.**
+> **Versión 2 — 2026-12-07.** Reemplaza la versión 1 (generada con Gemini). Incorpora las tres rondas de decisiones del usuario, corrige los fallos de lógica detectados en la v1 (sección 16) y verifica las cifras contra el código de `v0.6.2`. Agrega D36 (creación automática de la base, 12.2).
 >
 > Las credenciales (contraseñas, llaves) **nunca** se escriben en este documento: es un archivo del repositorio.
 
@@ -181,17 +181,23 @@ El servicio corre a nivel de sistema, así que la DEK de cada perfil se protege 
 
 | SO | Servicio | Almacén de la DEK |
 |---|---|---|
-| Windows | Tarea programada como `SYSTEM`, cada hora, `StartWhenAvailable` | DPAPI con alcance de máquina, en `C:\ProgramData\DocUpload\llaves\<SID>.bin`, con ACL solo para `SYSTEM` y Administradores |
-| macOS | `LaunchDaemon` (`/Library/LaunchDaemons/com.docuffacd.sync.plist`, `StartInterval 3600`), instalado por el `.pkg` | Llavero del sistema (`/Library/Keychains/System.keychain`) |
-| Linux (.deb/.rpm/Arch) | `docu-ffacd-sync.service` + `.timer` del sistema (`OnUnitActiveSec=1h`, `Persistent=true`) | `systemd-creds encrypt` (TPM2 si existe, si no la llave del host) en `/var/lib/docu_ffacd/llaves/<uid>.cred`, con modo `0600 root` |
+| Windows | Tarea programada como `SYSTEM`, cada hora, `StartWhenAvailable` | Llave privada del equipo con DPAPI de máquina en `C:\ProgramData\DocUpload\llaves\maquina.dpapi`, con ACL solo para `SYSTEM` y Administradores |
+| macOS | `LaunchDaemon` (`/Library/LaunchDaemons/com.docuffacd.sync.plist`, `StartInterval 3600`), instalado por el `.pkg` | Llave privada del equipo en `/Library/Application Support/DocUpload/llaves/maquina.key`, `0600 root` (el disco lo protege FileVault) |
+| Linux (.deb/.rpm/Arch) | `docu-ffacd-sync.service` + `.timer` del sistema (`OnCalendar=hourly`, `Persistent=true`) | Llave privada del equipo con `systemd-creds encrypt` (TPM2 si existe, si no la llave del host) en `/var/lib/docu_ffacd/llaves/maquina.cred`, `0600 root`; sin `systemd-creds`, `maquina.key` `0600 root` |
 | AppImage / portable | Temporizador de usuario (`systemd --user`) o hilo interno con la app abierta | Llavero del usuario (Secret Service / Credential Manager): **solo sincroniza con sesión iniciada** (D18) |
 
 **Consecuencia aceptada:** un administrador del equipo puede obtener la llave. El cifrado protege contra robo del disco, copia de la carpeta y otros usuarios no administradores.
 
-**Registro de perfiles:**
-- La primera vez que un usuario del sistema abre la app, esta registra su perfil (ruta de datos y SID o UID) en `C:\ProgramData\DocUpload\perfiles.json`, `/Library/Application Support/DocUpload/perfiles.json` o `/var/lib/docu_ffacd/perfiles.json`.
-- El servicio sincroniza cada perfil registrado.
-- El instalador crea esos directorios con permiso para que los usuarios agreguen su perfil.
+**Llave de máquina y registro de perfiles (implementado el 2026-12-08, `crates/docu_local/src/maquina.rs`):**
+
+La app corre como el usuario y no puede escribir en un almacén de administradores, y el servicio no puede leer el llavero de cada usuario. Por eso la DEK de cada perfil no se guarda en un almacén de máquina, sino **sellada** para una llave del equipo:
+
+- **Llave del equipo:** par X25519 que crea el instalador con `docu_ffacd --preparar-maquina`, como administrador. Si falta, la crea el servicio en su primera ejecución. La privada se guarda como dice la tabla. La pública queda en `maquina.pub`, legible por todos, en la carpeta de máquina (`/var/lib/docu_ffacd`, `/Library/Application Support/DocUpload` o `C:\ProgramData\DocUpload`).
+- **Registro:** cada vez que la app abre la DEK del perfil instalado (al importar el archivo de conexión y en cada sincronización), escribe `perfiles/<uid>.json` (en Windows, `perfiles/perfil-<hash>.json`). Ese archivo lleva la ruta de datos, el UID y la DEK sellada para la llave pública (X25519 efímera + HKDF-SHA256 + XChaCha20-Poly1305). Solo vuelve a escribirlo si cambian la ruta, la DEK o la llave del equipo. El perfil portable y la AppImage no se registran (D18).
+- **Servicio** (`--sync-once --todos-los-perfiles`): abre cada DEK con la llave privada. En Linux y macOS lanza, por cada perfil, `docu_ffacd --sync-once --perfil <ruta> --llave-stdin` con el UID y el grupo del dueño; la DEK viaja por stdin y los archivos nuevos quedan a nombre del usuario. En Windows sincroniza en el mismo proceso (las ACL se heredan de la carpeta del usuario).
+- **Protecciones (Unix):** `perfiles/` es `1733`: cada cuenta crea su archivo, pero no puede listar ni leer los de otras. El servicio descarta un registro si el archivo, su nombre o la carpeta de datos no pertenecen al UID que declara, o si es un enlace simbólico.
+- **Turnos:** el servicio sincroniza si ya pasó el intervalo menos 10 minutos. Así, un retraso aleatorio del temporizador no hace saltar una hora completa. Si la app está abierta, sincroniza ella misma; el candado del perfil evita que ambos lo hagan a la vez.
+- Si la llave del equipo cambia (TPM reiniciado, carpeta borrada), los registros viejos se reconocen por su huella y la app los rehace la siguiente vez que se abre. Una llave privada que existe pero no se puede abrir no se reemplaza sola.
 
 **VPN:**
 - El servicio solo llega al servidor si la VPN está activa.
@@ -225,7 +231,7 @@ El servicio corre a nivel de sistema, así que la DEK de cada perfil se protege 
 ### 5.6 Recuperación (D3)
 
 - Con olvido de contraseña pero el almacén de máquina intacto, **no se pierde nada**: `docu_ffacd admin cambiar-contrasena-maestra` (con permisos de administrador del SO) toma la DEK del almacén y la vuelve a envolver con la contraseña nueva.
-- Si se perdió también el almacén (disco nuevo, reinstalación del SO): `docu_ffacd rehidratar` crea un perfil nuevo y baja todo del servidor. **Se pierde lo que no se haya sincronizado.** El aviso de 2 días limita esa pérdida.
+- Si se perdió también el almacén (disco nuevo, reinstalación del SO): al no poder abrir la base, la app la aparta, crea un perfil nuevo y baja todo del servidor (12.2, D36). `docu_ffacd rehidratar` lo fuerza a mano. **Se pierde lo que no se haya sincronizado.** El aviso de 2 días limita esa pérdida.
 
 ---
 
@@ -617,15 +623,41 @@ Con `docu_ffacd admin restablecer-contrasena <analista>` se resetea la contrase�
 3. Sube los objetos del RustFS local al RustFS central con la misma clave. Si la clave ya existe con otro sha256, sube con sufijo `__<sha12>` y reporta.
 4. Emite un reporte con filas por tabla, fusiones, conflictos, archivos y huérfanos.
 
-### 12.2 Instalación local (por equipo)
+### 12.2 Instalación local y creación automática de la base (D36)
 
-`docu_ffacd migrar-desde-servidor`:
-1. Crea el perfil y las llaves.
-2. Baja **todo** (D28) en lotes.
-3. Baja y cifra todos los archivos en la bóveda.
-4. Verifica conteos y hashes.
-5. Fija el cursor de bajada.
-6. Registra el servicio.
+No hay un comando manual de migración: **cada vez que se instala el programa, o si por cualquier razón falta la base SQLite, la app la crea sola y la llena con los datos del servidor** la primera vez. La misma rutina (`inicializar_base_local()`) cubre la instalación nueva, un perfil de usuario nuevo en un equipo compartido (D6), la base borrada y la rehidratación (5.6).
+
+**Orden del primer arranque:**
+1. **Conexión.** Si falta la configuración, se importa el archivo `conexion_docu_<analista>.json` (sección 17.4): el instalador de Windows lo toma de la carpeta del instalador y la app lo busca en Descargas, Escritorio, Documentos y junto al ejecutable, o pide seleccionarlo. En la versión SQLite el importador escribe `remote_config.enc` y `credenciales.enc` (5.3) en lugar de los JSON actuales.
+2. **Llaves.** Se crea o se recupera la DEK del perfil (5.1, 5.2) y se registra el perfil para el servicio.
+3. **Base.** Se revisa `db/docupload.db`:
+
+| Estado encontrado | Qué hace |
+|---|---|
+| Existe, abre con la llave y `sync_estado.hidratacion = 'COMPLETA'` | Arranque normal. Si su versión de esquema es menor que la de la app, aplica las migraciones locales en su lugar (no rehidrata) |
+| No existe | La crea y la hidrata (abajo) |
+| Existe pero no abre con la llave, está dañada o su hidratación quedó incompleta | La **mueve a un lado** (`docupload.db.danada-<fecha>`, nunca se borra: puede tener cambios sin subir que se recuperen con la contraseña maestra, 5.6), avisa al usuario y crea una nueva |
+
+4. **Hidratación inicial** (una sola vez por base):
+   - Comprueba que la versión de esquema del servidor (`migraciones_aplicadas`) sea la que espera la app. Si no coincide, no descarga nada y pide actualizar la app.
+   - Crea `db/docupload.db.nueva` cifrada, con el esquema embebido en el programa, un **dispositivo nuevo** y `hidratacion = 'PENDIENTE'`.
+   - En el servidor abre **una** transacción `REPEATABLE READ READ ONLY`; dentro, toma el cursor `pg_snapshot_xmin(pg_current_snapshot())` y lee todas las tablas en orden de llaves foráneas, en lotes por `id`, más `sync_versiones_campo`. Con la misma foto, nada queda a medias y los cambios hechos durante la descarga llegan en la primera sincronización normal (cursor `xid8`, 10.4). Basta el permiso de lectura que ya tiene `docu_analistas`.
+   - Inserta en local con `aplicando_bajada = 1`, así los triggers de captura no encolan nada para subir (10.2).
+   - Verifica los conteos por tabla contra los del servidor en la misma foto.
+   - Guarda el cursor, `hidratacion = 'COMPLETA'` y la fecha; cierra, sincroniza a disco y **renombra de forma atómica** `docupload.db.nueva` → `docupload.db`. Si algo se interrumpe (corte de luz, sin red, app cerrada), solo queda la `.nueva`, que se descarta y se repite desde cero en el siguiente arranque; con el volumen esperado (D30) son minutos.
+   - Un candado `hidratacion.lock` por perfil evita que la app y el servicio hidraten a la vez.
+5. **Archivos.** Los registros de `vault_objects` se crean como `PENDIENTE_BAJADA` y se descargan **en segundo plano** con la app ya en uso; si el analista abre uno que aún no baja, se descarga en ese momento. Si la bóveda conserva un `.enc` con el mismo sha256 (reinstalación con la bóveda intacta), se reutiliza.
+6. **Servicio.** Se registra (o se confirma) la sincronización horaria.
+
+**Interfaz durante la hidratación:** pantalla "Preparando la base local" con la tabla en curso y el avance. **La app no abre con la base vacía:** capturar sin los clientes y catálogos del servidor crearía duplicados que después habría que fusionar. Sin conexión, la pantalla muestra la causa (sin VPN, credenciales rechazadas, servidor caído, versión distinta) y un botón **Reintentar**; no hay modo sin conexión hasta la primera hidratación completa. Desde ahí la app trabaja sin el servidor (principio 1).
+
+**El servicio sin sesión** usa la misma rutina: si un perfil registrado no tiene base, la crea e hidrata, para que esté lista cuando el analista abra la app.
+
+**Consecuencias:**
+- Se pierde lo que la base borrada o dañada no haya subido (riesgo 7). Por eso la base dañada se aparta en lugar de borrarse.
+- Cada base nueva es un dispositivo nuevo en `sync_dispositivos`. Los dispositivos que no sincronizan en 30 días se marcan inactivos para que no detengan la purga de `sync_cambios` (riesgo 8).
+- `docu_ffacd rehidratar` queda como forma de forzar lo mismo: aparta la base actual y vuelve a crearla.
+- La versión actual (PostgreSQL local) ya crea su esquema sola al arrancar (`ensure_schema`); eso se conserva hasta el cambio a SQLite.
 
 ### 12.3 Migración en días distintos (D28)
 
@@ -664,7 +696,7 @@ Con `docu_ffacd admin restablecer-contrasena <analista>` se resetea la contrase�
 | 4 | Puerto de `src/db` a sqlx/SQLite por módulo, triggers a Rust, recálculo de reportes en su lugar | 5–7 sem |
 | 5 | Servidor: roles, `preparar-servidor`, funciones de sync, bitácora, historial, alertas | 2–3 sem |
 | 6 | Motor de sync de dos vías, fusión recursiva, permisos, alertas en UI, aviso de 2 días | 3–4 sem |
-| 7 | Consolidación, `migrar-desde-servidor`, rehidratación, administración de analistas | 2 sem |
+| 7 | Consolidación, creación automática de la base e hidratación inicial (D36), rehidratación, administración de analistas | 2 sem |
 | 8 | Instaladores (`.pkg` en macOS, servicios en Inno/deb/rpm/Arch), pruebas de punta a punta con y sin conexión en los 3 SO | 2 sem |
 | | **Total estimado** | **19–26 sem** |
 
@@ -677,6 +709,7 @@ Con `docu_ffacd admin restablecer-contrasena <analista>` se resetea la contrase�
 - **D33.** RustFS usa una sola credencial de servicio por equipo (5.3); la autoría queda en PostgreSQL.
 - **D34.** "Usuario de la aplicación" = rol de PostgreSQL del analista. No se pide inicio de sesión al abrir la app; la protege la cuenta del sistema operativo.
 - **D35.** El administrador temporal `docu_admin_temporal` vence el 2027-01-31 (prorrogable con `ALTER ROLE ... VALID UNTIL`). Lo crea el dueño del servidor con el superusuario `postgres` (11.1).
+- **D36.** Cada vez que se instala el programa, o si por cualquier razón la base SQLite no existe, la app la crea automáticamente y la primera vez la llena con los datos del servidor (12.2). Sin intervención del usuario ni comando de migración.
 
 No quedan decisiones abiertas. El servidor ya quedó preparado (sección 17). Lo siguiente es la **Fase 0** (sección 14).
 
@@ -735,7 +768,28 @@ Scripts en `scripts/servidor/`. Las contraseñas se leen de variables de entorno
 
 **Respaldo previo:** `~/respaldos_docupload/2026-12-07/` (dump de la base local, roles, copia del bucket y huellas).
 
-**Pendiente para la Fase 5:** las funciones `sync_aplicar_lote` y `sync_cambios_desde`, y el `EXECUTE` de los analistas sobre ellas. Se construyen y prueban junto con el cliente.
+### 17.4 Archivo de conexión por analista
+
+Las credenciales no viajan dentro del instalador (es público). El administrador genera un archivo por analista y se lo entrega por un canal privado:
+
+```bash
+./scripts/servidor/nuevo_analista.sh ana "Ana Pérez"        # alta: crea analista_ana y lo enlaza en analistas.usuario_pg
+RESTABLECER=1 ./scripts/servidor/nuevo_analista.sh ana "Ana Pérez"   # contraseña nueva para un rol existente
+```
+
+- Usa `docu_admin_temporal` y la credencial de servicio de RustFS de `credenciales.env`. La contraseña se genera al momento, viaja a `psql` solo por variable de entorno y queda únicamente en `~/conexiones_docupload/conexion_docu_<usuario>.json` (permisos 600).
+- La app (v0.6.3 en adelante) lo importa con `docu_ffacd --importar-conexion <archivo>` (lo hace el instalador de Windows si el archivo está junto al `setup.exe`) o, en el primer arranque sin `db_config.json`, lo busca en las carpetas habituales o pide seleccionarlo. Escribe `db_config.json` y `rustfs_config.json` con permisos solo para el usuario.
+- Con la v0.6.x, el rol del analista solo puede **leer** el servidor (la escritura llegará con `sync_aplicar_lote`). La app detecta el servidor central (`sync_cambios`) y no modifica su esquema.
+
+**Fase 5 (funciones de sincronización):** escritas en `05_funciones_sync.sql` (`sync_aplicar_lote`, `sync_cambios_desde`, `sync_cursor_inicial` y el `EXECUTE` de los analistas). **Probadas el 2026-12-07 en un PostgreSQL 19 desechable con una copia del servidor; aún no aplicadas al servidor real.** Resultados con dos analistas:
+
+- Alta, LWW por campo (gana el HLC mayor; el que pierde recibe `CONFLICTO_CAMPO`), rechazo sin permiso sobre la revisión (`CAMBIO_RECHAZADO`), borrado más viejo que la última edición descartado (`BORRADO_AJENO` al autor), borrado posterior aplicado.
+- Fusión por clave natural **normalizada** (mayúsculas, sin espacios sobrantes; 9.4): RFC en minúsculas y cliente sin RFC por nombre. El hijo subido con el id local queda apuntando al id del servidor. La alerta `FUSION_AUTOMATICA` trae cada diferencia con `antes`, `despues` y `perdio` (D31).
+- Una fila fusionada siempre responde `estado: fusionado` con `id_servidor`, aunque todos sus campos pierdan por LWW (antes respondía `descartado` sin el id y el equipo no podía remapear).
+- La bajada excluye los cambios del propio dispositivo; un analista no puede escribir directo en las tablas; el script es idempotente.
+- Hidratación de punta a punta con `docu_local` (prueba `hidrata_desde_servidor_de_prueba`, ignorada por defecto): 28 911 filas en ~7 s, conteos iguales al servidor, sin llaves foráneas rotas, cola de salida vacía.
+
+Para aplicarlo al servidor: `psql -h <host> -U docu_admin_temporal -d firma_fiscal_acd -f scripts/servidor/05_funciones_sync.sql`.
 
 ### 17.2 La copia del servidor es una foto del 2026-12-07
 
@@ -753,3 +807,171 @@ El día de la migración, antes de instalar la versión nueva, se vuelve a copia
 | S2 | `pg_hba.conf` aceptaba `host all all all scram-sha-256` con `listen_addresses = '*'` y `ssl = off` | Alto si el servidor tiene una interfaz pública | **Parcial (2026-12-07):** la regla abierta se cambió por `100.64.0.0/10` (VPN) y `172.16.0.0/12` (puentes de Docker), respaldo en `pg_hba.conf.bak-2026-12-07`. **No basta:** Docker 29 publica el puerto con `docker-proxy`, así que PostgreSQL ve toda conexión externa como `172.18.0.1` y no distingue VPN de LAN. Falta, con `sudo`: (a) `network_mode: host` en el compose de PostgreSQL, quitar la regla `172.16.0.0/12` y pasar `127.0.0.1`/`::1` de `trust` a `scram-sha-256`, después de asignar `nordlynx` a la zona `trusted` de firewalld (la zona `FedoraServer` de `enp3s0` solo deja pasar ssh/cockpit); o (b) bloquear 5432 desde `enp3s0` en la cadena `DOCKER-USER`. El tráfico ya va cifrado por WireGuard (Meshnet), por eso `ssl = off` no es urgente |
 | S3 | RustFS remoto con las credenciales por defecto | **Crítico**: acceso total al bucket | **Resuelto (2026-12-07):** llaves nuevas en `~/Development/Docker/Rustfs/.env` (600) del servidor; el compose (también `init-rustfs`) las lee de ahí. Comprobado por la VPN: la llave nueva ve los 28 archivos y la vieja es rechazada. `credenciales.env` ya usa la nueva. Respaldo del volumen en `~/respaldos/2026-12-07/` del servidor |
 
+
+### 17.5 Instaladores: dependencias y servicios del sistema (2026-12-08)
+
+Cada instalador deja el equipo listo para la versión nueva: carpetas de máquina (perfiles y llaves, 5.2), sincronización cada hora sin sesión iniciada (10.3) y NordVPN, sin el cual no se llega al servidor central. Desde el 2026-12-08 el servicio sincroniza de verdad cada perfil registrado (ver 5.2 y 17.6), y los instaladores crean la llave del equipo con `--preparar-maquina`.
+
+| Sistema | Paquete | Sincronización cada hora | NordVPN |
+|---|---|---|---|
+| Windows | `setup.exe` (Inno Setup) | Tarea programada `\DocUpload\Sincronizacion` como SYSTEM | Tarea marcada por defecto: descarga el instalador oficial, comprueba su firma Authenticode de Nord y lo instala (si la instalación sin ventanas falla, abre el instalador normal) |
+| macOS | `.pkg` nuevo (el `.dmg` sigue para el actualizador) | LaunchDaemon `com.docuffacd.sync` | LaunchDaemon de un solo uso: descarga `NordVPN.pkg`, comprueba la firma de Apple/Nord y lo instala al terminar la instalación de DocUpload |
+| Debian/Ubuntu, Fedora | `.deb`, `.rpm` | `docu-ffacd-sync.timer` (systemd) | `docu-ffacd-dependencias.service` en segundo plano, con el instalador oficial (repositorio firmado); reintenta mientras el gestor de paquetes esté ocupado |
+| Arch | `.pkg.tar.zst`, PKGBUILD | `docu-ffacd-sync.timer` | Igual, desde AUR (`nordvpn-bin`): con `paru`/`yay` si existen; si no, `makepkg` con una cuenta normal y `pacman -U` |
+| AppImage | — | Solo con sesión iniciada (D18) | La app lo ofrece al abrir (con `pkexec`); si la persona dice que no, no vuelve a preguntar |
+
+En Linux el instalador agrega las cuentas de usuario al grupo `nordvpn`. Lo que sigue siendo manual en cada cuenta: cerrar sesión y volver a entrar, iniciar sesión en NordVPN y activar Meshnet.
+
+Probado el 2026-12-08 en contenedores limpios: `instalar-dependencias` instala NordVPN 6.1.1 en Debian 13, Fedora y Arch (en Arch sin ayudante de AUR) y agrega la cuenta al grupo. Sin probar todavía: el instalador de Windows (en particular, si NordVPN acepta `/VERYSILENT`) y el `.pkg` de macOS. Ambos se arman en el CI.
+
+### 17.6 Ciclo de sincronización y servicio sin sesión (2026-12-08)
+
+**Hecho:**
+- `crates/docu_local/src/sync.rs`: ciclo de dos vías. Sube la cola `sync_salida` en lotes a `sync_aplicar_lote`, aplica el resultado de cada fila (fusionado con remapeo al `id_servidor`, rechazado o descartado) y baja con `sync_cambios_desde`. Sube y baja los archivos de la bóveda.
+- `motor.rs`: importación del archivo de conexión y ciclo completo, que crea e hidrata la base si falta (D36). También el intervalo, con 60 min por defecto (`--intervalo-sync <min>`, entre 5 y 1440, o `DOCU_SYNC_INTERVALO_MIN`), la fecha de la última sincronización y el aviso de 2 días (D17).
+- `maquina.rs` y el servicio sin sesión, descritos en 5.2.
+- App (`src/sync_local.rs`, `src/conexion.rs`, `src/main.rs`): hilo de sincronización mientras la app está abierta, aviso de días sin sincronizar y estos argumentos: `--sync-once [--forzar]`, `--sync-once --todos-los-perfiles`, `--sync-once --perfil <ruta> --llave-stdin`, `--preparar-maquina` e `--intervalo-sync`. El archivo de conexión ya configura la capa local cifrada en lugar de `db_config.json`.
+
+**Pruebas:**
+- `dos_equipos_convergen` (ignorada por defecto) contra un PostgreSQL 19 desechable con `05_funciones_sync.sql`: dos analistas suben y bajan, un alta duplicada se fusiona y el segundo ciclo de A recibe los cambios de B.
+- De punta a punta en un contenedor Fedora 45 limpio, como root, con un RustFS desechable:
+  - `postinstalar.sh` creó la llave del equipo con `systemd-creds`.
+  - La cuenta `ana` importó su archivo y quedó registrada.
+  - El servicio creó su base (28 908 filas, 7 s) en un proceso que corría como `ana`, sin ningún archivo de root en su perfil. La segunda pasada no sincronizó porque no tocaba.
+  - La cuenta `beto` no pudo leer el registro de `ana`, ni sobrescribirlo, ni hacerse pasar por ella.
+- `docu_local` compila para Windows (`x86_64-pc-windows-gnu`, incluida la parte de DPAPI).
+
+**Pendiente:**
+- La app todavía lee y escribe en PostgreSQL (Fase 4). La base local se crea y sincroniza, pero la interfaz aún no la usa.
+- Faltan las alertas en la interfaz y las solicitudes de permiso (Fase 6, parte visible).
+- Sin probar en equipos reales: Windows (DPAPI y tarea de SYSTEM) y macOS (LaunchDaemon y TCC).
+
+### 17.7 Fase 4: la app usa la base local (2026-12-08)
+
+- `src/db/local.rs` es una fachada síncrona con la interfaz que usaba la app del crate `postgres` (`Client`, `Transaction` con `BEGIN IMMEDIATE`/`SAVEPOINT`, `GenericClient`, `ToSql`/`FromSql`, `SqlState`) sobre el pool `sqlx` de la base cifrada. Los arreglos viajan como JSON (`json_each`), los UUID como BLOB(16), las fechas como texto ISO y los booleanos como enteros.
+- `src/db/client.rs` abre la base del perfil con la llave del llavero (o la contraseña del archivo de conexión). Si la base no existe, la crea con una sincronización. Si otra parte ya la está creando, espera a que aparezca: la base se hidrata en un archivo aparte y luego se renombra. La app cierra el pool antes de salir.
+- Funciones SQL propias en `crates/docu_local/src/funciones.rs`, registradas en cada conexión:
+  - Las que imitan la semántica de PG: `upper`/`lower` Unicode, `like` sin mayúsculas, `round` decimal, `regexp_replace`, `btrim`, `greatest`/`least`, `now`, `uuidv7`, `to_char`, `make_date`, `array_agg`, `bool_or`/`bool_and`.
+  - `validar_tope_obra`, con la regla de `check_reportes_detalles_liquidaciones_tope_dias`.
+- `0003_reglas_locales.sql` sustituye los disparadores BEFORE de PG con disparadores AFTER (mayúsculas, RP de la obra, tope de días de obra). Ninguno actúa mientras se aplica una bajada del servidor.
+- El SQL de la app se tradujo con `scripts/desarrollo/traducir_sql_pg_a_sqlite.py` y se revisa con `scripts/desarrollo/lint_sql.py`, que hace `EXPLAIN` contra el esquema local sin compilar. Lo que el lint sigue marcando son etiquetas de log y plantillas que se arman en tiempo de ejecución.
+- Reescritos a mano:
+  - `DISTINCT ON` → `ROW_NUMBER()`.
+  - `LATERAL` → subconsulta correlacionada.
+  - `DELETE … USING` → `EXISTS`.
+  - `EXCEPT ALL` → suma por renglón JSON.
+  - `xmax = 0` → comparar el id devuelto con el enviado.
+  - `ON CONFLICT ON CONSTRAINT` → las expresiones del índice único.
+  - El prorrateo en BD ahora se calcula en Rust (`recalcular_prorrateo_tx`), porque en SQLite los importes son REAL.
+- Se quitaron `depuracion_fase1.rs` y las dependencias `postgres`, `r2d2`, `r2d2_postgres`, `tokio-postgres-rustls`, `rustls` y `webpki-roots`.
+- Verificado solo con `cargo check`/`cargo clippy` y el lint SQL; las pruebas (`cargo test`) no se corrieron en esta fase.
+
+### 17.8 Fase 2: la app usa la bóveda cifrada (2026-12-08)
+
+- `src/db/client.rs` guarda la bóveda del perfil (`crate::db::client::boveda()`) junto con la llave de datos y las rutas del perfil. La bóveda se abre al abrir la base, con la misma DEK.
+- `src/rustfs.rs` conserva los nombres y firmas que usa la app, pero ya no habla con RustFS: cifra en `<perfil>/vault/` y registra cada archivo en `vault_objects` con su clave de siempre (`<Cliente>/<RP>/<Revisión>/<Subcarpeta>/...`).
+  - Staging de una carga: estado `STAGED` (no se sube). Promover lo pasa a `ACTIVO` y `PENDIENTE_SUBIDA`; el rollback borra la fila y la copia cifrada.
+  - Papelera: `s3_key` pasa a la ubicación `Trash` de siempre y `trash_s3_key` guarda la anterior, así que la clave original queda libre. Si el lugar en la papelera ya está ocupado, se añade `~<id>`.
+  - Leer un archivo que subió el otro equipo y aún no se baja (`PENDIENTE_BAJADA`) lo baja en el momento con la conexión del perfil.
+  - `ensure_*` ya no crean carpetas. La conexión a RustFS (`rustfs_config.json`, `RUSTFS_*`) y la dependencia `rust-s3` se quitaron de la app; solo `docu_local` habla con RustFS.
+- `AlmacenRustfs` (cédulas) se reemplazó por `AlmacenBoveda`. `descartar` borra aquí lo que nunca se subió y marca `ELIMINADO`/`PENDIENTE_BORRADO` lo que ya está en el servidor.
+- `docu_local::sync::sincronizar_archivos`:
+  - Antes de subir, replica la papelera (`mover`; si el original nunca llegó, sube la copia local directo a la papelera) y los borrados.
+  - Ignora `.keep`, `Trash/` y `.staging_` al listar.
+  - Un archivo sincronizado que desaparece de RustFS lo retiró el otro equipo: aquí pasa a la papelera local (la copia cifrada se conserva). Un pendiente de bajar que desaparece se olvida.
+- Temporales protegidos (`src/temporales.rs`): `<perfil>/tmp/`, `0700` en Unix, se vacía al arrancar y al salir.
+  - Ahí van los extraídos de ZIP/RAR, la caché de cédulas de la vista y los Excel generados.
+  - Ya no se usa la carpeta temporal del sistema ni `./output` fuera de las pruebas.
+  - Los Excel (nóminas, liquidaciones, entregables y borradores) se entregan con "Guardar como". El entregable registrado queda además en la bóveda (categoría `Entregables`).
+  - Los botones "Abrir carpeta" solo abren la carpeta donde el usuario guardó la copia.
+- La reconciliación y la limpieza de cédulas leen los PDF de la bóveda y extraen el texto en memoria (`extract_with_layout_bytes`, MuPDF desde bytes), sin escribirlos en disco.
+- Pendiente fuera de esta fase: la exportación SUA sigue escribiendo directo en la carpeta que elige el usuario (ya es un "Guardar como").
+- Pruebas nuevas:
+  - Bóveda de la app: guardar/listar/leer/reemplazar, staging, papelera, descartar y bajada en el momento.
+  - `docu_local`: sincronización de archivos entre dos equipos con RustFS en memoria.
+
+### 17.9 Fase 6: permisos, alertas, recálculo y candado de mantenimiento (2026-12-08)
+
+- **Solo lectura en la propia base** (`crates/docu_local/migraciones/0004_permisos_locales.sql`, esquema local 2).
+  - La vista `revisiones_bloqueadas` aplica la misma regla que `sync_puede_editar` del servidor: una revisión está bloqueada si tiene dueño, el dueño es otro y no hay permiso `APROBADO` vigente (temporal no vencido o transferencia).
+  - Disparadores BEFORE en `revisiones` y en sus tablas de revisión (las de `sync_tablas_revision`) abortan con `SOLO_LECTURA: ...`. Así ningún camino de la app escribe en una revisión ajena por descuido.
+  - Los de UPDATE listan las columnas (sin `updated_at`/`inserted_at`), para que el `UPDATE ... SET updated_at` anidado de la captura no vuelva a evaluar el permiso.
+  - No actúan durante una bajada del servidor ni sin analista en sesión. El analista en sesión se guarda en `sync_estado.analista_actual` al elegirlo.
+  - `DbPool::abrir` aplica el esquema nuevo a las bases ya creadas.
+- **Permisos** (`src/db/permisos.rs`): estado de edición, solicitar (temporal o transferencia), aprobar con vigencia en horas (la transferencia cambia `id_analista_responsable`), rechazar, revocar, cancelar y listar (el estado `EXPIRADO` se calcula). Cada acción sincroniza de inmediato en segundo plano.
+- **Alertas** (`src/db/alertas.rs`): listado (todas o no leídas, por revisión), conteo y marcar como leídas. El detalle JSON se muestra como texto legible.
+- **Interfaz** (`ui/colaboracion_modal.slint`, `src/colaboracion_view_logic.rs`):
+  - Botón con insignia en la barra superior que abre "Permisos y alertas" (alertas no leídas y solicitudes por responder).
+  - Franja de solo lectura con "Solicitar permiso", o de "editando con permiso hasta ...".
+  - Al abrir una revisión con alertas no leídas, se muestran filtradas a esa revisión.
+  - Los contadores se refrescan cada minuto.
+- **Recálculo (9.2):**
+  - Al bajar cambios de cédulas, `docu_local` anota los RP afectados en `sync_estado.rp_por_recalcular`. Tras cada sincronización, la app recalcula solo las revisiones editables de esos RP (`src/db/recalculo_sync.rs`).
+  - Cargar cédulas en una revisión ajena guarda las cédulas (son del RP) pero no recalcula sus reportes.
+  - La reparación de cédulas solo recalcula las revisiones editables.
+- **Candado de mantenimiento (9.6):**
+  - `sync_local::con_candado_mantenimiento` exige conexión, toma `pg_try_advisory_lock` en una conexión propia, sincroniza antes, ejecuta, sincroniza después y suelta el candado siempre.
+  - Lo usan la reparación de cédulas y la fusión de empleados duplicados.
+  - Limitación: si otra parte del programa ya está sincronizando, la sincronización previa no espera a que termine.
+
+### 17.10 Fase 7: rehidratación y contraseña del analista (2026-12-08)
+
+- **Rehidratación** (`docu_ffacd --rehidratar [--forzar]`, `docu_local::motor::rehidratar`):
+  1. Primero sincroniza para subir lo pendiente.
+  2. Cuenta lo que sigue sin subir (`sync_salida` no enviado y archivos de la bóveda pendientes de subir, papelera o borrado). Si hay algo, o si la subida falló, se niega salvo con `--forzar`.
+  3. Con el candado de sincronización, aparta la base (`docupload.db.rehidratada-<fecha>`; nunca se borra).
+  4. La vuelve a crear e hidratar desde el servidor.
+  - Se corre con la app cerrada: la app no toma el candado de sincronización mientras tiene la base abierta.
+- **Cambio de contraseña (11.4):**
+  - En el selector de analista, botón "Contraseña del servidor" (`ui/contrasena_modal.slint`, `src/contrasena_view_logic.rs`).
+  - "Cambiar en el servidor" (`motor::cambiar_contrasena`) se conecta con la contraseña actual y ejecuta `ALTER ROLE CURRENT_USER PASSWORD '<verificador SCRAM-SHA-256>'`. El verificador se calcula en el equipo (`docu_local::scram`), así que la contraseña en claro no viaja ni queda en los registros del servidor. Después reescribe `credenciales.enc`.
+  - "Solo actualizar este equipo" (`motor::actualizar_contrasena_local`) es para cuando se cambió en otro equipo: comprueba que el servidor acepte la contraseña nueva antes de guardarla.
+  - Mínimo 12 caracteres.
+  - Probado contra PostgreSQL 19 desechable (prueba ignorada `remoto::tests::cambia_la_contrasena_con_scram`).
+- **Alta de analistas y consolidación** (11.3 y 12.1): quedan en `scripts/servidor/nuevo_analista.sh` (alta y `RESTABLECER=1`) y `scripts/servidor/migrar_local_a_servidor.sh`, que corre el administrador. La app no guarda credenciales de administrador.
+
+### 17.11 Fase 8: servidor de prueba, CI y pruebas de punta a punta (2026-12-08)
+
+- **`scripts/servidor/00_esquema_base.sql`** (solo para pruebas y CI): esquema del servidor sin datos, dueños ni permisos, volcado de la copia desechable. 01–05 se aplican encima y mandan las versiones del repositorio.
+- **`scripts/desarrollo/servidor_de_prueba.sh <url_superusuario>`** prepara desde cero un servidor de prueba:
+  1. Borra y recrea `firma_fiscal_acd`. Por eso solo acepta `127.0.0.1` o `localhost`.
+  2. Aplica 01 y 00, y luego 02–05 dos veces, para comprobar que son idempotentes.
+  3. Siembra un cliente y crea `analista_prueba_a` y `analista_prueba_b`.
+  4. Imprime los `export DOCU_PRUEBA_*` de las pruebas ignoradas.
+  - Usa `psql` 16+ o `docker run postgres:19 psql`.
+- **`.github/workflows/pruebas.yml`** (ramas distintas de master, PR y manual):
+  - `compilar`, en Linux, Windows y macOS: check del workspace, clippy de `docu_local` con `-D warnings` y sus pruebas; en Linux, también las del binario.
+  - `punta_a_punta`: PostgreSQL 19 como servicio, `servidor_de_prueba.sh` y las tres pruebas ignoradas (`hidrata_desde_servidor_de_prueba`, `dos_equipos_convergen`, `cambia_la_contrasena_con_scram`).
+  - Aún no se ha ejecutado en GitHub.
+- **Error encontrado por las pruebas de punta a punta y corregido:**
+  - 57 columnas del servidor son `character(n)` (RFC, CURP, NSS, folio, `mes_periodo`, registro patronal…). PostgreSQL las rellena con espacios y los ignora al comparar; SQLite no.
+  - Efecto: un RFC de 12 caracteres llegaba como `'CPR010101AAA '`. Las búsquedas exactas locales no lo encontraban, y la regla de mayúsculas encolaba una "corrección" en cada edición.
+  - Corrección: `valores::desde_pg` quita los espacios finales de esas columnas (como el cast `bpchar → text`). Esquema local versión 3: limpia una sola vez las bases ya hidratadas, sin encolar cambios ni disparar reglas o permisos.
+- **Ajustes de `dos_equipos_convergen`:** valores en mayúsculas, como los manda la interfaz. La fusión de B cuenta 2 filas: su alta y la corrección a mayúsculas de la regla local.
+- **Resultado contra un PostgreSQL 19 nuevo** (contenedor desechable, borrado al terminar): las tres pruebas de punta a punta pasan. `docu_local` 54 ok, app 442 ok.
+
+**Pendiente fuera de este equipo** (no se puede probar aquí):
+- Primera ejecución del flujo de CI en GitHub.
+- Windows real: DPAPI, tarea programada de SYSTEM e instalador.
+- macOS real: LaunchDaemon, llavero y TCC.
+- Rehidratación de punta a punta con datos reales y un RustFS de prueba.
+- Consolidación real con `migrar_local_a_servidor.sh` en el servidor central.
+
+### 17.12 Correcciones finales y verificación con el binario (v0.6.5, 2026-12-08)
+
+- **Limpieza:**
+  - clippy de la app sin advertencias (antes 16, todas de estilo).
+  - Fuera las funciones sin efecto `ensure_bucket_exists`, `ensure_revision_structure` y `ensure_all_existing_structures_in_rustfs` y los hilos que las llamaban.
+  - Fuera el `allow(dead_code)` de `entregable_logic`.
+  - El texto de registro de `cedulas.rs` ahora coincide con la consulta real.
+  - `lint_sql.py` ya no cuenta como errores las etiquetas de registro, mensajes y palabras sueltas: 0 errores y 809 sentencias revisadas.
+- **Llavero en Linux (error real):**
+  - El Secret Service rechazaba la DEK guardada como 32 bytes binarios ("invalid UTF-8 … use application/octet-stream"), y `--sync-once` no podía abrir el perfil sin pedir la contraseña.
+  - Ahora se guarda como hexadecimal en texto. Las entradas binarias antiguas (Windows/macOS) se siguen leyendo, y una entrada ilegible se ignora y se reescribe.
+- **Registro de la app:** se descartan los INFO/DEBUG de bibliotecas ruidosas (`zbus`, `tracing`, …). En 30 s eran 195 de 202 líneas.
+- **Verificación con `cargo build`**, perfil portable con PostgreSQL 19 y RustFS desechables:
+  - `--importar-conexion` y `--sync-once` crean `docupload.db` cifrada en disco (sin cabecera `SQLite format 3`) e hidratada.
+  - Un cliente creado en el servidor baja y queda en la SQLite local; el RFC de 12 caracteres llega sin relleno.
+  - Un cliente creado con la capa de la app (`create_cliente`) queda en SQLite y sube al servidor en la siguiente sincronización.
+  - La app gráfica arranca con la base local sin errores.
+  - Un proceso que termina sin cerrar el pool da SIGSEGV (ya documentado en `DbPool::cerrar`). La app cierra el pool global al salir y `--sync-once` termina limpio.

@@ -143,6 +143,12 @@ export component AnalistaModal inherits Rectangle {
 
             HorizontalLayout {
                 alignment: end;
+                spacing: 8px;
+
+                AnalistaBoton {
+                    texto: "Contraseña del servidor";
+                    clicked => { AppLogic.contrasena_abrir(); }
+                }
 
                 AnalistaBoton {
                     texto: "Cerrar";

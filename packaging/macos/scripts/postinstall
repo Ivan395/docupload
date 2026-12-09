@@ -1,0 +1,49 @@
+#!/bin/sh
+# DocUpload (.pkg): pasos de sistema después de copiar DocUpload.app (como root).
+set -u
+AQUI="$(cd "$(dirname "$0")" && pwd)"
+SOPORTE="/Library/Application Support/DocUpload"
+
+# Carpetas de máquina (análisis 5.2 y 6): llaves del servicio (solo root) y perfiles que registra cada cuenta
+# (1733: cualquiera crea el suyo, nadie lista ni borra los de otros).
+install -d -m 0755 "$SOPORTE"
+install -d -m 0700 "$SOPORTE/llaves"
+install -d -m 1733 "$SOPORTE/perfiles"
+install -d -m 0755 /Library/Logs/DocUpload
+install -m 0755 "$AQUI/instalar-dependencias.sh" "$SOPORTE/instalar-dependencias"
+
+# Llave de máquina (5.2): con la pública, cada cuenta sella la llave de su perfil al abrir la app y el LaunchDaemon
+# lo sincroniza sin sesión iniciada. Si falla aquí, la crea el propio LaunchDaemon en su primera ejecución.
+"/Applications/DocUpload.app/Contents/MacOS/docu_ffacd" --preparar-maquina >/dev/null 2>&1 || true
+
+# Sincronización cada hora (LaunchDaemon).
+SYNC=/Library/LaunchDaemons/com.docuffacd.sync.plist
+install -m 0644 "$AQUI/com.docuffacd.sync.plist" "$SYNC"
+chown root:wheel "$SYNC"
+launchctl bootout system/com.docuffacd.sync >/dev/null 2>&1 || true
+launchctl bootstrap system "$SYNC" || launchctl load -w "$SYNC" || true
+
+# NordVPN: no se puede instalar otro .pkg mientras corre este; un LaunchDaemon de un solo uso lo instala
+# en cuanto termina esta instalación y luego se da de baja.
+if [ ! -d /Applications/NordVPN.app ] && [ ! -f "$SOPORTE/sin_nordvpn" ]; then
+    DEP=/Library/LaunchDaemons/com.docuffacd.dependencias.plist
+    cat > "$DEP" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.docuffacd.dependencias</string>
+    <key>ProgramArguments</key>
+    <array><string>/bin/sh</string><string>$SOPORTE/instalar-dependencias</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>StandardOutPath</key><string>/Library/Logs/DocUpload/dependencias.log</string>
+    <key>StandardErrorPath</key><string>/Library/Logs/DocUpload/dependencias.log</string>
+</dict>
+</plist>
+PLIST
+    chown root:wheel "$DEP"
+    chmod 0644 "$DEP"
+    launchctl bootout system/com.docuffacd.dependencias >/dev/null 2>&1 || true
+    launchctl bootstrap system "$DEP" || launchctl load -w "$DEP" || true
+fi
+exit 0

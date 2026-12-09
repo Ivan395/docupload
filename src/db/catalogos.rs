@@ -1,4 +1,4 @@
-use postgres::{Client, GenericClient};
+use crate::db::local::{Client, GenericClient};
 use uuid::Uuid;
 use crate::validation::*;
 
@@ -167,7 +167,7 @@ pub fn fetch_catalogos_bundle(client: &mut Client) -> Result<CatalogosBundle, St
 
     // 1. Tipos Personas
     let rows_tp = client
-        .query("SELECT id, TRIM(tipo) FROM public.tipos_personas ORDER BY tipo", &[])
+        .query("SELECT id, TRIM(tipo) FROM tipos_personas ORDER BY tipo", &[])
         .map_err(|e| format!("Error consultando tipos_personas: {}", e))?;
     for r in rows_tp {
         let id: Uuid = r.get(0);
@@ -180,7 +180,7 @@ pub fn fetch_catalogos_bundle(client: &mut Client) -> Result<CatalogosBundle, St
 
     // 2. Clases
     let rows_clases = client
-        .query("SELECT id, TRIM(nombre), TRIM(descripcion) FROM public.clases ORDER BY nombre", &[])
+        .query("SELECT id, TRIM(nombre), TRIM(descripcion) FROM clases ORDER BY nombre", &[])
         .map_err(|e| format!("Error consultando clases: {}", e))?;
     for r in rows_clases {
         let id: Uuid = r.get(0);
@@ -194,13 +194,13 @@ pub fn fetch_catalogos_bundle(client: &mut Client) -> Result<CatalogosBundle, St
     }
 
     // 3. Counts
-    if let Ok(r) = client.query_one("SELECT COUNT(*)::int FROM public.clientes", &[]) {
+    if let Ok(r) = client.query_one("SELECT COUNT(*) FROM clientes", &[]) {
         bundle.total_clientes = r.get(0);
     }
-    if let Ok(r) = client.query_one("SELECT COUNT(*)::int FROM public.registros_patronales", &[]) {
+    if let Ok(r) = client.query_one("SELECT COUNT(*) FROM registros_patronales", &[]) {
         bundle.total_registros_patronales = r.get(0);
     }
-    if let Ok(r) = client.query_one("SELECT COUNT(*)::int FROM public.empleados WHERE COALESCE(esta_activo, true) = true", &[]) {
+    if let Ok(r) = client.query_one("SELECT COUNT(*) FROM empleados WHERE COALESCE(esta_activo, true) = true", &[]) {
         bundle.total_empleados = r.get(0);
     }
 
@@ -224,10 +224,10 @@ pub fn fetch_regimenes_by_tipo_persona(
                 rf.id,
                 TRIM(rf.clave),
                 TRIM(rf.nombre)
-            FROM public.clasificaciones_clientes cc
-            JOIN public.regimenes_fiscales rf ON cc.id_regimen_fiscal = rf.id
-            JOIN public.tipos_personas tp ON cc.id_tipo_persona = tp.id
-            WHERE TRIM(tp.tipo) ILIKE $1
+            FROM clasificaciones_clientes cc
+            JOIN regimenes_fiscales rf ON cc.id_regimen_fiscal = rf.id
+            JOIN tipos_personas tp ON cc.id_tipo_persona = tp.id
+            WHERE TRIM(tp.tipo) LIKE $1
             ORDER BY rf.clave
             "#,
             &[&format!("%{}%", tipo_clean)],
@@ -268,8 +268,8 @@ pub fn fetch_fracciones_by_clase(
                 f.id,
                 TRIM(f.codigo),
                 TRIM(f.actividad)
-            FROM public.clasificaciones_registros_patronales crp
-            JOIN public.fracciones f ON crp.id_fraccion = f.id
+            FROM clasificaciones_registros_patronales crp
+            JOIN fracciones f ON crp.id_fraccion = f.id
             WHERE crp.id_clase = $1
             ORDER BY f.codigo
             "#,
@@ -300,28 +300,28 @@ pub fn fetch_clientes(client: &mut Client) -> Result<Vec<ClienteItem>, String> {
             r#"
             SELECT 
                 c.id,
-                COALESCE(c.id_clasificacion_cliente::text, ''),
+                COALESCE(c.id_clasificacion_cliente, ''),
                 c.nombre,
                 COALESCE(c.razon_social, ''),
                 COALESCE(c.representante_legal, ''),
                 COALESCE(TRIM(c.rfc), ''),
                 COALESCE(TRIM(c.curp), ''),
                 COALESCE(TRIM(tp.tipo), ''),
-                COALESCE(tp.id::text, ''),
+                COALESCE(tp.id, ''),
                 COALESCE(TRIM(rf.clave), ''),
                 COALESCE(TRIM(rf.nombre), ''),
-                COALESCE(rf.id::text, ''),
-                (SELECT COUNT(*)::int FROM public.registros_patronales rp WHERE rp.id_cliente = c.id) AS rp_count,
-                (SELECT COUNT(*)::int FROM public.empleados e WHERE e.id_cliente = c.id) AS emp_count,
+                COALESCE(rf.id, ''),
+                (SELECT COUNT(*) FROM registros_patronales rp WHERE rp.id_cliente = c.id) AS rp_count,
+                (SELECT COUNT(*) FROM empleados e WHERE e.id_cliente = c.id) AS emp_count,
                 EXISTS (
-                    SELECT 1 FROM public.registros_patronales rp 
-                    JOIN public.revisiones r ON rp.id = r.id_registro_patronal 
+                    SELECT 1 FROM registros_patronales rp 
+                    JOIN revisiones r ON rp.id = r.id_registro_patronal 
                     WHERE rp.id_cliente = c.id
                 ) AS has_ingested_data
-            FROM public.clientes c
-            LEFT JOIN public.clasificaciones_clientes cc ON c.id_clasificacion_cliente = cc.id
-            LEFT JOIN public.tipos_personas tp ON cc.id_tipo_persona = tp.id
-            LEFT JOIN public.regimenes_fiscales rf ON cc.id_regimen_fiscal = rf.id
+            FROM clientes c
+            LEFT JOIN clasificaciones_clientes cc ON c.id_clasificacion_cliente = cc.id
+            LEFT JOIN tipos_personas tp ON cc.id_tipo_persona = tp.id
+            LEFT JOIN regimenes_fiscales rf ON cc.id_regimen_fiscal = rf.id
             ORDER BY c.nombre
             "#,
             &[],
@@ -411,7 +411,7 @@ pub fn create_cliente(
     // Obtener nombre de tipo de persona si se proporcionó id
     let mut tipo_persona_str: Option<String> = None;
     if let Ok(tp_uuid) = Uuid::parse_str(id_tipo_persona.trim())
-        && let Ok(Some(row)) = client.query_opt("SELECT tipo FROM public.tipos_personas WHERE id = $1", &[&tp_uuid]) {
+        && let Ok(Some(row)) = client.query_opt("SELECT tipo FROM tipos_personas WHERE id = $1", &[&tp_uuid]) {
             tipo_persona_str = Some(row.get::<usize, String>(0).trim().to_string());
     }
 
@@ -420,7 +420,7 @@ pub fn create_cliente(
     // Verificar unicidad de nombre
     let exists = client
         .query_opt(
-            "SELECT 1 FROM public.clientes WHERE LOWER(TRIM(nombre)) = LOWER(TRIM($1))",
+            "SELECT 1 FROM clientes WHERE LOWER(TRIM(nombre)) = LOWER(TRIM($1))",
             &[&clean_nombre],
         )
         .map_err(|e| format!("Error verificando existencia del cliente: {}", e))?;
@@ -432,7 +432,7 @@ pub fn create_cliente(
     // Verificar unicidad de RFC
     let exists_rfc = client
         .query_opt(
-            "SELECT 1 FROM public.clientes WHERE TRIM(rfc) = TRIM($1)",
+            "SELECT 1 FROM clientes WHERE TRIM(rfc) = TRIM($1)",
             &[&clean_rfc],
         )
         .map_err(|e| format!("Error verificando existencia del RFC: {}", e))?;
@@ -447,7 +447,7 @@ pub fn create_cliente(
         && let (Ok(tp_uuid), Ok(rf_uuid)) = (Uuid::parse_str(id_tipo_persona.trim()), Uuid::parse_str(id_regimen_fiscal.trim())) {
             let row_cc = client
                 .query_opt(
-                    "SELECT id FROM public.clasificaciones_clientes WHERE id_tipo_persona = $1 AND id_regimen_fiscal = $2",
+                    "SELECT id FROM clasificaciones_clientes WHERE id_tipo_persona = $1 AND id_regimen_fiscal = $2",
                     &[&tp_uuid, &rf_uuid],
                 )
                 .map_err(|e| format!("Error consultando clasificación cliente: {}", e))?;
@@ -457,7 +457,7 @@ pub fn create_cliente(
                 let new_cc_id = Uuid::now_v7();
                 client
                     .execute(
-                        "INSERT INTO public.clasificaciones_clientes (id, id_tipo_persona, id_regimen_fiscal) VALUES ($1, $2, $3) ON CONFLICT (id_regimen_fiscal, id_tipo_persona) DO UPDATE SET id_tipo_persona = EXCLUDED.id_tipo_persona",
+                        "INSERT INTO clasificaciones_clientes (id, id_tipo_persona, id_regimen_fiscal) VALUES ($1, $2, $3) ON CONFLICT (id_regimen_fiscal, id_tipo_persona) DO UPDATE SET id_tipo_persona = EXCLUDED.id_tipo_persona",
                         &[&new_cc_id, &tp_uuid, &rf_uuid],
                     )
                     .map_err(|e| format!("Error registrando clasificación cliente: {}", e))?;
@@ -472,7 +472,7 @@ pub fn create_cliente(
 
     let id = Uuid::now_v7();
     let query_insert_cliente = r#"
-            INSERT INTO public.clientes (id, nombre, rfc, razon_social, representante_legal, curp, id_clasificacion_cliente)
+            INSERT INTO clientes (id, nombre, rfc, razon_social, representante_legal, curp, id_clasificacion_cliente)
             VALUES ($1, $2, $3, $4, $5, $6, $7)
     "#;
     client
@@ -481,12 +481,12 @@ pub fn create_cliente(
             &[&id, &clean_nombre, &clean_rfc, &r_social, &r_legal, &clean_curp, &id_clasificacion_cliente],
         )
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.clientes", "INSERT", &e.to_string());
+            crate::app_logger::log_db_simple_error("clientes", "INSERT", &e.to_string());
             format!("Error guardando cliente: {}", e)
         })?;
 
     crate::app_logger::log_db_write(
-        "public.clientes",
+        "clientes",
         "INSERT",
         &format!("id={}, nombre='{}', rfc='{}', razon_social={:?}, representante_legal={:?}", id, clean_nombre, clean_rfc, r_social, r_legal),
         query_insert_cliente,
@@ -538,7 +538,7 @@ pub fn update_cliente(
     // Obtener nombre de tipo de persona si se proporcionó id
     let mut tipo_persona_str: Option<String> = None;
     if let Ok(tp_uuid) = Uuid::parse_str(id_tipo_persona.trim())
-        && let Ok(Some(row)) = client.query_opt("SELECT tipo FROM public.tipos_personas WHERE id = $1", &[&tp_uuid]) {
+        && let Ok(Some(row)) = client.query_opt("SELECT tipo FROM tipos_personas WHERE id = $1", &[&tp_uuid]) {
             tipo_persona_str = Some(row.get::<usize, String>(0).trim().to_string());
     }
 
@@ -547,7 +547,7 @@ pub fn update_cliente(
     // Verificar que otro cliente no tenga el mismo nombre
     let exists = client
         .query_opt(
-            "SELECT 1 FROM public.clientes WHERE LOWER(TRIM(nombre)) = LOWER(TRIM($1)) AND id != $2",
+            "SELECT 1 FROM clientes WHERE LOWER(TRIM(nombre)) = LOWER(TRIM($1)) AND id != $2",
             &[&clean_nombre, &client_uuid],
         )
         .map_err(|e| format!("Error verificando existencia del nombre: {}", e))?;
@@ -558,7 +558,7 @@ pub fn update_cliente(
     // Verificar que otro cliente no tenga el mismo RFC
     let exists_rfc = client
         .query_opt(
-            "SELECT 1 FROM public.clientes WHERE TRIM(rfc) = TRIM($1) AND id != $2",
+            "SELECT 1 FROM clientes WHERE TRIM(rfc) = TRIM($1) AND id != $2",
             &[&clean_rfc, &client_uuid],
         )
         .map_err(|e| format!("Error verificando existencia del RFC: {}", e))?;
@@ -572,7 +572,7 @@ pub fn update_cliente(
         && let (Ok(tp_uuid), Ok(rf_uuid)) = (Uuid::parse_str(id_tipo_persona.trim()), Uuid::parse_str(id_regimen_fiscal.trim())) {
             let row_cc = client
                 .query_opt(
-                    "SELECT id FROM public.clasificaciones_clientes WHERE id_tipo_persona = $1 AND id_regimen_fiscal = $2",
+                    "SELECT id FROM clasificaciones_clientes WHERE id_tipo_persona = $1 AND id_regimen_fiscal = $2",
                     &[&tp_uuid, &rf_uuid],
                 )
                 .map_err(|e| format!("Error consultando clasificación cliente: {}", e))?;
@@ -582,7 +582,7 @@ pub fn update_cliente(
                 let new_cc_id = Uuid::now_v7();
                 client
                     .execute(
-                        "INSERT INTO public.clasificaciones_clientes (id, id_tipo_persona, id_regimen_fiscal) VALUES ($1, $2, $3) ON CONFLICT (id_regimen_fiscal, id_tipo_persona) DO UPDATE SET id_tipo_persona = EXCLUDED.id_tipo_persona",
+                        "INSERT INTO clasificaciones_clientes (id, id_tipo_persona, id_regimen_fiscal) VALUES ($1, $2, $3) ON CONFLICT (id_regimen_fiscal, id_tipo_persona) DO UPDATE SET id_tipo_persona = EXCLUDED.id_tipo_persona",
                         &[&new_cc_id, &tp_uuid, &rf_uuid],
                     )
                     .map_err(|e| format!("Error registrando clasificación cliente: {}", e))?;
@@ -596,7 +596,7 @@ pub fn update_cliente(
     let clean_curp = if curp_raw.is_empty() { None } else { Some(curp_raw) };
 
     let query_update_cliente = r#"
-            UPDATE public.clientes
+            UPDATE clientes
             SET nombre = $2,
                 razon_social = $3,
                 representante_legal = $4,
@@ -611,12 +611,12 @@ pub fn update_cliente(
             &[&client_uuid, &clean_nombre, &r_social, &r_legal, &clean_rfc, &clean_curp, &id_clasificacion_cliente],
         )
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.clientes", "UPDATE", &e.to_string());
+            crate::app_logger::log_db_simple_error("clientes", "UPDATE", &e.to_string());
             format!("Error actualizando cliente: {}", e)
         })?;
 
     crate::app_logger::log_db_write(
-        "public.clientes",
+        "clientes",
         "UPDATE",
         &format!("id={}, nombre='{}', rfc='{}', razon_social={:?}, representante_legal={:?}", client_uuid, clean_nombre, clean_rfc, r_social, r_legal),
         query_update_cliente,
@@ -648,24 +648,24 @@ pub fn fetch_registros_patronales_by_cliente(
                 COALESCE(rp.delegacion, ''),
                 COALESCE(rp.subdelegacion, ''),
                 COALESCE(rp.prima_riesgo, 0.0),
-                COALESCE(cl.id::text, ''),
+                COALESCE(cl.id, ''),
                 COALESCE(TRIM(cl.nombre), ''),
-                COALESCE(f.id::text, ''),
+                COALESCE(f.id, ''),
                 COALESCE(TRIM(f.codigo), ''),
                 COALESCE(TRIM(f.actividad), ''),
                 (
-                    SELECT COUNT(DISTINCT l.id_empleado)::int 
-                    FROM public.liquidaciones l 
+                    SELECT COUNT(DISTINCT l.id_empleado) 
+                    FROM liquidaciones l 
                     WHERE l.id_registro_patronal = rp.id
                 ) AS emp_count,
                 EXISTS (
-                    SELECT 1 FROM public.revisiones rev WHERE rev.id_registro_patronal = rp.id
+                    SELECT 1 FROM revisiones rev WHERE rev.id_registro_patronal = rp.id
                 ) AS has_ingested_data
-            FROM public.registros_patronales rp
-            JOIN public.clientes c ON rp.id_cliente = c.id
-            LEFT JOIN public.clasificaciones_registros_patronales crp ON rp.id_clasificacion_regimen_persona = crp.id
-            LEFT JOIN public.clases cl ON crp.id_clase = cl.id
-            LEFT JOIN public.fracciones f ON crp.id_fraccion = f.id
+            FROM registros_patronales rp
+            JOIN clientes c ON rp.id_cliente = c.id
+            LEFT JOIN clasificaciones_registros_patronales crp ON rp.id_clasificacion_regimen_persona = crp.id
+            LEFT JOIN clases cl ON crp.id_clase = cl.id
+            LEFT JOIN fracciones f ON crp.id_fraccion = f.id
             WHERE rp.id_cliente = $1
             ORDER BY rp.registro
             "#,
@@ -749,7 +749,7 @@ pub fn create_registro_patronal(
     // Verify uniqueness for this client
     let exists = client
         .query_opt(
-            "SELECT 1 FROM public.registros_patronales WHERE id_cliente = $1 AND TRIM(registro) = $2",
+            "SELECT 1 FROM registros_patronales WHERE id_cliente = $1 AND TRIM(registro) = $2",
             &[&cliente_uuid, &clean_reg],
         )
         .map_err(|e| format!("Error verificando registro patronal: {}", e))?;
@@ -767,7 +767,7 @@ pub fn create_registro_patronal(
         if let Some(f_uuid) = fraccion_uuid_opt {
             let row_crp = client
                 .query_opt(
-                    "SELECT id FROM public.clasificaciones_registros_patronales WHERE id_clase = $1 AND id_fraccion = $2",
+                    "SELECT id FROM clasificaciones_registros_patronales WHERE id_clase = $1 AND id_fraccion = $2",
                     &[&c_uuid, &f_uuid],
                 )
                 .map_err(|e| format!("Error consultando clasificación de riesgo: {}", e))?;
@@ -779,7 +779,7 @@ pub fn create_registro_patronal(
         if id_crp.is_none() {
             let row_null = client
                 .query_opt(
-                    "SELECT id FROM public.clasificaciones_registros_patronales WHERE id_clase = $1 AND id_fraccion IS NULL LIMIT 1",
+                    "SELECT id FROM clasificaciones_registros_patronales WHERE id_clase = $1 AND id_fraccion IS NULL LIMIT 1",
                     &[&c_uuid],
                 )
                 .map_err(|e| format!("Error consultando clasificación de riesgo por clase: {}", e))?;
@@ -790,7 +790,7 @@ pub fn create_registro_patronal(
                 let inserted = client
                     .query_one(
                         r#"
-                        INSERT INTO public.clasificaciones_registros_patronales (id, id_clase, id_fraccion)
+                        INSERT INTO clasificaciones_registros_patronales (id, id_clase, id_fraccion)
                         VALUES ($1, $2, NULL)
                         RETURNING id
                         "#,
@@ -813,7 +813,7 @@ pub fn create_registro_patronal(
     client
         .execute(
             r#"
-            INSERT INTO public.registros_patronales (
+            INSERT INTO registros_patronales (
                 id, id_cliente, registro, actividad, domicilio, codigo_postal,
                 entidad, area_geografica, delegacion, subdelegacion, prima_riesgo,
                 id_clasificacion_regimen_persona
@@ -836,15 +836,15 @@ pub fn create_registro_patronal(
             ],
         )
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.registros_patronales", "INSERT", &e.to_string());
+            crate::app_logger::log_db_simple_error("registros_patronales", "INSERT", &e.to_string());
             format!("Error guardando registro patronal: {}", e)
         })?;
 
     crate::app_logger::log_db_write(
-        "public.registros_patronales",
+        "registros_patronales",
         "INSERT",
         &format!("id={}, id_cliente={}, registro='{}', actividad='{}', delegacion={:?}", id, cliente_uuid, clean_reg, clean_act, clean_del),
-        "INSERT INTO public.registros_patronales ...",
+        "INSERT INTO registros_patronales ...",
     );
 
     Ok(RegistroPatronalItem {
@@ -895,7 +895,7 @@ pub fn update_registro_patronal(
     // Check if this RP exists and get id_cliente
     let check_row = client
         .query_one(
-            "SELECT rp.id_cliente FROM public.registros_patronales rp WHERE rp.id = $1",
+            "SELECT rp.id_cliente FROM registros_patronales rp WHERE rp.id = $1",
             &[&rp_uuid],
         )
         .map_err(|e| format!("Error verificando registro patronal: {}", e))?;
@@ -905,7 +905,7 @@ pub fn update_registro_patronal(
     // Verify duplicate NRP for same client (excluding this record)
     let exists = client
         .query_opt(
-            "SELECT id FROM public.registros_patronales WHERE id_cliente = $1 AND TRIM(registro) = $2 AND id != $3",
+            "SELECT id FROM registros_patronales WHERE id_cliente = $1 AND TRIM(registro) = $2 AND id != $3",
             &[&cliente_uuid, &clean_reg, &rp_uuid],
         )
         .map_err(|e| format!("Error comprobando duplicados de NRP: {}", e))?;
@@ -926,7 +926,7 @@ pub fn update_registro_patronal(
         if let Some(f_uuid) = fraccion_uuid_opt {
             let row_crp = client
                 .query_opt(
-                    "SELECT id FROM public.clasificaciones_registros_patronales WHERE id_clase = $1 AND id_fraccion = $2",
+                    "SELECT id FROM clasificaciones_registros_patronales WHERE id_clase = $1 AND id_fraccion = $2",
                     &[&c_uuid, &f_uuid],
                 )
                 .map_err(|e| format!("Error consultando clasificación de riesgo: {}", e))?;
@@ -939,7 +939,7 @@ pub fn update_registro_patronal(
         if id_crp.is_none() {
             let row_null = client
                 .query_opt(
-                    "SELECT id FROM public.clasificaciones_registros_patronales WHERE id_clase = $1 AND id_fraccion IS NULL LIMIT 1",
+                    "SELECT id FROM clasificaciones_registros_patronales WHERE id_clase = $1 AND id_fraccion IS NULL LIMIT 1",
                     &[&c_uuid],
                 )
                 .map_err(|e| format!("Error consultando clasificación de riesgo por clase: {}", e))?;
@@ -950,7 +950,7 @@ pub fn update_registro_patronal(
                 let inserted = client
                     .query_one(
                         r#"
-                        INSERT INTO public.clasificaciones_registros_patronales (id, id_clase, id_fraccion)
+                        INSERT INTO clasificaciones_registros_patronales (id, id_clase, id_fraccion)
                         VALUES ($1, $2, NULL)
                         RETURNING id
                         "#,
@@ -972,7 +972,7 @@ pub fn update_registro_patronal(
     client
         .execute(
             r#"
-            UPDATE public.registros_patronales
+            UPDATE registros_patronales
             SET registro = $2,
                 actividad = $3,
                 domicilio = $4,
@@ -1000,15 +1000,15 @@ pub fn update_registro_patronal(
             ],
         )
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.registros_patronales", "UPDATE", &e.to_string());
+            crate::app_logger::log_db_simple_error("registros_patronales", "UPDATE", &e.to_string());
             format!("Error actualizando registro patronal: {}", e)
         })?;
 
     crate::app_logger::log_db_write(
-        "public.registros_patronales",
+        "registros_patronales",
         "UPDATE",
         &format!("id={}, registro='{}', actividad='{}', delegacion={:?}", rp_uuid, clean_reg, clean_act, clean_del),
-        "UPDATE public.registros_patronales SET ... WHERE id = $1",
+        "UPDATE registros_patronales SET ... WHERE id = $1",
     );
 
     Ok(())
@@ -1041,16 +1041,18 @@ pub fn fetch_empleados_by_cliente_con<C: GenericClient>(
                 COALESCE(TRIM(e.curp), ''),
                 COALESCE(TRIM(e.nss), ''),
                 -- FIX-09: todos los RP distintos del empleado (liquidaciones y nóminas), no solo el primero
-                COALESCE((SELECT string_agg(DISTINCT TRIM(rp.registro), ', ' ORDER BY TRIM(rp.registro))
-                          FROM public.registros_patronales rp
+                COALESCE((SELECT string_agg(reg, ', ') FROM (
+                          SELECT DISTINCT TRIM(rp.registro) AS reg
+                          FROM registros_patronales rp
                           WHERE rp.id IN (
-                              SELECT l.id_registro_patronal FROM public.liquidaciones l WHERE l.id_empleado = e.id
+                              SELECT l.id_registro_patronal FROM liquidaciones l WHERE l.id_empleado = e.id
                               UNION
                               SELECT COALESCE(n.id_registro_patronal, rev.id_registro_patronal)
-                              FROM public.nominas n LEFT JOIN public.revisiones rev ON rev.id = n.id_revision
-                              WHERE n.id_empleado = e.id)), '') AS registro_patronal,
+                              FROM nominas n LEFT JOIN revisiones rev ON rev.id = n.id_revision
+                              WHERE n.id_empleado = e.id)
+                          ORDER BY reg)), '') AS registro_patronal,
                 COALESCE(
-                    (SELECT n.salario_diario_integrado FROM public.nominas n WHERE n.id_empleado = e.id ORDER BY n.fecha_pago DESC NULLS LAST LIMIT 1),
+                    (SELECT n.salario_diario_integrado FROM nominas n WHERE n.id_empleado = e.id ORDER BY n.fecha_pago DESC NULLS LAST LIMIT 1),
                     0.0
                 ) AS sbc_diario,
                 COALESCE(e.esta_activo, true) AS esta_activo,
@@ -1060,32 +1062,35 @@ pub fn fetch_empleados_by_cliente_con<C: GenericClient>(
                 mov.fecha AS mov_fecha,
                 COALESCE(oa.n, 0) AS obras_actuales,
                 COALESCE(oa.ultima, '') AS ultima_obra
-            FROM public.empleados e
-            JOIN public.clientes c ON e.id_cliente = c.id
+            FROM empleados e
+            JOIN clientes c ON e.id_cliente = c.id
             -- D-8: último movimiento de cédula (BAJA / ALTA / REINGRESO) con fecha
-            LEFT JOIN LATERAL (
-                SELECT UPPER(BTRIM(d.clave)) AS clave, d.fecha
-                FROM public.detalles_liquidaciones d
-                JOIN public.liquidaciones l ON l.id = d.id_liquidacion
-                WHERE l.id_empleado = e.id AND d.fecha IS NOT NULL
+            LEFT JOIN (
+                SELECT l.id_empleado, UPPER(BTRIM(d.clave)) AS clave, d.fecha,
+                       ROW_NUMBER() OVER (PARTITION BY l.id_empleado
+                                          ORDER BY d.fecha DESC, (UPPER(BTRIM(d.clave)) = 'BAJA') DESC) AS rn
+                FROM detalles_liquidaciones d
+                JOIN liquidaciones l ON l.id = d.id_liquidacion
+                JOIN empleados e2 ON e2.id = l.id_empleado AND e2.id_cliente = $1
+                WHERE d.fecha IS NOT NULL
                   AND (UPPER(BTRIM(d.clave)) = 'BAJA' OR UPPER(BTRIM(d.clave)) LIKE 'ALTA%' OR UPPER(BTRIM(d.clave)) LIKE 'REING%')
-                ORDER BY d.fecha DESC, (UPPER(BTRIM(d.clave)) = 'BAJA') DESC
-                LIMIT 1
-            ) mov ON true
+            ) mov ON mov.id_empleado = e.id AND mov.rn = 1
             -- Obras del último mes cargado del empleado (reportes ACTIVO, obras activas, con días > 0)
-            LEFT JOIN LATERAL (
-                SELECT COUNT(DISTINCT d.id_registro_obra) AS n, MIN(TRIM(ro.numero)) AS ultima
-                FROM public.reportes_liquidaciones rl
-                JOIN public.reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id
-                JOIN public.registros_obras ro ON ro.id = d.id_registro_obra AND ro.activa
-                WHERE rl.id_empleado = e.id AND rl.estado = 'ACTIVO' AND COALESCE(d.dias_registro_obra, 0) > 0
-                  AND (rl.anio_periodo, rl.mes_periodo_int) = (
-                      SELECT rl2.anio_periodo, rl2.mes_periodo_int
-                      FROM public.reportes_liquidaciones rl2
-                      WHERE rl2.id_empleado = e.id AND rl2.estado = 'ACTIVO'
-                      ORDER BY rl2.anio_periodo DESC, rl2.mes_periodo_int DESC
-                      LIMIT 1)
-            ) oa ON true
+            LEFT JOIN (
+                SELECT rl.id_empleado, COUNT(DISTINCT d.id_registro_obra) AS n, MIN(TRIM(ro.numero)) AS ultima
+                FROM reportes_liquidaciones rl
+                JOIN (
+                    SELECT rl2.id_empleado, MAX(rl2.anio_periodo * 100 + rl2.mes_periodo_int) AS periodo
+                    FROM reportes_liquidaciones rl2
+                    JOIN empleados e3 ON e3.id = rl2.id_empleado AND e3.id_cliente = $1
+                    WHERE rl2.estado = 'ACTIVO'
+                    GROUP BY rl2.id_empleado
+                ) ult ON ult.id_empleado = rl.id_empleado AND rl.anio_periodo * 100 + rl.mes_periodo_int = ult.periodo
+                JOIN reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id
+                JOIN registros_obras ro ON ro.id = d.id_registro_obra AND ro.activa
+                WHERE rl.estado = 'ACTIVO' AND COALESCE(d.dias_registro_obra, 0) > 0
+                GROUP BY rl.id_empleado
+            ) oa ON oa.id_empleado = e.id
             WHERE e.id_cliente = $1
             ORDER BY e.nombre
             "#,
@@ -1157,7 +1162,7 @@ pub fn update_empleado(
 
     let check_row = client
         .query_one(
-            "SELECT e.id_cliente, c.rfc FROM public.empleados e JOIN public.clientes c ON e.id_cliente = c.id WHERE e.id = $1",
+            "SELECT e.id_cliente, c.rfc FROM empleados e JOIN clientes c ON e.id_cliente = c.id WHERE e.id = $1",
             &[&emp_uuid],
         )
         .map_err(|e| format!("Error verificando empleado: {}", e))?;
@@ -1183,7 +1188,7 @@ pub fn update_empleado(
     client
         .execute(
             r#"
-            UPDATE public.empleados
+            UPDATE empleados
             SET nombre = $2,
                 rfc = $3,
                 curp = $4,
@@ -1217,7 +1222,7 @@ pub fn create_empleado(
     }
 
     let cliente_rfc: Option<String> = client
-        .query_opt("SELECT rfc FROM public.clientes WHERE id = $1", &[&cliente_uuid])
+        .query_opt("SELECT rfc FROM clientes WHERE id = $1", &[&cliente_uuid])
         .ok()
         .flatten()
         .and_then(|r| r.get::<usize, Option<String>>(0));
@@ -1241,7 +1246,7 @@ pub fn create_empleado(
     client
         .execute(
             r#"
-            INSERT INTO public.empleados (id, id_cliente, nombre, rfc, curp, nss, esta_activo)
+            INSERT INTO empleados (id, id_cliente, nombre, rfc, curp, nss, esta_activo)
             VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
             &[&id, &cliente_uuid, &clean_nombre, &clean_rfc, &clean_curp, &clean_nss, &esta_activo],
@@ -1278,43 +1283,43 @@ pub fn delete_cliente(client: &mut Client, id: &str) -> Result<(), String> {
 
     // 1. Eliminar CFDIs asociados a las nóminas de los registros patronales de este cliente
     let delete_cfdis_query = r#"
-        DELETE FROM public.cfdis
+        DELETE FROM cfdis
         WHERE id IN (
             SELECT n.id_cfdi
-            FROM public.nominas n
-            JOIN public.registros_patronales rp ON rp.id = COALESCE(n.id_registro_patronal, (SELECT r.id_registro_patronal FROM public.revisiones r WHERE r.id = n.id_revision))
+            FROM nominas n
+            JOIN registros_patronales rp ON rp.id = COALESCE(n.id_registro_patronal, (SELECT r.id_registro_patronal FROM revisiones r WHERE r.id = n.id_revision))
             WHERE rp.id_cliente = $1
         );
     "#;
     tx.execute(delete_cfdis_query, &[&cliente_uuid])
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.cfdis", "DELETE", &e.to_string());
+            crate::app_logger::log_db_simple_error("cfdis", "DELETE", &e.to_string());
             format!("Error eliminando comprobantes fiscales (CFDIs) del cliente: {}", e)
         })?;
     crate::app_logger::log_db_write(
-        "public.cfdis",
+        "cfdis",
         "DELETE",
         &format!("id_cliente={}", cliente_uuid),
         delete_cfdis_query,
     );
 
     // 2. Eliminar el cliente en sí (en cascada elimina registros_patronales, empleados, revisiones, obras, liquidaciones, etc.)
-    tx.execute("DELETE FROM public.clientes WHERE id = $1", &[&cliente_uuid])
+    tx.execute("DELETE FROM clientes WHERE id = $1", &[&cliente_uuid])
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.clientes", "DELETE", &e.to_string());
+            crate::app_logger::log_db_simple_error("clientes", "DELETE", &e.to_string());
             format!("Error eliminando cliente de la base de datos: {}", e)
         })?;
     crate::app_logger::log_db_write(
-        "public.clientes",
+        "clientes",
         "DELETE",
         &format!("id={}", cliente_uuid),
-        "DELETE FROM public.clientes WHERE id = $1",
+        "DELETE FROM clientes WHERE id = $1",
     );
 
     tx.commit()
         .map_err(|e| format!("Error confirmando eliminación de cliente: {}", e))?;
     crate::app_logger::log_db_write(
-        "public.clientes_tx",
+        "clientes_tx",
         "COMMIT",
         &format!("Eliminación de cliente {} confirmada", cliente_uuid),
         "tx.commit()",
@@ -1332,42 +1337,42 @@ pub fn delete_registro_patronal(client: &mut Client, id: &str) -> Result<(), Str
 
     // 1. Eliminar CFDIs asociados a las nóminas de este registro patronal
     let delete_cfdis_query = r#"
-        DELETE FROM public.cfdis
+        DELETE FROM cfdis
         WHERE id IN (
             SELECT n.id_cfdi
-            FROM public.nominas n
-            WHERE n.id_registro_patronal = $1 OR n.id_revision IN (SELECT r.id FROM public.revisiones r WHERE r.id_registro_patronal = $1)
+            FROM nominas n
+            WHERE n.id_registro_patronal = $1 OR n.id_revision IN (SELECT r.id FROM revisiones r WHERE r.id_registro_patronal = $1)
         );
     "#;
     tx.execute(delete_cfdis_query, &[&rp_uuid])
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.cfdis", "DELETE", &e.to_string());
+            crate::app_logger::log_db_simple_error("cfdis", "DELETE", &e.to_string());
             format!("Error eliminando comprobantes fiscales (CFDIs) del registro patronal: {}", e)
         })?;
     crate::app_logger::log_db_write(
-        "public.cfdis",
+        "cfdis",
         "DELETE",
         &format!("id_registro_patronal={}", rp_uuid),
         delete_cfdis_query,
     );
 
     // 2. Eliminar el registro patronal en sí (en cascada elimina revisiones, obras, liquidaciones, etc.)
-    tx.execute("DELETE FROM public.registros_patronales WHERE id = $1", &[&rp_uuid])
+    tx.execute("DELETE FROM registros_patronales WHERE id = $1", &[&rp_uuid])
         .map_err(|e| {
-            crate::app_logger::log_db_simple_error("public.registros_patronales", "DELETE", &e.to_string());
+            crate::app_logger::log_db_simple_error("registros_patronales", "DELETE", &e.to_string());
             format!("Error eliminando registro patronal: {}", e)
         })?;
     crate::app_logger::log_db_write(
-        "public.registros_patronales",
+        "registros_patronales",
         "DELETE",
         &format!("id={}", rp_uuid),
-        "DELETE FROM public.registros_patronales WHERE id = $1",
+        "DELETE FROM registros_patronales WHERE id = $1",
     );
 
     tx.commit()
         .map_err(|e| format!("Error confirmando eliminación de registro patronal: {}", e))?;
     crate::app_logger::log_db_write(
-        "public.registros_patronales_tx",
+        "registros_patronales_tx",
         "COMMIT",
         &format!("Eliminación de registro patronal {} confirmada", rp_uuid),
         "tx.commit()",
