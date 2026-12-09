@@ -79,6 +79,8 @@ pub mod form_errors;
 pub mod advertencias_carga;
 mod carga_revision_ui;
 mod duplicados_ui;
+#[cfg(target_os = "linux")]
+mod sync_usuario;
 #[cfg(test)]
 mod pruebas_golden_excel;
 #[cfg(test)] mod captura_ui;
@@ -3932,6 +3934,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     #[cfg(target_os = "linux")]
     ensure_linux_desktop_integration();
+    #[cfg(target_os = "linux")]
+    sync_usuario::registrar_en_segundo_plano();
 
     let nominas_list = Rc::new(RefCell::new(Vec::<SelectedFileEntry>::new()));
     let cedulas_list = Rc::new(RefCell::new(Vec::<SelectedFileEntry>::new()));
