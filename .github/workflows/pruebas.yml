@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype-dev clang libclang-dev perl pkg-config build-essential
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev clang libclang-dev perl pkg-config build-essential xvfb libxkbcommon-x11-0
 
       # Configura el entorno MSVC para que las herramientas de compilación estén en PATH (como en release.yml).
       - name: Configurar entorno MSVC (Windows)
@@ -73,9 +73,13 @@ jobs:
       - name: Pruebas de docu_local
         run: cargo test -p docu_local
 
+      # Las pruebas de la interfaz crean ventanas de Slint: necesitan una pantalla. xvfb da una virtual y el
+      # renderizador por software evita depender de OpenGL en el runner.
       - name: Pruebas del binario docu_ffacd (Linux)
         if: runner.os == 'Linux'
-        run: cargo test --bin docu_ffacd
+        env:
+          SLINT_BACKEND: winit-software
+        run: xvfb-run -a cargo test --bin docu_ffacd
 
   # ---------------------------------------------------------------------------
   # Pruebas de punta a punta contra un PostgreSQL 19 desechable.
