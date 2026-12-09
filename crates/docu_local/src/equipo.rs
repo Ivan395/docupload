@@ -164,7 +164,9 @@ fn serializar(a: &Asignacion) -> Resultado<Vec<u8>> {
 /// Crea el archivo solo si no existe (crea su carpeta). Si la escritura falla, no deja un archivo vacío.
 fn crear_nuevo(ruta: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(carpeta) = ruta.parent() {
-        std::fs::create_dir_all(carpeta)?;
+        // En Windows, crear una carpeta donde hay un archivo da AlreadyExists: no debe confundirse con "otra cuenta
+        // ya creó la asignación" (eso solo lo indica `create_new`), sino caer al perfil.
+        std::fs::create_dir_all(carpeta).map_err(std::io::Error::other)?;
     }
     let mut archivo = std::fs::OpenOptions::new().write(true).create_new(true).open(ruta)?;
     if let Err(e) = archivo.write_all(bytes) {
