@@ -79,15 +79,30 @@ fn quitar_con_auxiliares(p: &Path) {
     }
 }
 
+/// En Windows un archivo no se puede renombrar mientras alguien lo tenga abierto, y sqlx cierra las conexiones
+/// que se sueltan sin `close()` en su propio hilo, un poco después. Reintenta durante unos dos segundos.
+fn renombrar_con_reintentos(origen: &Path, destino: &Path) -> std::io::Result<()> {
+    let mut intentos = 0;
+    loop {
+        match std::fs::rename(origen, destino) {
+            Err(e) if intentos < 20 && e.kind() != std::io::ErrorKind::NotFound => {
+                intentos += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// Mueve la base (y sus `-wal`/`-shm`) a `docupload.db.<motivo>-<fecha>`.
 pub fn apartar(db: &Path, motivo: &str) -> Resultado<PathBuf> {
     let fecha = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let destino = con_sufijo(db, &format!(".{motivo}-{fecha}"));
-    std::fs::rename(db, &destino)?;
+    renombrar_con_reintentos(db, &destino)?;
     for s in ["-wal", "-shm"] {
         let aux = con_sufijo(db, s);
         if aux.exists() {
-            let _ = std::fs::rename(&aux, con_sufijo(&destino, s));
+            let _ = renombrar_con_reintentos(&aux, &con_sufijo(&destino, s));
         }
     }
     log::warn!("Base local apartada ({motivo}): {}", destino.display());
@@ -100,19 +115,28 @@ async fn abrir_existente(db: &Path, llave: &LlaveBase) -> Resultado<Option<BaseL
         return Ok(None);
     }
     let base = BaseLocal::abrir(db, llave, false).await?;
-    let mut con = base.escritura.acquire().await?;
-    let dispositivo = esquema::estado(&mut *con, "dispositivo")
-        .await?
-        .and_then(|d| uuid::Uuid::parse_str(&d).ok())
-        .unwrap_or_else(uuid::Uuid::now_v7);
-    esquema::aplicar_esquema(&mut con, &dispositivo).await?;
-    let completa = esquema::estado(&mut *con, "hidratacion").await?.as_deref() == Some("COMPLETA");
-    drop(con);
-    if !completa {
-        base.cerrar().await;
-        return Err(Error::otro("la base local quedó a medio llenar"));
+    let completa = async {
+        let mut con = base.escritura.acquire().await?;
+        let dispositivo = esquema::estado(&mut *con, "dispositivo")
+            .await?
+            .and_then(|d| uuid::Uuid::parse_str(&d).ok())
+            .unwrap_or_else(uuid::Uuid::now_v7);
+        esquema::aplicar_esquema(&mut con, &dispositivo).await?;
+        Ok::<_, Error>(esquema::estado(&mut *con, "hidratacion").await?.as_deref() == Some("COMPLETA"))
     }
-    Ok(Some(base))
+    .await;
+    match completa {
+        Ok(true) => Ok(Some(base)),
+        Ok(false) => {
+            base.cerrar().await;
+            Err(Error::otro("la base local quedó a medio llenar"))
+        }
+        Err(e) => {
+            // Cerrar antes de devolver el error: quien llama aparta el archivo y en Windows no puede si sigue abierto.
+            base.cerrar().await;
+            Err(e)
+        }
+    }
 }
 
 /// Prepara la base local del perfil (D36). `conectar` abre la conexión al servidor solo si hace falta.
@@ -170,7 +194,7 @@ where
         }
     };
     pg.close().await;
-    std::fs::rename(&nueva, &db)?;
+    renombrar_con_reintentos(&nueva, &db)?;
     for s in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(con_sufijo(&nueva, s));
     }

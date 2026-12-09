@@ -96,18 +96,30 @@ impl BaseLocal {
             .connect_with(opciones(ruta, llave, crear, false)?)
             .await
             .map_err(|e| traducir_error_apertura(ruta, e))?;
-        // Una lectura real comprueba la llave: con una llave incorrecta falla con "file is not a database".
-        sqlx::query("SELECT count(*) FROM sqlite_master")
-            .execute(&escritura)
-            .await
-            .map_err(|e| traducir_error_apertura(ruta, e))?;
-        verificar_cifrado(ruta)?;
-        crate::permisos::archivo_privado(ruta);
-        let lectura = pool_opciones()
-            .max_connections(4)
-            .connect_with(opciones(ruta, llave, false, false)?)
-            .await?;
-        Ok(BaseLocal { ruta: ruta.to_path_buf(), escritura, lectura })
+        let lectura = async {
+            // Una lectura real comprueba la llave: con una llave incorrecta falla con "file is not a database".
+            sqlx::query("SELECT count(*) FROM sqlite_master")
+                .execute(&escritura)
+                .await
+                .map_err(|e| traducir_error_apertura(ruta, e))?;
+            verificar_cifrado(ruta)?;
+            crate::permisos::archivo_privado(ruta);
+            Ok::<_, Error>(
+                pool_opciones()
+                    .max_connections(4)
+                    .connect_with(opciones(ruta, llave, false, false)?)
+                    .await?,
+            )
+        }
+        .await;
+        match lectura {
+            Ok(lectura) => Ok(BaseLocal { ruta: ruta.to_path_buf(), escritura, lectura }),
+            Err(e) => {
+                // Cerrar antes de devolver el error: en Windows el archivo abierto no se puede apartar.
+                escritura.close().await;
+                Err(e)
+            }
+        }
     }
 
     /// Cierra los dos pools (necesario antes de renombrar o mover el archivo).
