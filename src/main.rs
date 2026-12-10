@@ -8504,6 +8504,19 @@ fn main() -> Result<(), slint::PlatformError> {
     // Abre maximizada: el tamaño preferido (1440×900 lógicos) al 125 % de Windows son 1800×1125 px, más que una
     // pantalla de 1920×1080; la ventana quedaba con la orilla derecha y la barra de estado fuera de la pantalla.
     main_window.window().set_maximized(true);
+    // En Windows no basta: al crear la ventana Slint la ajusta a su tamaño preferido y winit le quita el estado
+    // maximizado al cambiarle el tamaño. Se vuelve a maximizar ya con la ventana creada y el ciclo de eventos
+    // corriendo; el segundo intento cubre equipos lentos en crearla.
+    for retraso_ms in [150, 700] {
+        let ventana = main_window.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(retraso_ms), move || {
+            if let Some(ventana) = ventana.upgrade() {
+                if !ventana.window().is_maximized() {
+                    ventana.window().set_maximized(true);
+                }
+            }
+        });
+    }
     let resultado = main_window.run();
     // Cerrar la base antes de salir: un hilo de sqlx que la libera durante la salida del proceso puede fallar.
     crate::db::cerrar_global_pool();
