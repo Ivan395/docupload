@@ -1,5 +1,5 @@
 use chrono::{Datelike, NaiveDate};
-use crate::db::local::Client;
+use crate::db::local::{Client, GenericClient};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -1553,6 +1553,73 @@ pub fn check_all_data_exists(
     Ok((cedulas, nominas, reportes, obras))
 }
 
+/// Cuántas nóminas hay y por qué podrían no aparecer en el reporte de nóminas de una revisión.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiagnosticoAlcanceNominas {
+    /// Nóminas del registro patronal de la revisión (o ligadas a la revisión).
+    pub nominas_registro_patronal: i64,
+    /// Filas ACTIVO del reporte de nóminas de la revisión.
+    pub en_reporte: i64,
+    /// Registros de obra creados por el usuario y activos en la revisión.
+    pub obras_usuario: i64,
+    /// Tramos con días (> 0) asignados a esas obras.
+    pub tramos_asignados: i64,
+}
+
+impl DiagnosticoAlcanceNominas {
+    /// Explica al usuario por qué hay nóminas cargadas pero el reporte de nóminas está vacío.
+    /// Devuelve `None` si no hay nada que explicar (no hay nóminas o ya aparecen en el reporte).
+    pub fn motivo_sin_nominas(&self) -> Option<String> {
+        if self.nominas_registro_patronal == 0 || self.en_reporte > 0 {
+            return None;
+        }
+        let n = self.nominas_registro_patronal;
+        let texto = if self.obras_usuario == 0 {
+            format!(
+                "Hay {n} nómina(s) cargadas del registro patronal, pero esta revisión todavía no tiene Registros de Obra creados por ti. Crea la obra en Registros de Obras (F5) y asigna los días de los trabajadores en Reporte Liquidaciones (F8); entonces las nóminas aparecerán aquí."
+            )
+        } else if self.tramos_asignados == 0 {
+            format!(
+                "Hay {n} nómina(s) cargadas del registro patronal, pero ningún trabajador tiene días asignados a una obra de esta revisión. Asígnalos en Reporte Liquidaciones (F8) con el Asistente de asignación o Asignar Máximo; entonces las nóminas aparecerán aquí."
+            )
+        } else {
+            format!(
+                "Hay {n} nómina(s) cargadas del registro patronal, pero ninguna coincide con los trabajadores y meses que tienen días asignados a las obras de esta revisión."
+            )
+        };
+        Some(texto)
+    }
+}
+
+/// Diagnostica el alcance de las nóminas de una revisión (una sola consulta).
+pub fn diagnosticar_alcance_nominas<C: GenericClient>(
+    client: &mut C,
+    id_revision: Uuid,
+) -> Result<DiagnosticoAlcanceNominas, String> {
+    let row = client
+        .query_one(
+            r#"
+            SELECT
+              (SELECT COUNT(*) FROM nominas n WHERE n.id_revision = $1
+                  OR n.id_registro_patronal = (SELECT r.id_registro_patronal FROM revisiones r WHERE r.id = $1)),
+              (SELECT COUNT(*) FROM reportes_nominas rn WHERE rn.id_revision = $1 AND rn.estado = 'ACTIVO'),
+              (SELECT COUNT(*) FROM registros_obras ro WHERE ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) AND ro.activa),
+              (SELECT COUNT(*) FROM reportes_detalles_liquidaciones d
+                  JOIN registros_obras ro ON ro.id = d.id_registro_obra
+                  WHERE ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) AND ro.activa
+                    AND COALESCE(d.dias_registro_obra, 0) > 0)
+            "#,
+            &[&id_revision],
+        )
+        .map_err(|e| format!("Error diagnosticando el alcance de nóminas: {}", e))?;
+    Ok(DiagnosticoAlcanceNominas {
+        nominas_registro_patronal: row.get(0),
+        en_reporte: row.get(1),
+        obras_usuario: row.get(2),
+        tramos_asignados: row.get(3),
+    })
+}
+
 /// Exporta el Reporte de Nóminas a un archivo Excel (.xlsx) profesional.
 pub fn export_reporte_nominas_to_excel(
     file_path: &std::path::Path,
@@ -2095,5 +2162,72 @@ mod tests_sync_nominas {
         assert_eq!(AlcanceNominas::Todo.condicion("rn", "e"), "($1 IS NULL)");
         assert_eq!(AlcanceNominas::Todo.param(), None);
         assert_eq!(AlcanceNominas::Revision(rev).param(), Some(rev));
+    }
+}
+
+#[cfg(test)]
+mod pruebas_diagnostico {
+    use super::DiagnosticoAlcanceNominas;
+
+    const PROHIBIDAS: [&str; 9] = [
+        "no se puede",
+        "error",
+        "bloqueado",
+        "inválid",
+        "invalid",
+        "falló",
+        "fallo",
+        "denegad",
+        "rechazad",
+    ];
+
+    fn diag(nominas: i64, en_reporte: i64, obras: i64, tramos: i64) -> DiagnosticoAlcanceNominas {
+        DiagnosticoAlcanceNominas {
+            nominas_registro_patronal: nominas,
+            en_reporte,
+            obras_usuario: obras,
+            tramos_asignados: tramos,
+        }
+    }
+
+    fn sin_prohibidas(texto: &str) {
+        let bajo = texto.to_lowercase();
+        for p in PROHIBIDAS {
+            assert!(!bajo.contains(p), "el texto contiene `{p}`: {texto}");
+        }
+    }
+
+    #[test]
+    fn sin_nominas_no_hay_motivo() {
+        assert_eq!(diag(0, 0, 0, 0).motivo_sin_nominas(), None);
+    }
+
+    #[test]
+    fn con_filas_en_reporte_no_hay_motivo() {
+        assert_eq!(diag(52, 3, 0, 0).motivo_sin_nominas(), None);
+    }
+
+    #[test]
+    fn sin_obras_de_usuario_explica_que_faltan_obras() {
+        let texto = diag(52, 0, 0, 0).motivo_sin_nominas().expect("debe haber motivo");
+        assert!(texto.contains("52 nómina(s)"));
+        assert!(texto.contains("Registros de Obra"));
+        sin_prohibidas(&texto);
+    }
+
+    #[test]
+    fn con_obras_sin_dias_explica_que_falta_asignar() {
+        let texto = diag(52, 0, 2, 0).motivo_sin_nominas().expect("debe haber motivo");
+        assert!(texto.contains("52 nómina(s)"));
+        assert!(texto.contains("días asignados"));
+        sin_prohibidas(&texto);
+    }
+
+    #[test]
+    fn con_dias_pero_sin_coincidencia_explica_el_desfase() {
+        let texto = diag(52, 0, 2, 5).motivo_sin_nominas().expect("debe haber motivo");
+        assert!(texto.contains("52 nómina(s)"));
+        assert!(texto.contains("ninguna coincide"));
+        sin_prohibidas(&texto);
     }
 }

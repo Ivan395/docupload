@@ -812,6 +812,28 @@ pub fn wire_nominas_upload_callbacks(
                 _ => None,
             };
 
+            // Si las nóminas se leyeron pero no aparecen en el reporte, explica por qué
+            // (obras o días asignados que faltan). Un fallo aquí no detiene la carga.
+            let motivo_msg: Option<String> = match res {
+                Ok(ref r) if r.valid_count > 0 => match (pool_w.as_ref(), revision_id_w) {
+                    (Some(pool), Some(rev)) => match pool.get() {
+                        Ok(mut client) => match crate::db::nominas_reporte::diagnosticar_alcance_nominas(&mut client, rev) {
+                            Ok(diag) => diag.motivo_sin_nominas(),
+                            Err(e) => {
+                                log::warn!("No se pudo diagnosticar el alcance de nóminas: {}", e);
+                                None
+                            }
+                        },
+                        Err(e) => {
+                            log::warn!("Sin conexión para diagnosticar el alcance de nóminas: {}", e);
+                            None
+                        }
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+
             let ui_final = ui_w.clone();
             let session_final = session_w.clone();
             let pool_final = pool_w.clone();
@@ -905,23 +927,33 @@ pub fn wire_nominas_upload_callbacks(
                         }
                         let mut msg = if rustfs_err > 0 {
                             format!(
-                                "Procesamiento completado: {} nóminas válidas, {} omitidas o inválidas. RustFS: {} subido(s), {} error(es).",
+                                "Procesamiento completado: {} nómina(s) leída(s), {} descartada(s). RustFS: {} subido(s), {} error(es).",
                                 r.valid_count, r.invalid_count, rustfs_ok, rustfs_err
                             )
                         } else if rustfs_ok > 0 {
                             format!(
-                                "Procesamiento completado: {} nóminas válidas, {} omitidas o inválidas. {} archivo(s) en RustFS.",
+                                "Procesamiento completado: {} nómina(s) leída(s), {} descartada(s). {} archivo(s) en RustFS.",
                                 r.valid_count, r.invalid_count, rustfs_ok
                             )
                         } else {
                             format!(
-                                "Procesamiento completado: {} nóminas válidas, {} omitidas o inválidas.",
+                                "Procesamiento completado: {} nómina(s) leída(s), {} descartada(s).",
                                 r.valid_count, r.invalid_count
                             )
                         };
+                        if r.ya_registradas > 0 {
+                            msg.push_str(&format!(
+                                " {} ya estaban cargadas y no se duplicaron.",
+                                r.ya_registradas
+                            ));
+                        }
                         if let Some(ref extra) = copy_msg {
                             msg.push(' ');
                             msg.push_str(extra);
+                        }
+                        if let Some(ref motivo) = motivo_msg {
+                            msg.push(' ');
+                            msg.push_str(motivo);
                         }
                         if let Some(ref err) = r.error_guardado {
                             crate::form_errors::mostrar_error_sistema(

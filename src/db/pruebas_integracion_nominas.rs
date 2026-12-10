@@ -380,3 +380,41 @@ fn i1_liquidaciones_no_tocan_nominas() {
         "nominas.rs no debe ejecutar un DELETE sin filtro sobre nominas"
     );
 }
+
+#[test]
+fn diagnostico_explica_por_que_el_reporte_queda_vacio() {
+    use crate::db::nominas_reporte::diagnosticar_alcance_nominas;
+
+    let mut client = conectar();
+    let mut tx = client.transaction().unwrap();
+    let (_c, rp, rev, emp) = crear_contexto(&mut tx, "DIAG");
+
+    // Sin nóminas no hay nada que explicar.
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico sin nóminas");
+    assert_eq!(diag.nominas_registro_patronal, 0);
+    assert_eq!(diag.motivo_sin_nominas(), None);
+
+    // Nómina cargada, sin obras del usuario.
+    crear_nomina(&mut tx, rp, rev, emp, d(2026, 3, 1), d(2026, 3, 15));
+    sync(&mut tx, rev);
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico sin obras");
+    assert_eq!((diag.nominas_registro_patronal, diag.en_reporte, diag.obras_usuario, diag.tramos_asignados), (1, 0, 0, 0));
+    assert!(diag.motivo_sin_nominas().expect("motivo").contains("Registros de Obra"));
+
+    // Obra creada, sin días asignados.
+    let obra = crear_obra(&mut tx, rp, rev, "C9999999", d(2026, 1, 1), d(2026, 12, 31));
+    sync(&mut tx, rev);
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico sin días");
+    assert_eq!((diag.obras_usuario, diag.tramos_asignados), (1, 0));
+    assert!(diag.motivo_sin_nominas().expect("motivo").contains("días asignados"));
+
+    // Días asignados en el mes de la nómina: entra al reporte y ya no hay motivo.
+    asignar_cedula(&mut tx, rp, rev, emp, obra, 2026, 3, "MARZO", 15);
+    sync(&mut tx, rev);
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico con días");
+    assert!(diag.tramos_asignados > 0, "{diag:?}");
+    assert!(diag.en_reporte > 0, "la nómina debe entrar al reporte: {diag:?}");
+    assert_eq!(diag.motivo_sin_nominas(), None);
+
+    tx.rollback().unwrap();
+}
