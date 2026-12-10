@@ -301,8 +301,9 @@ export component TopBar inherits Rectangle {
                         color: #1e3a8a;
                         vertical-alignment: center;
                         overflow: elide;
-                        // Un nombre completo largo no debe empujar a los demás controles fuera de la barra
-                        max-width: root.ancho_barra < 1500px ? 180px : 280px;
+                        // Cabe un nombre completo de cuatro palabras (≈ 250 px); solo uno más largo se corta con "…",
+                        // para no empujar a los demás controles fuera de la barra
+                        max-width: 280px;
                     }
                 }
 
