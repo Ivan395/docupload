@@ -1,7 +1,9 @@
-# Capturas de QA visual de todas las vistas en Windows y macOS reales (src/captura_vistas_ui.rs).
+# Capturas de QA visual de todas las vistas en un Windows real (src/captura_vistas_ui.rs).
 #
-# Corre al cambiar la interfaz y a mano. Windows usa la escala de los equipos de la firma (125 %) y macOS la de
-# Retina (200 %). Las imágenes quedan como artefacto "capturas-<sistema>" de la ejecución.
+# Corre al cambiar la interfaz y a mano, con la escala de los equipos de la firma (125 %). Las imágenes quedan
+# como artefacto "capturas-Windows" de la ejecución.
+#
+# macOS no está: winit exige crear la ventana en el hilo principal y las pruebas de Rust corren en otro hilo.
 
 name: Capturas de la interfaz
 
@@ -30,8 +32,6 @@ jobs:
         include:
           - os: windows-latest
             escala: "1.25"
-          - os: macos-latest
-            escala: "2"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -53,8 +53,8 @@ jobs:
             target
           key: ${{ runner.os }}-pruebas-cargo-${{ hashFiles('Cargo.lock') }}
 
+      # Sin `shell: bash`: el bash de Git trae su propio `link` y tapa al enlazador de MSVC.
       - name: Tomar las capturas
-        shell: bash
         env:
           CAPTURA_DIR: ${{ github.workspace }}/capturas
           SLINT_SCALE_FACTOR: ${{ matrix.escala }}
