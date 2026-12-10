@@ -7,6 +7,11 @@ import { ObrasLoteModal } from "obras_lote_modal.slint";
 export component RegistrosObrasView inherits Rectangle {
     background: #f8fafc;
 
+    // Ancho copiado desde un callback (no un binding) para limitar el título sin crear un ciclo de layout
+    property <length> ancho_vista: 1200px;
+    changed width => { root.ancho_vista = root.width; }
+    init => { root.ancho_vista = root.width; }
+
     VerticalLayout {
         padding: 24px;
         spacing: 18px;
@@ -19,6 +24,7 @@ export component RegistrosObrasView inherits Rectangle {
             // Botón Volver a Revisiones (F4)
             Rectangle {
                 height: 26px;
+                cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: btn_back_rev.has-hover ? #e2e8f0 : #f1f5f9;
                 border-width: 1px;
@@ -40,6 +46,7 @@ export component RegistrosObrasView inherits Rectangle {
             // Badge Obra
             Rectangle {
                 height: 26px;
+                cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #ecfdf5;
                 border-width: 1px;
@@ -64,6 +71,7 @@ export component RegistrosObrasView inherits Rectangle {
             // Badge RP
             Rectangle {
                 height: 26px;
+                cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #eff6ff;
                 border-width: 1px;
@@ -86,6 +94,7 @@ export component RegistrosObrasView inherits Rectangle {
             // Badge Revisión Folio & Nombre
             Rectangle {
                 height: 26px;
+                cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #f8fafc;
                 border-width: 1px;
@@ -105,31 +114,42 @@ export component RegistrosObrasView inherits Rectangle {
         }
 
         // 2. Header Superior: Título y Acciones
+        // Sin space-between: el ancho sobrante va a los botones (estiramiento) y caben en una sola línea si hay lugar
         HorizontalLayout {
-            alignment: space-between;
+            spacing: 16px;
 
+            // El título cede espacio (con elipsis) antes que los botones, que no deben salirse de la ventana
             VerticalLayout {
                 spacing: 4px;
+                horizontal-stretch: 1;
+                min-width: 240px;
+                max-width: max(240px, root.ancho_vista * 0.45);
                 Text {
                     text: "Registros de Obras";
                     font-size: 22px;
                     font-weight: 800;
                     color: #0f172a;
+                    overflow: elide;
                 }
                 Text {
                     text: "Gestión y control de obras de construcción registradas ante el IMSS vinculadas a la revisión patronal.";
                     font-size: 12px;
                     color: #64748b;
+                    overflow: elide;
                 }
             }
 
-            HorizontalLayout {
+            // Los seis botones pasan a una segunda línea cuando no caben junto al título
+            FlexboxLayout {
                 spacing: 12px;
-                alignment: center;
+                alignment: end;
+                cross-axis-alignment: center;
+                horizontal-stretch: 1;
 
                 // Botón Cargar Nominas
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_load_cedulas.has-hover ? #1d4ed8 : #1e40af;
 
@@ -157,6 +177,7 @@ export component RegistrosObrasView inherits Rectangle {
                 // Botón Resumen Cédulas de Cuotas
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_load_cedulas.has-hover ? #1d4ed8 : #1e40af;
 
@@ -184,6 +205,7 @@ export component RegistrosObrasView inherits Rectangle {
                 // Alta masiva de obras (ADD-01/ADD-02)
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_varias_obras.has-hover ? #047857 : #065f46;
 
@@ -209,6 +231,7 @@ export component RegistrosObrasView inherits Rectangle {
                 // Alta masiva de obras (ADD-01/ADD-02)
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_adoptar_cedula.has-hover ? #e2e8f0 : #ffffff;
                     border-width: 1px;
@@ -236,6 +259,7 @@ export component RegistrosObrasView inherits Rectangle {
                 // Botón + Nuevo Registro de Obra
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_new_obra.has-hover ? #047857 : #065f46;
 
@@ -269,6 +293,7 @@ export component RegistrosObrasView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 72px;
+                cross-axis-self-alignment: center;
                 border-radius: 8px;
                 background: #ffffff;
                 border-width: 1px;
@@ -299,6 +324,7 @@ export component RegistrosObrasView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 72px;
+                cross-axis-self-alignment: center;
                 border-radius: 8px;
                 background: #ffffff;
                 border-width: 1px;
@@ -329,6 +355,7 @@ export component RegistrosObrasView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 72px;
+                cross-axis-self-alignment: center;
                 border-radius: 8px;
                 background: #ffffff;
                 border-width: 1px;
@@ -359,6 +386,7 @@ export component RegistrosObrasView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 72px;
+                cross-axis-self-alignment: center;
                 border-radius: 8px;
                 background: #ffffff;
                 border-width: 1px;
@@ -399,6 +427,7 @@ export component RegistrosObrasView inherits Rectangle {
                 Rectangle {
                     width: 340px;
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: #ffffff;
                     border-width: 1px;
@@ -422,6 +451,7 @@ export component RegistrosObrasView inherits Rectangle {
                 // Filtro: Todas
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: AppData.obras_filter_tab == 0 ? #065f46 : #ffffff;
                     border-width: 1px;
@@ -446,6 +476,7 @@ export component RegistrosObrasView inherits Rectangle {
                 // Filtro: Privadas
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: AppData.obras_filter_tab == 1 ? #065f46 : #ffffff;
                     border-width: 1px;
@@ -470,6 +501,7 @@ export component RegistrosObrasView inherits Rectangle {
                 // Filtro: Públicas
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: AppData.obras_filter_tab == 2 ? #065f46 : #ffffff;
                     border-width: 1px;
@@ -568,6 +600,7 @@ export component RegistrosObrasView inherits Rectangle {
                                 Rectangle {
                                     width: 44px;
                                     height: 44px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 8px;
                                     background: #ecfdf5;
                                     border-width: 1px;
@@ -588,6 +621,7 @@ export component RegistrosObrasView inherits Rectangle {
                                         alignment: center;
 
                                         Text {
+                                            vertical-alignment: center;
                                             text: "REGISTRO: " + obra.numero;
                                             font-size: 16px;
                                             font-weight: 800;
@@ -596,6 +630,7 @@ export component RegistrosObrasView inherits Rectangle {
 
                                         if !obra.is_valid_structure : Rectangle {
                                             height: 22px;
+                                            cross-axis-self-alignment: center;
                                             border-radius: 4px;
                                             background: #fee2e2;
                                             border-width: 1px;
@@ -616,6 +651,7 @@ export component RegistrosObrasView inherits Rectangle {
                                         // Badge Clase
                                         Rectangle {
                                             height: 22px;
+                                            cross-axis-self-alignment: center;
                                             border-radius: 4px;
                                             background: #eff6ff;
                                             border-width: 1px;
@@ -736,6 +772,7 @@ export component RegistrosObrasView inherits Rectangle {
                             // Botón Editar Obra
                             Rectangle {
                                 height: 34px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 6px;
                                 background: btn_edit_obra.has-hover ? #eff6ff : #ffffff;
                                 border-width: 1px;
@@ -767,6 +804,7 @@ export component RegistrosObrasView inherits Rectangle {
                             // Botón Eliminar
                             Rectangle {
                                 height: 34px;
+                                cross-axis-self-alignment: center;
                                 width: 36px;
                                 border-radius: 6px;
                                 background: btn_del_obra.has-hover ? #fef2f2 : #ffffff;
@@ -874,6 +912,7 @@ export component RegistrosObrasView inherits Rectangle {
                         Rectangle {
                             width: 28px;
                             height: 28px;
+                            cross-axis-self-alignment: center;
                             border-radius: 14px;
                             background: btn_close_obra.has-hover ? #fee2e2 : #f1f5f9;
                             Text {
@@ -1021,7 +1060,7 @@ export component RegistrosObrasView inherits Rectangle {
                                     spacing: 4px;
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        Text { text: "Monto Total de la Obra ($ MXN)"; font-size: 10px; font-weight: 700; color: #334155; }
+                                        Text { vertical-alignment: center; text: "Monto Total de la Obra ($ MXN)"; font-size: 10px; font-weight: 700; color: #334155; }
                                         Text { text: "(opcional)"; font-size: 9px; color: #94a3b8; vertical-alignment: center; }
                                         Rectangle {
                                             border-radius: 4px;
@@ -1032,6 +1071,7 @@ export component RegistrosObrasView inherits Rectangle {
                                                 padding-top: 1px;
                                                 padding-bottom: 1px;
                                                 Text {
+                                                    vertical-alignment: center;
                                                     text: "★ Requerido para Límite 18%";
                                                     font-size: 9px;
                                                     font-weight: 800;
@@ -1061,12 +1101,14 @@ export component RegistrosObrasView inherits Rectangle {
                                     if AppData.obra_form_monto_preview != "" : HorizontalLayout {
                                         spacing: 5px;
                                         Text {
+                                            vertical-alignment: center;
                                             text: "Formato México:";
                                             font-size: 10px;
                                             font-weight: 700;
                                             color: #0369a1;
                                         }
                                         Text {
+                                            vertical-alignment: center;
                                             text: AppData.obra_form_monto_preview;
                                             font-size: 10px;
                                             font-weight: 800;
@@ -1124,6 +1166,7 @@ export component RegistrosObrasView inherits Rectangle {
                         // Botón Cancelar con Enter nativo
                         btn_cancel_obra := FocusScope {
                             height: 38px;
+                            cross-axis-self-alignment: center;
                             key-pressed(event) => {
                                 if event.text == Key.Return {
                                     AppLogic.close_obra_dialog();
@@ -1162,6 +1205,7 @@ export component RegistrosObrasView inherits Rectangle {
                         // Botón Guardar con Enter nativo
                         btn_submit_obra := FocusScope {
                             height: 38px;
+                            cross-axis-self-alignment: center;
                             key-pressed(event) => {
                                 if event.text == Key.Return {
                                     AppLogic.submit_obra(
@@ -1262,6 +1306,7 @@ export component RegistrosObrasView inherits Rectangle {
                     Rectangle {
                         width: 44px;
                         height: 44px;
+                        cross-axis-self-alignment: center;
                         border-radius: 22px;
                         background: #fef2f2;
                         border-width: 1px;
@@ -1329,6 +1374,7 @@ export component RegistrosObrasView inherits Rectangle {
                     // Cancelar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_del_o.has-hover ? #f1f5f9 : #ffffff;
                         border-width: 1px;
@@ -1356,6 +1402,7 @@ export component RegistrosObrasView inherits Rectangle {
                     // Sí, Eliminar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_confirm_del_o.has-hover ? #b91c1c : #dc2626;
 

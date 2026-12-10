@@ -214,13 +214,13 @@ export component RevisionesLoteModal inherits Rectangle {
 
                         HorizontalLayout {
                             spacing: 8px;
-                            Text { width: 30px; text: "✓"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { width: 40px; text: "Ren."; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { width: 150px; text: "Nombre"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { width: 110px; text: "Folio"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { width: 200px; text: "Periodo"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { width: 100px; text: "F. aprobación"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { horizontal-stretch: 1; text: "Estado"; font-size: 10px; font-weight: 700; color: #64748b; }
+                            Text { vertical-alignment: center; width: 30px; text: "✓"; font-size: 10px; font-weight: 700; color: #64748b; }
+                            Text { vertical-alignment: center; width: 40px; text: "Ren."; font-size: 10px; font-weight: 700; color: #64748b; }
+                            Text { vertical-alignment: center; width: 150px; text: "Nombre"; font-size: 10px; font-weight: 700; color: #64748b; }
+                            Text { vertical-alignment: center; width: 110px; text: "Folio"; font-size: 10px; font-weight: 700; color: #64748b; }
+                            Text { vertical-alignment: center; width: 200px; text: "Periodo"; font-size: 10px; font-weight: 700; color: #64748b; }
+                            Text { vertical-alignment: center; width: 100px; text: "F. aprobación"; font-size: 10px; font-weight: 700; color: #64748b; }
+                            Text { vertical-alignment: center; horizontal-stretch: 1; text: "Estado"; font-size: 10px; font-weight: 700; color: #64748b; }
                         }
 
                         for fila[i] in AppData.revisiones_lote_filas : Rectangle {

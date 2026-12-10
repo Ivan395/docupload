@@ -1,0 +1,70 @@
+# Capturas de QA visual de todas las vistas en Windows y macOS reales (src/captura_vistas_ui.rs).
+#
+# Corre al cambiar la interfaz y a mano. Windows usa la escala de los equipos de la firma (125 %) y macOS la de
+# Retina (200 %). Las imágenes quedan como artefacto "capturas-<sistema>" de la ejecución.
+
+name: Capturas de la interfaz
+
+on:
+  pull_request:
+    paths:
+      - "ui/**"
+      - "src/captura_vistas_ui.rs"
+      - ".github/workflows/capturas-ui.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: capturas-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capturas:
+    name: Capturas (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            escala: "1.25"
+          - os: macos-latest
+            escala: "2"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Configurar entorno MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      # Solo restaura la caché que guarda pruebas.yml (misma llave) para no compilar todo desde cero.
+      - name: Restaurar dependencias de cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-pruebas-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Tomar las capturas
+        shell: bash
+        env:
+          CAPTURA_DIR: ${{ github.workspace }}/capturas
+          SLINT_SCALE_FACTOR: ${{ matrix.escala }}
+        run: cargo test --bin docu_ffacd captura_vistas_ui::captura_vistas -- --ignored --nocapture
+
+      - name: Subir las capturas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas-${{ runner.os }}
+          path: capturas/
+          if-no-files-found: warn
+          retention-days: 14

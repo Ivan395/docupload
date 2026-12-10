@@ -1555,6 +1555,7 @@ dependencies = [
  "libloading",
  "log",
  "mupdf",
+ "png",
  "rayon",
  "reqwest",
  "rfd",

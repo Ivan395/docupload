@@ -34,6 +34,7 @@ export component NominasUploadView inherits Rectangle {
                     // Botón "atrás"
                     Rectangle {
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: back_touch.has-hover ? #eff6ff : #ffffff;
                         border-width: 1px;
@@ -44,7 +45,7 @@ export component NominasUploadView inherits Rectangle {
                             padding-right: 10px;
                             spacing: 6px;
                             alignment: center;
-                            Text { text: "←"; font-size: 13px; font-weight: 800; color: #1e3a8a; }
+                            Text { text: "←"; font-size: 13px; font-weight: 800; color: #1e3a8a; vertical-alignment: center; }
                             Text {
                                 text: "Nóminas";
                                 font-size: 12px;
@@ -81,6 +82,7 @@ export component NominasUploadView inherits Rectangle {
 
                     Rectangle {
                         height: 24px;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: #eff6ff;
                         border-width: 1px;
@@ -108,6 +110,7 @@ export component NominasUploadView inherits Rectangle {
                     // Solo en estado 2: "Borrar Todo" (a la izquierda de Realizar Reporte)
                     if AppData.nominas_view_state == 2 : Rectangle {
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_del_all.has-hover ? #fef2f2 : #ffffff;
                         border-width: 1px;
@@ -137,6 +140,7 @@ export component NominasUploadView inherits Rectangle {
                     // Solo en estado 2: "Realizar Reporte"
                     if AppData.nominas_view_state == 2 : Rectangle {
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_rep.has-hover ? #f8fafc : #ffffff;
                         border-width: 1px;
@@ -167,6 +171,7 @@ export component NominasUploadView inherits Rectangle {
                     Rectangle {
                         width: 34px;
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_ref.has-hover ? #f1f5f9 : #ffffff;
                         border-width: 1px;
@@ -213,6 +218,7 @@ export component NominasUploadView inherits Rectangle {
                             Rectangle {
                                 width: 28px;
                                 height: 28px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 14px;
                                 background: #eff6ff;
                                 border-width: 1px;
@@ -237,6 +243,7 @@ export component NominasUploadView inherits Rectangle {
 
                             Rectangle {
                                 height: 22px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 4px;
                                 background: #eff6ff;
                                 HorizontalLayout {
@@ -255,6 +262,7 @@ export component NominasUploadView inherits Rectangle {
 
                         Rectangle {
                             height: 24px;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: #f1f5f9;
                             HorizontalLayout {
@@ -312,6 +320,7 @@ export component NominasUploadView inherits Rectangle {
 
                                 Rectangle {
                                     height: 36px;
+                                    cross-axis-self-alignment: center;
                                     width: 170px;
                                     border-radius: 6px;
                                     background: btn_exp.has-hover ? #022c22 : #064e3b;
@@ -337,6 +346,7 @@ export component NominasUploadView inherits Rectangle {
 
                                 Rectangle {
                                     height: 36px;
+                                    cross-axis-self-alignment: center;
                                     width: 180px;
                                     border-radius: 6px;
                                     background: btn_car.has-hover ? #f0fdf4 : #ffffff;
@@ -376,24 +386,28 @@ export component NominasUploadView inherits Rectangle {
 
                                 Rectangle {
                                     height: 18px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 3px;
                                     background: #f1f5f9;
                                     HorizontalLayout { padding-left: 5px; padding-right: 5px; Text { text: ".XML"; font-size: 9px; font-weight: 800; color: #475569; vertical-alignment: center; } }
                                 }
                                 Rectangle {
                                     height: 18px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 3px;
                                     background: #f1f5f9;
                                     HorizontalLayout { padding-left: 5px; padding-right: 5px; Text { text: ".ZIP"; font-size: 9px; font-weight: 800; color: #475569; vertical-alignment: center; } }
                                 }
                                 Rectangle {
                                     height: 18px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 3px;
                                     background: #f1f5f9;
                                     HorizontalLayout { padding-left: 5px; padding-right: 5px; Text { text: ".RAR"; font-size: 9px; font-weight: 800; color: #475569; vertical-alignment: center; } }
                                 }
                                 Rectangle {
                                     height: 18px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 3px;
                                     background: #f1f5f9;
                                     HorizontalLayout { padding-left: 5px; padding-right: 5px; Text { text: "CARPETA"; font-size: 9px; font-weight: 800; color: #475569; vertical-alignment: center; } }
@@ -434,6 +448,7 @@ export component NominasUploadView inherits Rectangle {
 
                                 Rectangle {
                                     height: 20px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: #ecfdf5;
                                     border-width: 1px;
@@ -578,7 +593,8 @@ export component NominasUploadView inherits Rectangle {
                             HorizontalLayout {
                                 spacing: 8px;
                                 alignment: center;
-                                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: #10b981; }
+                                Rectangle { width: 8px; height: 8px;
+                                cross-axis-self-alignment: center; border-radius: 4px; background: #10b981; }
                                 Text {
                                     text: AppData.nominas_view_status_banner_text;
                                     font-size: 11px;
@@ -590,6 +606,7 @@ export component NominasUploadView inherits Rectangle {
 
                             Rectangle {
                                 height: 38px;
+                                cross-axis-self-alignment: center;
                                 width: 180px;
                                 border-radius: 6px;
                                 background: btn_save.has-hover ? #022c22 : #064e3b;
@@ -641,8 +658,8 @@ export component NominasUploadView inherits Rectangle {
 
                             HorizontalLayout {
                                 alignment: space-between;
-                                Text { text: "PERIODOS PROCESADOS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
-                                Text { text: "📅"; font-size: 14px; color: #2563eb; }
+                                Text { vertical-alignment: center; text: "PERIODOS PROCESADOS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
+                                Text { vertical-alignment: center; text: "📅"; font-size: 14px; color: #2563eb; }
                             }
 
                             Text {
@@ -674,8 +691,8 @@ export component NominasUploadView inherits Rectangle {
 
                             HorizontalLayout {
                                 alignment: space-between;
-                                Text { text: "TRABAJADORES / DÍAS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
-                                Text { text: "👥"; font-size: 14px; color: #059669; }
+                                Text { vertical-alignment: center; text: "TRABAJADORES / DÍAS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
+                                Text { vertical-alignment: center; text: "👥"; font-size: 14px; color: #059669; }
                             }
 
                             Text {
@@ -712,8 +729,8 @@ export component NominasUploadView inherits Rectangle {
 
                             HorizontalLayout {
                                 alignment: space-between;
-                                Text { text: "TOTAL PERCEPCIONES"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
-                                Text { text: "💵"; font-size: 14px; color: #7c3aed; }
+                                Text { vertical-alignment: center; text: "TOTAL PERCEPCIONES"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
+                                Text { vertical-alignment: center; text: "💵"; font-size: 14px; color: #7c3aed; }
                             }
 
                             Text {
@@ -772,6 +789,7 @@ export component NominasUploadView inherits Rectangle {
                                 Rectangle {
                                     width: 280px;
                                     height: 36px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 6px;
                                     background: #f8fafc;
                                     border-width: 1px;
@@ -800,6 +818,7 @@ export component NominasUploadView inherits Rectangle {
                                     Rectangle {
                                         width: 24px;
                                         height: 22px;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 4px;
                                         background: AppData.nominas_view_detalle_page_current > 1 ? (btn_top_prev.has-hover ? #e2e8f0 : #ffffff) : #f8fafc;
                                         border-width: 1px;
@@ -827,6 +846,7 @@ export component NominasUploadView inherits Rectangle {
                                     Rectangle {
                                         width: 24px;
                                         height: 22px;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 4px;
                                         background: AppData.nominas_view_detalle_page_current < AppData.nominas_view_detalle_page_total ? (btn_top_next.has-hover ? #e2e8f0 : #ffffff) : #f8fafc;
                                         border-width: 1px;
@@ -924,6 +944,7 @@ export component NominasUploadView inherits Rectangle {
                                 Rectangle {
                                     width: 28px;
                                     height: 28px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: AppData.nominas_view_detalle_page_current > 1 ? (btn_bot_prev.has-hover ? #e2e8f0 : #ffffff) : #f8fafc;
                                     border-width: 1px;
@@ -951,6 +972,7 @@ export component NominasUploadView inherits Rectangle {
                                 Rectangle {
                                     width: 28px;
                                     height: 28px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: AppData.nominas_view_detalle_page_current < AppData.nominas_view_detalle_page_total ? (btn_bot_next.has-hover ? #e2e8f0 : #ffffff) : #f8fafc;
                                     border-width: 1px;
@@ -1041,6 +1063,7 @@ export component NominasUploadView inherits Rectangle {
                     Rectangle {
                         width: 44px;
                         height: 44px;
+                        cross-axis-self-alignment: center;
                         border-radius: 22px;
                         background: #fef2f2;
                         border-width: 1px;
@@ -1103,6 +1126,7 @@ export component NominasUploadView inherits Rectangle {
                     // Cancelar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_del_all.has-hover ? #f1f5f9 : #ffffff;
                         border-width: 1px;
@@ -1130,6 +1154,7 @@ export component NominasUploadView inherits Rectangle {
                     // Sí, Borrar Todo
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_confirm_del_all.has-hover ? #b91c1c : #dc2626;
 
@@ -1192,6 +1217,7 @@ export component NominasUploadView inherits Rectangle {
                     Rectangle {
                         width: 46px;
                         height: 46px;
+                        cross-axis-self-alignment: center;
                         border-radius: 23px;
                         background: #fef2f2;
                         border-width: 1px;
@@ -1246,18 +1272,18 @@ export component NominasUploadView inherits Rectangle {
                             spacing: 18px;
                             HorizontalLayout {
                                 spacing: 4px;
-                                Text { text: "Empresa:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
-                                Text { text: AppData.nominas_mismatch_expected_cliente != "" ? AppData.nominas_mismatch_expected_cliente : AppData.selected_cliente_nombre; font-size: 11.5px; font-weight: 800; color: #0f172a; }
+                                Text { vertical-alignment: center; text: "Empresa:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
+                                Text { vertical-alignment: center; text: AppData.nominas_mismatch_expected_cliente != "" ? AppData.nominas_mismatch_expected_cliente : AppData.selected_cliente_nombre; font-size: 11.5px; font-weight: 800; color: #0f172a; }
                             }
                             HorizontalLayout {
                                 spacing: 4px;
-                                Text { text: "RFC Emisor:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
-                                Text { text: AppData.nominas_mismatch_expected_rfc != "" ? AppData.nominas_mismatch_expected_rfc : AppData.selected_cliente_rfc; font-size: 11.5px; font-weight: 800; color: #047857; }
+                                Text { vertical-alignment: center; text: "RFC Emisor:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
+                                Text { vertical-alignment: center; text: AppData.nominas_mismatch_expected_rfc != "" ? AppData.nominas_mismatch_expected_rfc : AppData.selected_cliente_rfc; font-size: 11.5px; font-weight: 800; color: #047857; }
                             }
                             HorizontalLayout {
                                 spacing: 4px;
-                                Text { text: "Reg. Patronal:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
-                                Text { text: AppData.nominas_mismatch_expected_rp != "" ? AppData.nominas_mismatch_expected_rp : AppData.selected_rp_registro; font-size: 11.5px; font-weight: 800; color: #0369a1; }
+                                Text { vertical-alignment: center; text: "Reg. Patronal:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
+                                Text { vertical-alignment: center; text: AppData.nominas_mismatch_expected_rp != "" ? AppData.nominas_mismatch_expected_rp : AppData.selected_rp_registro; font-size: 11.5px; font-weight: 800; color: #0369a1; }
                             }
                         }
                     }
@@ -1314,6 +1340,7 @@ export component NominasUploadView inherits Rectangle {
                                             }
                                             Rectangle {
                                                 height: 20px;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 4px;
                                                 background: #fee2e2;
                                                 border-width: 1px;
@@ -1335,12 +1362,14 @@ export component NominasUploadView inherits Rectangle {
                                         HorizontalLayout {
                                             spacing: 16px;
                                             Text {
+                                                vertical-alignment: center;
                                                 text: "Esperado: " + item.valor_esperado;
                                                 font-size: 11px;
                                                 font-weight: 700;
                                                 color: #065f46;
                                             }
                                             Text {
+                                                vertical-alignment: center;
                                                 text: "Encontrado en XML: " + item.valor_encontrado;
                                                 font-size: 11px;
                                                 font-weight: 800;
@@ -1391,6 +1420,7 @@ export component NominasUploadView inherits Rectangle {
                     alignment: end;
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         width: 120px;
                         border-radius: 6px;
                         background: btn_accept_nom_mismatch.has-hover ? #1e40af : #1e3a8a;

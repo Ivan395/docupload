@@ -84,6 +84,7 @@ mod sync_usuario;
 #[cfg(test)]
 mod pruebas_golden_excel;
 #[cfg(test)] mod captura_ui;
+#[cfg(test)] mod captura_vistas_ui;
 #[cfg(test)] mod captura_errores_ui;
 #[cfg(test)] mod pruebas_estres_carga;
 

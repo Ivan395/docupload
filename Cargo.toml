@@ -50,6 +50,10 @@ tokio = { version = "1", default-features = false, features = ["rt", "sync", "ti
 # Verificación de librerías del sistema cargadas en tiempo de ejecución (dlopen)
 libloading = "0.8"
 
+[dev-dependencies]
+# Las capturas de QA visual (src/captura_vistas_ui.rs) escriben PNG sin depender de ImageMagick (CI de Windows y macOS).
+png = "0.18"
+
 [build-dependencies]
 slint-build = "1.18.1"
 
