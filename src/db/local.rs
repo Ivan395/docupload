@@ -1123,15 +1123,20 @@ pub mod pruebas {
         let dir = tempfile::tempdir().expect("tempdir");
         let ruta = dir.path().join("docupload.db");
         let llave = docu_local::sqlite::LlaveBase::new([7; 32]);
+        crear_base_vacia(&ruta, &llave);
+        let pool = DbPool::abrir(&ruta, &llave, 4).expect("pool");
+        (Temporal { pool: pool.clone(), _dir: dir }, pool)
+    }
+
+    /// Crea en `ruta` una base cifrada con el esquema de `docu_local` y sin datos.
+    pub fn crear_base_vacia(ruta: &std::path::Path, llave: &docu_local::sqlite::LlaveBase) {
         bloquear(async {
-            let base = docu_local::BaseLocal::abrir(&ruta, &llave, true).await.expect("abrir base");
+            let base = docu_local::BaseLocal::abrir(ruta, llave, true).await.expect("abrir base");
             let mut con = base.escritura.acquire().await.expect("conexión");
             docu_local::esquema::aplicar_esquema(&mut con, &Uuid::now_v7()).await.expect("esquema");
             drop(con);
             base.cerrar().await;
         });
-        let pool = DbPool::abrir(&ruta, &llave, 4).expect("pool");
-        (Temporal { pool: pool.clone(), _dir: dir }, pool)
     }
 }
 
@@ -1277,5 +1282,86 @@ mod tests {
         c.execute("INSERT INTO clases (id, nombre, descripcion) VALUES ($1, 'Z', 'x')", &[&Uuid::now_v7()]).unwrap();
         let n: i64 = c.query_one("SELECT count(*) FROM sync_salida WHERE tabla = 'clases'", &[]).unwrap().get(0);
         assert_eq!(n, 1);
+    }
+
+    /// Lo que hace la aplicación con los datos (ver, crear, editar, eliminar) queda en el archivo cifrado: sobrevive
+    /// a cerrar y reabrir la base, y cada cambio queda en la cola de salida hacia el servidor central.
+    #[test]
+    fn crud_de_clientes_persiste_al_reabrir_y_se_encola_para_el_servidor() {
+        use crate::db::catalogos::{create_cliente, delete_cliente, fetch_clientes, update_cliente};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ruta = dir.path().join("docupload.db");
+        let llave = docu_local::sqlite::LlaveBase::new([9; 32]);
+        bloquear(async {
+            let base = docu_local::BaseLocal::abrir(&ruta, &llave, true).await.expect("abrir base");
+            let mut con = base.escritura.acquire().await.expect("conexión");
+            docu_local::esquema::aplicar_esquema(&mut con, &Uuid::now_v7()).await.expect("esquema");
+            drop(con);
+            base.cerrar().await;
+        });
+        let reabrir = || DbPool::abrir(&ruta, &llave, 2).expect("reabrir la base");
+        let pendientes = |c: &mut Client, op: &str| -> i64 {
+            c.query_one(
+                "SELECT COUNT(*) FROM sync_salida WHERE tabla = 'clientes' AND op = $1 AND estado = 'PENDIENTE'",
+                &[&op],
+            )
+            .unwrap()
+            .get(0)
+        };
+
+        // Crear.
+        let pool = reabrir();
+        let creado = {
+            let mut c = pool.get().unwrap();
+            create_cliente(&mut c, "Constructora Prueba", "CDC980512AB3", "Constructora Prueba SA de CV", "Juan Pérez", "", "", "")
+                .expect("crear cliente")
+        };
+        pool.cerrar(std::time::Duration::from_secs(5));
+
+        // Ver tras reabrir y editar.
+        let pool = reabrir();
+        {
+            let mut c = pool.get().unwrap();
+            let lista = fetch_clientes(&mut c).expect("listar clientes");
+            let visto = lista.iter().find(|x| x.id == creado.id).expect("el cliente creado sigue tras reabrir");
+            assert_eq!(visto.nombre, "CONSTRUCTORA PRUEBA");
+            assert_eq!(pendientes(&mut c, "INSERT"), 1, "el alta queda pendiente de subir");
+            update_cliente(
+                &mut c,
+                &creado.id,
+                "Constructora Prueba Editada",
+                "Constructora Prueba SA de CV",
+                "María López",
+                "CDC980512AB3",
+                "",
+                "",
+                "",
+            )
+            .expect("editar cliente");
+        }
+        pool.cerrar(std::time::Duration::from_secs(5));
+
+        // La edición sobrevive a reabrir; eliminar.
+        let pool = reabrir();
+        {
+            let mut c = pool.get().unwrap();
+            let lista = fetch_clientes(&mut c).expect("listar clientes");
+            let visto = lista.iter().find(|x| x.id == creado.id).expect("el cliente editado sigue tras reabrir");
+            assert_eq!(visto.nombre, "CONSTRUCTORA PRUEBA EDITADA");
+            assert!(pendientes(&mut c, "UPDATE") >= 1, "la edición queda pendiente de subir");
+            delete_cliente(&mut c, &creado.id).expect("eliminar cliente");
+        }
+        pool.cerrar(std::time::Duration::from_secs(5));
+
+        // La baja sobrevive a reabrir y también se encola.
+        let pool = reabrir();
+        {
+            let mut c = pool.get().unwrap();
+            let lista = fetch_clientes(&mut c).expect("listar clientes");
+            assert!(lista.iter().all(|x| x.id != creado.id), "el cliente eliminado ya no aparece");
+            assert_eq!(pendientes(&mut c, "DELETE"), 1, "la baja queda pendiente de subir");
+        }
+        pool.cerrar(std::time::Duration::from_secs(5));
     }
 }

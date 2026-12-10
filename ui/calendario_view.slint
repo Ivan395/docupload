@@ -10,9 +10,8 @@ export component CalendarioView inherits Rectangle {
         padding: 20px;
         spacing: 16px;
 
-        // 1. Header Banner & KPIs
+        // 1. Header Banner & KPIs (el alto sale del contenido: crece si el título se parte en renglones)
         Rectangle {
-            height: 80px;
             border-radius: 12px;
             background: #ffffff;
             border-width: 1px;
@@ -21,10 +20,12 @@ export component CalendarioView inherits Rectangle {
             HorizontalLayout {
                 padding-left: 20px;
                 padding-right: 20px;
+                padding-top: 12px;
+                padding-bottom: 12px;
                 alignment: space-between;
                 spacing: 16px;
 
-                // Título y Subtítulo: ceden espacio (con elipsis) a los indicadores de la derecha
+                // Título y Subtítulo: ceden espacio (en varios renglones, sin cortarse) a los indicadores de la derecha
                 HorizontalLayout {
                     spacing: 14px;
                     alignment: start;
@@ -57,14 +58,14 @@ export component CalendarioView inherits Rectangle {
                             font-size: 19px;
                             font-weight: 800;
                             color: #0f172a;
-                            overflow: elide;
+                            wrap: word-wrap;
                         }
 
                         Text {
                             text: "Cálculo exacto de plazos legales en días hábiles (15d, 40d, 120d, 10d), días inhábiles IMSS y cronograma por revisión.";
                             font-size: 12px;
                             color: #64748b;
-                            overflow: elide;
+                            wrap: word-wrap;
                         }
                     }
                 }
@@ -1023,12 +1024,14 @@ export component CalendarioView inherits Rectangle {
                             font-size: 13.5px;
                             font-weight: 800;
                             color: #0f172a;
+                            wrap: word-wrap;
                         }
 
                         Text {
                             text: "Haga clic en una revisión de la lista para colorear sus fechas y plazos legales en la cuadrícula mensual.";
                             font-size: 11.5px;
                             color: #64748b;
+                            wrap: word-wrap;
                         }
 
                         // Buscador de Revisiones

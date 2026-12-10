@@ -118,7 +118,8 @@ export component RegistrosObrasView inherits Rectangle {
         HorizontalLayout {
             spacing: 16px;
 
-            // El título cede espacio (con elipsis) antes que los botones, que no deben salirse de la ventana
+            // El título cede espacio (en varios renglones, sin cortarse) antes que los botones, que no deben salirse
+            // de la ventana
             VerticalLayout {
                 spacing: 4px;
                 horizontal-stretch: 1;
@@ -129,13 +130,13 @@ export component RegistrosObrasView inherits Rectangle {
                     font-size: 22px;
                     font-weight: 800;
                     color: #0f172a;
-                    overflow: elide;
+                    wrap: word-wrap;
                 }
                 Text {
                     text: "Gestión y control de obras de construcción registradas ante el IMSS vinculadas a la revisión patronal.";
                     font-size: 12px;
                     color: #64748b;
-                    overflow: elide;
+                    wrap: word-wrap;
                 }
             }
 
@@ -423,9 +424,9 @@ export component RegistrosObrasView inherits Rectangle {
                 spacing: 12px;
                 alignment: start;
 
-                // Buscador
+                // Buscador (380 px: el texto de ejemplo cabe completo)
                 Rectangle {
-                    width: 340px;
+                    width: 380px;
                     height: 38px;
                     cross-axis-self-alignment: center;
                     border-radius: 6px;

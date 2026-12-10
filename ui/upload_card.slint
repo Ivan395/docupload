@@ -34,6 +34,8 @@ export component UploadCard inherits Rectangle {
 
     horizontal-stretch: 1;
     min-width: 380px;
+    // Sin esto el máximo sale del contenido y las dos tarjetas no llenan el ancho (quedaba un hueco a la derecha)
+    max-width: 100000px;
 
     background: #ffffff;
     border-radius: 12px;
@@ -44,9 +46,12 @@ export component UploadCard inherits Rectangle {
         padding: 22px;
         spacing: 16px;
 
-        // Cabecera de la tarjeta
-        HorizontalLayout {
+        // Cabecera de la tarjeta. Si el título y las etiquetas no caben en una fila, las etiquetas pasan a la
+        // siguiente en lugar de salirse de la tarjeta.
+        FlexboxLayout {
+            spacing: 8px;
             alignment: space-between;
+            cross-axis-alignment: center;
             HorizontalLayout {
                 spacing: 10px;
                 alignment: center;

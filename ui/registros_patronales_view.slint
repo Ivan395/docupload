@@ -5,6 +5,19 @@ import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slin
 export component RegistrosPatronalesView inherits Rectangle {
     background: #f8fafc;
 
+    // Anchos de columna que comparten el encabezado y las filas (antes cada uno repartía el ancho por proporciones,
+    // no coincidían y a 1280 px los encabezados se encimaban). La actividad toma el resto y se parte en renglones.
+    // En ventanas angostas los botones de la fila se compactan.
+    // El ancho se copia con `changed width` para no formar un ciclo (el ancho mínimo de la vista depende de las columnas).
+    property <length> ancho-vista: 1200px;
+    changed width => { root.ancho-vista = root.width; }
+    init => { root.ancho-vista = root.width; }
+    property <bool> compacto: root.ancho-vista < 1100px;
+    property <length> col-nrp: 215px;
+    property <length> col-clase: 150px;
+    property <length> col-trab: 110px;
+    property <length> col-acciones: compacto ? 200px : 260px;
+
     VerticalLayout {
         padding: 24px;
         spacing: 18px;
@@ -216,14 +229,13 @@ export component RegistrosPatronalesView inherits Rectangle {
                     HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 16px;
-                        alignment: space-between;
+                        spacing: 12px;
 
-                        Text { text: "REGISTRO PATRONAL (NRP)"; font-size: 11.5px; font-weight: 800; color: #64748b; horizontal-stretch: 3; vertical-alignment: center; }
-                        Text { text: "ACTIVIDAD ECONÓMICA"; font-size: 11.5px; font-weight: 800; color: #64748b; horizontal-stretch: 4; vertical-alignment: center; }
-                        Text { text: "CLASE Y FRACCIÓN"; font-size: 11.5px; font-weight: 800; color: #64748b; horizontal-stretch: 2; vertical-alignment: center; }
-                        Text { text: "PRIMA DE RIESGO"; font-size: 11.5px; font-weight: 800; color: #64748b; horizontal-stretch: 2; vertical-alignment: center; }
-                        Text { text: "TRABAJADORES"; font-size: 11.5px; font-weight: 800; color: #64748b; horizontal-stretch: 2; vertical-alignment: center; }
-                        Text { text: "ACCIONES"; font-size: 11.5px; font-weight: 800; color: #64748b; width: 330px; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: "REGISTRO PATRONAL (NRP)"; font-size: 11.5px; font-weight: 800; color: #64748b; width: root.col-nrp; vertical-alignment: center; }
+                        Text { text: "ACTIVIDAD ECONÓMICA"; font-size: 11.5px; font-weight: 800; color: #64748b; horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; wrap: word-wrap; }
+                        Text { text: "CLASE · PRIMA RT"; font-size: 11.5px; font-weight: 800; color: #64748b; width: root.col-clase; vertical-alignment: center; }
+                        Text { text: "TRABAJADORES"; font-size: 11.5px; font-weight: 800; color: #64748b; width: root.col-trab; vertical-alignment: center; }
+                        Text { text: "ACCIONES"; font-size: 11.5px; font-weight: 800; color: #64748b; width: root.col-acciones; horizontal-alignment: center; vertical-alignment: center; }
                     }
                 }
 
@@ -259,7 +271,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                         }
 
                         for rp in AppData.registros_patronales_list : Rectangle {
-                            height: 64px;
+                            min-height: 64px;
                             border-radius: 8px;
                             background: #ffffff;
                             border-width: 1px;
@@ -268,11 +280,13 @@ export component RegistrosPatronalesView inherits Rectangle {
                             HorizontalLayout {
                                 padding-left: 16px;
                                 padding-right: 16px;
-                                alignment: space-between;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 12px;
 
                                 // Columna 1: NRP, Subdelegación y Estado de Sincronización
                                 HorizontalLayout {
-                                    horizontal-stretch: 3;
+                                    width: root.col-nrp;
                                     spacing: 12px;
                                     alignment: start;
 
@@ -355,9 +369,10 @@ export component RegistrosPatronalesView inherits Rectangle {
                                     }
                                 }
 
-                                // Columna 2: Actividad Económica
+                                // Columna 2: Actividad Económica (completa, en varios renglones si hace falta)
                                 HorizontalLayout {
-                                    horizontal-stretch: 4;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
                                     alignment: start;
                                     VerticalLayout {
                                         alignment: center;
@@ -365,18 +380,19 @@ export component RegistrosPatronalesView inherits Rectangle {
                                             text: rp.actividad != "" ? rp.actividad : "Sin actividad descrita";
                                             font-size: 12px;
                                             color: #334155;
-                                            overflow: elide;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
 
-                                // Columna 3: Clase y Fracción
-                                HorizontalLayout {
-                                    horizontal-stretch: 2;
-                                    alignment: start;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        spacing: 1px;
+                                // Columna 3: Clase, fracción y prima de riesgo RT
+                                VerticalLayout {
+                                    width: root.col-clase;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
                                         Text {
                                             text: rp.clase_nombre != "" ? ("Clase " + rp.clase_nombre) : "Sin Clase";
                                             font-size: 12px;
@@ -384,37 +400,23 @@ export component RegistrosPatronalesView inherits Rectangle {
                                             color: #0f172a;
                                         }
                                         Text {
-                                            text: rp.fraccion_codigo != "" ? ("Frac. " + rp.fraccion_codigo) : "Sin fracción";
-                                            font-size: 11px;
-                                            color: #64748b;
-                                        }
-                                    }
-                                }
-
-                                // Columna 4: Prima de Riesgo RT
-                                HorizontalLayout {
-                                    horizontal-stretch: 2;
-                                    alignment: start;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        spacing: 1px;
-                                        Text {
                                             text: rp.prima_riesgo != "" ? (rp.prima_riesgo + "%") : "0.00000%";
-                                            font-size: 13px;
+                                            font-size: 12px;
                                             font-weight: 700;
                                             color: #1d4ed8;
                                         }
-                                        Text {
-                                            text: "Prima RT Anual";
-                                            font-size: 10px;
-                                            color: #64748b;
-                                        }
+                                    }
+                                    Text {
+                                        text: (rp.fraccion_codigo != "" ? ("Frac. " + rp.fraccion_codigo) : "Sin fracción") + " · Prima RT anual";
+                                        font-size: 10.5px;
+                                        color: #64748b;
+                                        wrap: word-wrap;
                                     }
                                 }
 
-                                // Columna 5: Trabajadores / Fuerza Laboral
+                                // Columna 4: Trabajadores / Fuerza Laboral
                                 HorizontalLayout {
-                                    horizontal-stretch: 2;
+                                    width: root.col-trab;
                                     alignment: start;
                                     VerticalLayout {
                                         alignment: center;
@@ -441,9 +443,9 @@ export component RegistrosPatronalesView inherits Rectangle {
                                     }
                                 }
 
-                                // Columna 6: Acciones
+                                // Columna 5: Acciones (en ventanas angostas, Editar solo con ícono)
                                 HorizontalLayout {
-                                    width: 330px;
+                                    width: root.col-acciones;
                                     spacing: 8px;
                                     alignment: center;
 
@@ -462,7 +464,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                             spacing: 5px;
                                             alignment: center;
                                             Text { text: "✏"; font-size: 12px; vertical-alignment: center; }
-                                            Text {
+                                            if !root.compacto : Text {
                                                 text: "Editar";
                                                 font-size: 12px;
                                                 font-weight: 700;
@@ -493,7 +495,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                             alignment: center;
                                             Text { text: "📋"; font-size: 12px; color: #ffffff; vertical-alignment: center; }
                                             Text {
-                                                text: "Ver Revisiones";
+                                                text: root.compacto ? "Revisiones" : "Ver Revisiones";
                                                 font-size: 12px;
                                                 font-weight: 700;
                                                 color: #ffffff;

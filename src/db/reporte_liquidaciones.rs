@@ -7254,8 +7254,12 @@ mod tests {
 
     #[test]
     #[ignore]
-    // Escribe en la BD y/o RustFS configurados (producción): ejecutar solo explícitamente con --ignored
+    // Diagnóstico de la base REAL (limpia duplicados y revisa una revisión concreta): correr explícitamente con
+    // --ignored y DOCU_PRUEBA_BASE_REAL=1. Sin esa variable no hace nada.
     fn test_verify_no_duplicate_rows_in_reportes_detalles() {
+        if std::env::var_os("DOCU_PRUEBA_BASE_REAL").is_none() {
+            return;
+        }
         let mut client = match crate::db::client::create_client() {
             Ok(c) => c,
             Err(_) => return,
