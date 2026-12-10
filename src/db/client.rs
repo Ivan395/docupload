@@ -12,7 +12,12 @@ use docu_local::perfil::RutasPerfil;
 
 pub use super::local::{Client, DbPool, PooledClient};
 
-static GLOBAL_POOL: RwLock<Option<Arc<DbPool>>> = RwLock::new(None);
+/// Asa global de la base local: existe desde el arranque (vacía hasta que se abre la base). Los callbacks la
+/// capturan una vez y ven la base en cuanto se llena.
+static GLOBAL_POOL: std::sync::LazyLock<Arc<DbPool>> = std::sync::LazyLock::new(|| Arc::new(DbPool::pendiente()));
+
+/// Último valor de `hidratacion == "LOCAL"` leído con éxito (lo usa [`base_en_modo_local`] si el pool está ocupado).
+static MODO_LOCAL: AtomicBool = AtomicBool::new(false);
 
 /// Bóveda cifrada del perfil (sección 8) con la llave de datos con que se abrió la base.
 pub struct BovedaApp {
@@ -43,21 +48,28 @@ pub fn is_fallback_active() -> bool {
     false
 }
 
+/// Asa global de la base local (siempre la misma, abierta o no).
+pub fn pool_global() -> Arc<DbPool> {
+    Arc::clone(&*GLOBAL_POOL)
+}
+
+/// Lleva la base de `pool` al asa global: los que ya la capturaron la ven. No hace nada si es la misma asa.
 pub fn set_global_pool(pool: Arc<DbPool>) {
-    if let Ok(mut lock) = GLOBAL_POOL.write() {
-        *lock = Some(pool);
+    if Arc::ptr_eq(&pool, &*GLOBAL_POOL) {
+        return;
     }
+    GLOBAL_POOL.reemplazar_por(&pool);
 }
 
+/// El asa global, solo si la base ya está abierta.
 pub fn get_global_pool() -> Option<Arc<DbPool>> {
-    GLOBAL_POOL.read().ok().and_then(|guard| guard.clone())
+    GLOBAL_POOL.esta_abierta().then(pool_global)
 }
 
-/// Cierra el pool global (al terminar la app; ver [`DbPool::cerrar`]).
+/// Cierra la base del pool global (al terminar la app; ver [`DbPool::cerrar`]).
 pub fn cerrar_global_pool() {
-    let pool = GLOBAL_POOL.write().ok().and_then(|mut g| g.take());
-    if let Some(p) = pool {
-        p.cerrar(std::time::Duration::from_secs(10));
+    if GLOBAL_POOL.esta_abierta() {
+        GLOBAL_POOL.cerrar(std::time::Duration::from_secs(10));
     }
 }
 
@@ -159,20 +171,35 @@ fn ultimo_error_preparacion() -> Option<String> {
 }
 
 /// ¿La base del pool global está en modo local (creada sin servidor central y aún no unida al servidor)?
+///
+/// Se llama desde el hilo de la interfaz: no espera a una conexión. Si todas están ocupadas, devuelve el último
+/// valor leído.
 pub fn base_en_modo_local() -> bool {
-    let Some(pool) = get_global_pool() else { return false };
-    let Ok(mut c) = pool.get() else { return false };
-    c.query_one("SELECT valor FROM sync_estado WHERE clave = 'hidratacion'", &[])
+    if !GLOBAL_POOL.esta_abierta() {
+        return false;
+    }
+    let Some(mut c) = GLOBAL_POOL.try_get() else {
+        return MODO_LOCAL.load(Ordering::SeqCst);
+    };
+    let leido = c
+        .query_one("SELECT valor FROM sync_estado WHERE clave = 'hidratacion'", &[])
         .ok()
-        .and_then(|fila| fila.try_get::<_, String>(0).ok())
-        .is_some_and(|valor| valor == "LOCAL")
+        .and_then(|fila| fila.try_get::<_, String>(0).ok());
+    match leido {
+        Some(valor) => {
+            let modo = valor == "LOCAL";
+            MODO_LOCAL.store(modo, Ordering::SeqCst);
+            modo
+        }
+        None => false,
+    }
 }
 
+/// Abre la base local y la lleva al asa global. Devuelve esa misma asa.
 pub fn reload_global_pool(max_size: u32) -> Result<Arc<DbPool>, String> {
     let pool = create_pool(max_size)?;
-    let arc_pool = Arc::new(pool);
-    set_global_pool(arc_pool.clone());
-    Ok(arc_pool)
+    set_global_pool(Arc::new(pool));
+    Ok(pool_global())
 }
 
 /// Conexión suelta: la toma del pool global (lo abre si hace falta).
@@ -245,9 +272,12 @@ pub struct PostgresDiagnosis {
 
 pub fn diagnose_postgres() -> PostgresDiagnosis {
     let configurado = crate::sync_local::configurado();
-    let abierta = get_global_pool()
-        .and_then(|p| p.get().ok())
-        .is_some_and(|mut c| c.query_one("SELECT 1", &[]).is_ok());
+    // Sin conexión libre el pool está ocupado trabajando: cuenta como abierto y no se espera por él.
+    let abierta = GLOBAL_POOL.esta_abierta()
+        && match GLOBAL_POOL.try_get() {
+            Some(mut c) => c.query_one("SELECT 1", &[]).is_ok(),
+            None => true,
+        };
     let ultima = docu_local::motor::ultima_sincronizacion(&rutas())
         .map(|f| f.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string())
         .unwrap_or_else(|| "nunca".into());

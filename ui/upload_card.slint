@@ -53,6 +53,7 @@ export component UploadCard inherits Rectangle {
                 Rectangle {
                     width: 26px;
                     height: 26px;
+                    cross-axis-self-alignment: center;
                     border-radius: 13px;
                     background: root.step-color-bg;
                     Text {
@@ -65,6 +66,7 @@ export component UploadCard inherits Rectangle {
                     }
                 }
                 Text {
+                    vertical-alignment: center;
                     text: root.title;
                     font-size: 16px;
                     font-weight: 800;
@@ -77,6 +79,7 @@ export component UploadCard inherits Rectangle {
 
                 if root.files.length > 0 : Rectangle {
                     height: 24px;
+                    cross-axis-self-alignment: center;
                     background: head_clear_touch.has-hover ? #fee2e2 : #fef2f2;
                     border-radius: 6px;
                     border-width: 1px;
@@ -107,6 +110,7 @@ export component UploadCard inherits Rectangle {
                     background: #eff6ff;
                     border-radius: 10px;
                     height: 24px;
+                    cross-axis-self-alignment: center;
 
                     HorizontalLayout {
                         padding-left: 10px;
@@ -167,6 +171,7 @@ export component UploadCard inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
                     Text {
+                        vertical-alignment: center;
                         text: "Arrastra archivos o carpetas aquí, o selecciona:";
                         font-size: 12px;
                         font-weight: 600;
@@ -181,6 +186,7 @@ export component UploadCard inherits Rectangle {
 
                     Rectangle {
                         height: 30px;
+                        cross-axis-self-alignment: center;
                         background: btn_files_touch.has-hover ? root.step-color-fg.darker(10%) : root.step-color-fg;
                         border-radius: 6px;
 
@@ -207,6 +213,7 @@ export component UploadCard inherits Rectangle {
 
                     Rectangle {
                         height: 30px;
+                        cross-axis-self-alignment: center;
                         background: btn_folder_touch.has-hover ? #dbeafe : #eff6ff;
                         border-radius: 6px;
                         border-width: 1px;
@@ -259,12 +266,14 @@ export component UploadCard inherits Rectangle {
             HorizontalLayout {
                 alignment: space-between;
                 Text {
+                    vertical-alignment: center;
                     text: root.progress_text;
                     font-size: 11px;
                     font-weight: 700;
                     color: root.step-color-fg;
                 }
                 Text {
+                    vertical-alignment: center;
                     text: Math.round(root.progress_fraction * 100) + "%";
                     font-size: 11px;
                     font-weight: 800;
@@ -343,6 +352,7 @@ export component UploadCard inherits Rectangle {
                     // Abrir carpeta donde se descargó
                     Rectangle {
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         background: card_open_touch.has-hover ? #e2e8f0 : #f1f5f9;
                         border-radius: 6px;
                         border-width: 1px;
@@ -373,6 +383,7 @@ export component UploadCard inherits Rectangle {
                     // Descargar Excel
                     Rectangle {
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         background: card_dl_touch.has-hover ? #15803d : #16a34a;
                         border-radius: 6px;
 
@@ -405,12 +416,14 @@ export component UploadCard inherits Rectangle {
         HorizontalLayout {
             alignment: space-between;
             Text {
+                vertical-alignment: center;
                 text: "ARCHIVOS CARGADOS (" + root.files.length + ")";
                 font-size: 11px;
                 font-weight: 700;
                 color: #475569;
             }
             Text {
+                vertical-alignment: center;
                 text: root.total-badge;
                 font-size: 11px;
                 font-weight: 700;
@@ -473,10 +486,12 @@ export component UploadCard inherits Rectangle {
                 Rectangle {
                     width: 8px;
                     height: 8px;
+                    cross-axis-self-alignment: center;
                     border-radius: 4px;
                     background: root.files.length > 0 ? #10b981 : #94a3b8;
                 }
                 Text {
+                    vertical-alignment: center;
                     text: root.count-label;
                     font-size: 11px;
                     color: #475569;
@@ -487,6 +502,7 @@ export component UploadCard inherits Rectangle {
                 spacing: 10px;
                 if root.files.length > 0 : Rectangle {
                     height: 28px;
+                    cross-axis-self-alignment: center;
                     background: clear_btn_touch.has-hover ? #fee2e2 : #fef2f2;
                     border-radius: 6px;
                     border-width: 1px;
@@ -516,6 +532,7 @@ export component UploadCard inherits Rectangle {
 
                 Rectangle {
                     height: 26px;
+                    cross-axis-self-alignment: center;
                     background: add_f_touch.has-hover ? #f1f5f9 : transparent;
                     border-radius: 4px;
                     HorizontalLayout {
@@ -539,6 +556,7 @@ export component UploadCard inherits Rectangle {
 
                 Rectangle {
                     height: 26px;
+                    cross-axis-self-alignment: center;
                     background: add_dir_touch.has-hover ? #f1f5f9 : transparent;
                     border-radius: 4px;
                     HorizontalLayout {

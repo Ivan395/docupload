@@ -109,6 +109,7 @@ export component DatePickerField inherits Rectangle {
                         Rectangle {
                             width: 24px;
                             height: 24px;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: btn_py.has-hover ? #f1f5f9 : #ffffff;
                             Text { text: "«"; font-size: 13px; font-weight: 800; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
@@ -120,6 +121,7 @@ export component DatePickerField inherits Rectangle {
                         Rectangle {
                             width: 24px;
                             height: 24px;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: btn_pm.has-hover ? #f1f5f9 : #ffffff;
                             Text { text: "‹"; font-size: 16px; font-weight: 800; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
@@ -153,6 +155,7 @@ export component DatePickerField inherits Rectangle {
                         Rectangle {
                             width: 24px;
                             height: 24px;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: btn_nm.has-hover ? #f1f5f9 : #ffffff;
                             Text { text: "›"; font-size: 16px; font-weight: 800; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
@@ -171,6 +174,7 @@ export component DatePickerField inherits Rectangle {
                         Rectangle {
                             width: 24px;
                             height: 24px;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: btn_ny.has-hover ? #f1f5f9 : #ffffff;
                             Text { text: "»"; font-size: 13px; font-weight: 800; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
@@ -185,13 +189,20 @@ export component DatePickerField inherits Rectangle {
                 // Encabezados Días de la Semana
                 HorizontalLayout {
                     spacing: 2px;
-                    Rectangle { width: 33px; height: 18px; Text { text: "Lu"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
-                    Rectangle { width: 33px; height: 18px; Text { text: "Ma"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
-                    Rectangle { width: 33px; height: 18px; Text { text: "Mi"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
-                    Rectangle { width: 33px; height: 18px; Text { text: "Ju"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
-                    Rectangle { width: 33px; height: 18px; Text { text: "Vi"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
-                    Rectangle { width: 33px; height: 18px; Text { text: "Sá"; font-size: 10px; font-weight: 800; color: #0284c7; horizontal-alignment: center; vertical-alignment: center; } }
-                    Rectangle { width: 33px; height: 18px; Text { text: "Do"; font-size: 10px; font-weight: 800; color: #ef4444; horizontal-alignment: center; vertical-alignment: center; } }
+                    Rectangle { width: 33px; height: 18px;
+                    cross-axis-self-alignment: center; Text { text: "Lu"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
+                    Rectangle { width: 33px; height: 18px;
+                    cross-axis-self-alignment: center; Text { text: "Ma"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
+                    Rectangle { width: 33px; height: 18px;
+                    cross-axis-self-alignment: center; Text { text: "Mi"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
+                    Rectangle { width: 33px; height: 18px;
+                    cross-axis-self-alignment: center; Text { text: "Ju"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
+                    Rectangle { width: 33px; height: 18px;
+                    cross-axis-self-alignment: center; Text { text: "Vi"; font-size: 10px; font-weight: 800; color: #64748b; horizontal-alignment: center; vertical-alignment: center; } }
+                    Rectangle { width: 33px; height: 18px;
+                    cross-axis-self-alignment: center; Text { text: "Sá"; font-size: 10px; font-weight: 800; color: #0284c7; horizontal-alignment: center; vertical-alignment: center; } }
+                    Rectangle { width: 33px; height: 18px;
+                    cross-axis-self-alignment: center; Text { text: "Do"; font-size: 10px; font-weight: 800; color: #ef4444; horizontal-alignment: center; vertical-alignment: center; } }
                 }
 
                 Rectangle { height: 1px; background: #f1f5f9; }
@@ -211,6 +222,7 @@ export component DatePickerField inherits Rectangle {
 
                             width: 33px;
                             height: 25px;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: is-selected ? #2563eb : (day_touch.has-hover && is-in-month ? #f1f5f9 : transparent);
 
@@ -248,6 +260,7 @@ export component DatePickerField inherits Rectangle {
                     // Botón Hoy
                     Rectangle {
                         height: 22px;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: btn_today.has-hover ? #eff6ff : transparent;
                         HorizontalLayout {
@@ -274,6 +287,7 @@ export component DatePickerField inherits Rectangle {
                     // Botón Limpiar
                     Rectangle {
                         height: 22px;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: btn_clear.has-hover ? #fef2f2 : transparent;
                         HorizontalLayout {

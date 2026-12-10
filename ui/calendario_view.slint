@@ -22,11 +22,14 @@ export component CalendarioView inherits Rectangle {
                 padding-left: 20px;
                 padding-right: 20px;
                 alignment: space-between;
+                spacing: 16px;
 
-                // Título y Subtítulo
+                // Título y Subtítulo: ceden espacio (con elipsis) a los indicadores de la derecha
                 HorizontalLayout {
                     spacing: 14px;
                     alignment: start;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
 
                     Rectangle {
                         width: 48px;
@@ -46,18 +49,22 @@ export component CalendarioView inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         spacing: 3px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
 
                         Text {
                             text: "Calendario Fiscal & Revisiones Patronales IMSS";
                             font-size: 19px;
                             font-weight: 800;
                             color: #0f172a;
+                            overflow: elide;
                         }
 
                         Text {
                             text: "Cálculo exacto de plazos legales en días hábiles (15d, 40d, 120d, 10d), días inhábiles IMSS y cronograma por revisión.";
                             font-size: 12px;
                             color: #64748b;
+                            overflow: elide;
                         }
                     }
                 }
@@ -515,6 +522,7 @@ export component CalendarioView inherits Rectangle {
                                     // Indicador "HOY"
                                     if cell.is_today : Rectangle {
                                         height: 18px;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 4px;
                                         background: #2563eb;
                                         HorizontalLayout {
@@ -707,6 +715,7 @@ export component CalendarioView inherits Rectangle {
                             spacing: 8px;
                             Rectangle {
                                 height: 24px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 4px;
                                 background: #eff6ff;
                                 border-width: 1px;
@@ -727,6 +736,7 @@ export component CalendarioView inherits Rectangle {
 
                             Rectangle {
                                 height: 24px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 4px;
                                 background: #ecfdf5;
                                 border-width: 1px;
@@ -1069,6 +1079,7 @@ export component CalendarioView inherits Rectangle {
                                             alignment: space-between;
 
                                             Text {
+                                                vertical-alignment: center;
                                                 text: rev.folio != "" && rev.folio != "S/F" ? rev.folio : rev.nombre;
                                                 font-size: 13px;
                                                 font-weight: 800;
@@ -1078,6 +1089,7 @@ export component CalendarioView inherits Rectangle {
 
                                             Rectangle {
                                                 height: 20px;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 4px;
                                                 background: #dbeafe;
                                                 HorizontalLayout {
@@ -1114,6 +1126,7 @@ export component CalendarioView inherits Rectangle {
                                             alignment: space-between;
 
                                             Text {
+                                                vertical-alignment: center;
                                                 text: rev.f_entrega_imss != "" ? ("Entrega IMSS: " + rev.f_entrega_imss) : "Sin fecha entrega";
                                                 font-size: 10.5px;
                                                 font-weight: 600;
@@ -1121,6 +1134,7 @@ export component CalendarioView inherits Rectangle {
                                             }
 
                                             Text {
+                                                vertical-alignment: center;
                                                 text: rev.estatus;
                                                 font-size: 10.5px;
                                                 font-weight: 700;
@@ -1179,6 +1193,7 @@ export component CalendarioView inherits Rectangle {
                         // Navegación de Año con Flechas
                         Rectangle {
                             height: 38px;
+                            cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: #f1f5f9;
                             border-width: 1px;
@@ -1194,6 +1209,7 @@ export component CalendarioView inherits Rectangle {
                                 Rectangle {
                                     width: 28px;
                                     height: 28px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: btn_yr_prev.has-hover ? #e2e8f0 : transparent;
                                     Text { text: "◀"; font-size: 11px; font-weight: 800; color: #334155; horizontal-alignment: center; vertical-alignment: center; }
@@ -1212,6 +1228,7 @@ export component CalendarioView inherits Rectangle {
                                 Rectangle {
                                     width: 28px;
                                     height: 28px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: btn_yr_next.has-hover ? #e2e8f0 : transparent;
                                     Text { text: "▶"; font-size: 11px; font-weight: 800; color: #334155; horizontal-alignment: center; vertical-alignment: center; }
@@ -1224,6 +1241,7 @@ export component CalendarioView inherits Rectangle {
                         Rectangle {
                             width: 220px;
                             height: 38px;
+                            cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: #f8fafc;
                             border-width: 1px;
@@ -1246,6 +1264,7 @@ export component CalendarioView inherits Rectangle {
                         // Botón Agregar Nuevo Festivo
                         Rectangle {
                             height: 38px;
+                            cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: btn_add_hol2.has-hover ? #1d4ed8 : #1e3a8a;
 
@@ -1520,6 +1539,7 @@ export component CalendarioView inherits Rectangle {
                     Rectangle {
                         width: 28px;
                         height: 28px;
+                        cross-axis-self-alignment: center;
                         border-radius: 14px;
                         background: btn_close_add_hol.has-hover ? #fee2e2 : #f1f5f9;
                         Text {
@@ -1615,6 +1635,7 @@ export component CalendarioView inherits Rectangle {
 
                     Rectangle {
                         height: 38px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_add.has-hover ? #e2e8f0 : #f1f5f9;
 
@@ -1640,6 +1661,7 @@ export component CalendarioView inherits Rectangle {
 
                     Rectangle {
                         height: 38px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_save_add.has-hover ? #1d4ed8 : #1e3a8a;
 
@@ -1699,6 +1721,7 @@ export component CalendarioView inherits Rectangle {
                     Rectangle {
                         width: 40px;
                         height: 40px;
+                        cross-axis-self-alignment: center;
                         border-radius: 8px;
                         background: #fee2e2;
                         Text { text: "⚠️"; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
@@ -1728,6 +1751,7 @@ export component CalendarioView inherits Rectangle {
 
                     Rectangle {
                         height: 38px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_del.has-hover ? #e2e8f0 : #f1f5f9;
 
@@ -1753,6 +1777,7 @@ export component CalendarioView inherits Rectangle {
 
                     Rectangle {
                         height: 38px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_confirm_del.has-hover ? #b91c1c : #dc2626;
 
@@ -1812,6 +1837,7 @@ export component CalendarioView inherits Rectangle {
                         Rectangle {
                             width: 40px;
                             height: 40px;
+                            cross-axis-self-alignment: center;
                             border-radius: 10px;
                             background: #eff6ff;
                             Text { text: "📅"; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
@@ -1830,6 +1856,7 @@ export component CalendarioView inherits Rectangle {
                                 spacing: 6px;
                                 if AppData.cal_detail_is_today : Rectangle {
                                     height: 18px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: #2563eb;
                                     HorizontalLayout {
@@ -1840,6 +1867,7 @@ export component CalendarioView inherits Rectangle {
                                 }
                                 if AppData.cal_detail_is_holiday : Rectangle {
                                     height: 18px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: #fef3c7;
                                     border-width: 1px;
@@ -1857,6 +1885,7 @@ export component CalendarioView inherits Rectangle {
                     Rectangle {
                         width: 30px;
                         height: 30px;
+                        cross-axis-self-alignment: center;
                         border-radius: 15px;
                         background: btn_close_detail.has-hover ? #fee2e2 : #f1f5f9;
                         Text {
@@ -1895,9 +1924,10 @@ export component CalendarioView inherits Rectangle {
                                 HorizontalLayout {
                                     spacing: 6px;
                                     Text { text: "🎉"; font-size: 14px; vertical-alignment: center; }
-                                    Text { text: "Día Festivo Oficial IMSS"; font-size: 12.5px; font-weight: 800; color: #92400e; }
+                                    Text { vertical-alignment: center; text: "Día Festivo Oficial IMSS"; font-size: 12.5px; font-weight: 800; color: #92400e; }
                                     Rectangle {
                                         height: 18px;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 4px;
                                         background: AppData.cal_detail_holiday_is_system ? #e2e8f0 : #dcfce7;
                                         HorizontalLayout {
@@ -2047,6 +2077,7 @@ export component CalendarioView inherits Rectangle {
 
                     if !AppData.cal_detail_is_holiday : Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_add_from_det.has-hover ? #eff6ff : #ffffff;
                         border-width: 1px;
@@ -2080,6 +2111,7 @@ export component CalendarioView inherits Rectangle {
 
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_close_det_ft.has-hover ? #e2e8f0 : #f1f5f9;
 

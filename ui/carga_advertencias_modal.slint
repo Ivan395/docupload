@@ -166,6 +166,7 @@ component TarjetaAdvertencia inherits Rectangle {
 
             Rectangle {
                 height: 20px;
+                cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: root.adv.grave ? #b91c1c : (root.adv.del_patron ? #7c3aed : #d97706);
                 HorizontalLayout {
@@ -260,6 +261,7 @@ component TarjetaAdvertencia inherits Rectangle {
             if root.adv.accion == 2 : Rectangle {
                 width: 260px;
                 height: 30px;
+                cross-axis-self-alignment: center;
                 border-radius: 6px;
                 border-width: 1.5px;
                 border-color: root.adv.error != "" ? #dc2626 : transparent;
@@ -278,7 +280,8 @@ component TarjetaAdvertencia inherits Rectangle {
 
         if root.adv.accion == 2 && root.adv.error != "" : HorizontalLayout {
             spacing: 4px;
-            Image { source: @image-url("assets/icons/circle-alert.svg"); colorize: #dc2626; width: 12px; height: 12px; }
+            Image { source: @image-url("assets/icons/circle-alert.svg"); colorize: #dc2626; width: 12px; height: 12px;
+            cross-axis-self-alignment: center; }
             Text { text: root.adv.error; font-size: 10px; font-weight: 600; color: #dc2626; wrap: word-wrap; horizontal-stretch: 1; }
         }
 
@@ -304,6 +307,7 @@ export component CargaAdvertenciasModal inherits ModalOverlay {
             Rectangle {
                 width: 40px;
                 height: 40px;
+                cross-axis-self-alignment: center;
                 border-radius: 10px;
                 background: #fef3c7;
                 Image { source: @image-url("assets/icons/alert-triangle.svg"); colorize: #d97706; width: 22px; height: 22px; }
@@ -335,7 +339,8 @@ export component CargaAdvertenciasModal inherits ModalOverlay {
             HorizontalLayout {
                 padding: 10px;
                 spacing: 8px;
-                Image { source: @image-url("assets/icons/alert-triangle.svg"); colorize: #dc2626; width: 16px; height: 16px; }
+                Image { source: @image-url("assets/icons/alert-triangle.svg"); colorize: #dc2626; width: 16px; height: 16px;
+                cross-axis-self-alignment: center; }
                 Text {
                     text: "Hay " + AppData.carga_adv_n_graves + " advertencia(s) graves (en rojo), como un Registro Patronal distinto al de la revisión. Si cargas esos archivos, sus datos se guardan en el Registro Patronal y cliente de esta revisión; verifica que de verdad correspondan.";
                     font-size: 11px;
@@ -367,6 +372,7 @@ export component CargaAdvertenciasModal inherits ModalOverlay {
 
                     HorizontalLayout {
                         Text {
+                            vertical-alignment: center;
                             text: "Archivos: " + AppData.carga_adv_n_incluidos + " de " + AppData.carga_adv_n_total + " seleccionados";
                             font-size: 12px;
                             font-weight: 800;
@@ -377,6 +383,7 @@ export component CargaAdvertenciasModal inherits ModalOverlay {
                     HorizontalLayout {
                         spacing: 12px;
                         Text {
+                            vertical-alignment: center;
                             text: "Seleccionar todos";
                             font-size: 11px;
                             font-weight: 700;
@@ -384,6 +391,7 @@ export component CargaAdvertenciasModal inherits ModalOverlay {
                             sel_todos := TouchArea { mouse-cursor: pointer; clicked => { AppLogic.carga_adv_todos(true); } }
                         }
                         Text {
+                            vertical-alignment: center;
                             text: "Quitar todos";
                             font-size: 11px;
                             font-weight: 700;

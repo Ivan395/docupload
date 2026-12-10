@@ -7,7 +7,6 @@
 //!   enlazar por error un SQLite sin cifrado (riesgo 1).
 
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::time::Duration;
 
 use sqlx::sqlite::{
@@ -54,8 +53,11 @@ pub struct BaseLocal {
 }
 
 fn opciones(ruta: &Path, llave: &LlaveBase, crear: bool, solo_lectura: bool) -> Resultado<SqliteConnectOptions> {
-    let url = format!("sqlite://{}", ruta.display());
-    let o = SqliteConnectOptions::from_str(&url)?
+    // Ruta como archivo, nunca como URL: en Windows la ruta canónica empieza con `\\?\` y `?` se leía como el
+    // inicio de los parámetros de la URL ("unknown query parameter"), así que la tarea de sincronización no abría
+    // la base.
+    let o = SqliteConnectOptions::new()
+        .filename(ruta)
         // `key` debe ser el primer pragma: sqlx lo reserva en primer lugar para SQLCipher.
         .pragma("key", llave.pragma().to_string())
         .create_if_missing(crear)
@@ -211,6 +213,30 @@ mod tests {
 
     fn llave(b: u8) -> LlaveBase {
         LlaveBase::new([b; 32])
+    }
+
+    /// Una ruta con `?`, `#` o `%` (como `\\?\C:\…` en Windows) se abre como archivo, no como URL.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn abre_rutas_con_caracteres_de_url() {
+        let dir = tempfile::tempdir().unwrap();
+        // Windows no admite `?` en un nombre de carpeta: allá el `?` llega con el prefijo verbatim `\\?\`.
+        #[cfg(windows)]
+        let ruta = {
+            let carpeta = dir.path().join("a#b%20");
+            std::fs::create_dir_all(&carpeta).unwrap();
+            let canonica = std::fs::canonicalize(&carpeta).unwrap();
+            assert!(canonica.to_string_lossy().starts_with(r"\\?\"), "se esperaba una ruta verbatim");
+            canonica.join("docupload.db")
+        };
+        #[cfg(not(windows))]
+        let ruta = dir.path().join("a?b#c%20").join("docupload.db");
+        std::fs::create_dir_all(ruta.parent().unwrap()).unwrap();
+        let base = BaseLocal::abrir(&ruta, &llave(9), true).await.unwrap();
+        sqlx::query("CREATE TABLE t (v TEXT)").execute(&base.escritura).await.unwrap();
+        base.cerrar().await;
+        assert!(ruta.exists(), "la base quedó en la ruta pedida");
+        let base = BaseLocal::abrir(&ruta, &llave(9), false).await.unwrap();
+        base.cerrar().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

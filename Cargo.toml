@@ -1,6 +1,6 @@
 [package]
 name = "docu_ffacd"
-version = "0.6.9"
+version = "0.6.10"
 edition = "2024"
 authors = ["Firma Fiscal ACD <soporte@firmafiscalacd.com>"]
 description = "DocuUpload - Procesamiento concurrente y validación de nóminas CFDI (SAT SOAP) y cédulas SUA IMSS"
@@ -50,6 +50,10 @@ tokio = { version = "1", default-features = false, features = ["rt", "sync", "ti
 # Verificación de librerías del sistema cargadas en tiempo de ejecución (dlopen)
 libloading = "0.8"
 
+[dev-dependencies]
+# Las capturas de QA visual (src/captura_vistas_ui.rs) escriben PNG sin depender de ImageMagick (CI de Windows y macOS).
+png = "0.18"
+
 [build-dependencies]
 slint-build = "1.18.1"
 
@@ -61,7 +65,7 @@ winres = "0.1"
 name = "DocUpload"
 identifier = "com.docuffacd.docupload"
 icon = ["ui/assets/app_icon.png", "ui/assets/app_icon_256.png", "ui/assets/app_icon.ico", "ui/assets/app_icon.icns"]
-version = "0.6.9"
+version = "0.6.10"
 copyright = "Copyright © 2026 Firma Fiscal ACD. Todos los derechos reservados."
 category = "Business"
 short_description = "DocUpload Fiscal & Nóminas"
