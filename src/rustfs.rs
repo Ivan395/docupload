@@ -1291,7 +1291,7 @@ mod tests {
 
     #[test]
     #[ignore]
-    // Usa la base y la bóveda del perfil de este equipo: ejecutar solo explícitamente con --ignored
+    // Diagnóstico de la base real: correr explícitamente con --ignored y DOCU_PRUEBA_BASE_REAL=1 (sin ella usa la base temporal)
     fn test_reconcile_and_verify_database() {
         let mut client = match crate::db::client::create_client() {
             Ok(c) => c,
@@ -1406,7 +1406,7 @@ mod tests {
 
     #[test]
     #[ignore]
-    // Usa la base y la bóveda del perfil de este equipo: ejecutar solo explícitamente con --ignored
+    // Diagnóstico de la base real: correr explícitamente con --ignored y DOCU_PRUEBA_BASE_REAL=1 (sin ella usa la base temporal)
     fn test_clean_and_verify_detalles_liquidaciones_database() {
         let mut client = match crate::db::client::create_client() {
             Ok(c) => c,
@@ -1524,7 +1524,7 @@ mod tests {
 
     #[test]
     #[ignore]
-    // Usa la base y la bóveda del perfil de este equipo: ejecutar solo explícitamente con --ignored
+    // Diagnóstico de la base real: correr explícitamente con --ignored y DOCU_PRUEBA_BASE_REAL=1 (sin ella usa la base temporal)
     fn test_comprehensive_vinculaciones_comparison_rustfs_vs_db() {
         let mut client = match crate::db::client::create_client() {
             Ok(c) => c,
@@ -1830,7 +1830,7 @@ mod tests {
 
     #[test]
     #[ignore]
-    // Usa la base y la bóveda del perfil de este equipo: ejecutar solo explícitamente con --ignored
+    // Diagnóstico de la base real: correr explícitamente con --ignored y DOCU_PRUEBA_BASE_REAL=1 (sin ella usa la base temporal)
     fn test_diagnose_unlinked_pdfs() {
         let key = "INDUSTRIAS VC DEL DESIERTO/A3673455103/REVISION 1_2024/Cedulas_de_cuotas/septiembre 24.pdf";
         let b = download_rustfs_file(key).unwrap();

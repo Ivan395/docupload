@@ -1683,6 +1683,13 @@ mod tests {
             Err(_) => return,
         };
 
+        // La base de prueba empieza sin catálogos (en un equipo real bajan del servidor): basta un régimen fiscal.
+        let hay_regimen: i64 = tx.query_one("SELECT COUNT(*) FROM regimenes_fiscales", &[]).unwrap().get(0);
+        if hay_regimen == 0 {
+            tx.execute("INSERT INTO regimenes_fiscales (clave, nombre) VALUES ('601', 'GENERAL DE LEY PERSONAS MORALES')", &[])
+                .unwrap();
+        }
+
         let c_id = Uuid::now_v7();
         let c_name = format!("CLI_TEST_{}", Uuid::now_v7());
         tx.execute(
