@@ -730,17 +730,17 @@ pub fn fetch_percepciones_por_nomina(
     Ok(map)
 }
 
-/// Obtiene TODAS las nóminas procesadas (de la tabla `nominas`) para
-/// las estadísticas de la vista de carga. A diferencia de
-/// `fetch_nominas_reporte` (que lee de `reportes_nominas` filtradas),
-/// esta consulta devuelve TODAS las nóminas procesadas sin filtrar
-/// por obra de usuario ni coincidencia de fechas.
+/// Obtiene las nóminas procesadas (de la tabla `nominas`) para el resumen
+/// de la vista de carga. A diferencia de `fetch_nominas_reporte` (que lee de
+/// `reportes_nominas` filtradas), no filtra por obra de usuario ni por días
+/// asignados: el resumen muestra lo que se cargó aunque todavía no entre al
+/// reporte de ninguna revisión.
 ///
-/// Incluye joins con empleados, revisiones, cfdis y contratos para
-/// obtener todos los campos necesarios para las estadísticas.
-pub fn fetch_all_nominas_for_stats(
-    client: &mut Client,
-    id_cliente: Option<Uuid>,
+/// `id_registro_patronal`: solo las nóminas de ese registro patronal (las
+/// nóminas pertenecen al RP; sus revisiones las comparten). `None` = todas.
+pub fn fetch_all_nominas_for_stats<C: GenericClient>(
+    client: &mut C,
+    id_registro_patronal: Option<Uuid>,
 ) -> Result<Vec<NominaReporteRowDb>, String> {
     let sql = format!(
         r#"
@@ -795,15 +795,7 @@ pub fn fetch_all_nominas_for_stats(
             LEFT JOIN cfdis cf ON cf.id = n.id_cfdi
             LEFT JOIN contratos ct ON ct.id_cfdi = n.id_cfdi
             LEFT JOIN per ON per.id_nomina = n.id
-            WHERE ($1 IS NULL OR e.id_cliente = $1)
-              AND EXISTS (
-                  SELECT 1
-                  FROM reportes_liquidaciones rl
-                  JOIN reportes_vinculaciones_obras_liquidaciones rv
-                       ON rv.id_reporte_liquidacion = rl.id
-                  WHERE rl.id_empleado = n.id_empleado
-                    AND rv.id_registro_obra IS NOT NULL
-              )
+            WHERE ($1 IS NULL OR COALESCE(n.id_registro_patronal, r.id_registro_patronal) = $1)
         )
         SELECT
             b.id_nomina,
@@ -845,7 +837,7 @@ pub fn fetch_all_nominas_for_stats(
     );
 
     let rows = client
-        .query(sql.as_str(), &[&id_cliente])
+        .query(sql.as_str(), &[&id_registro_patronal])
         .map_err(|e| format!("Error consultando nóminas para estadísticas: {}", e))?;
 
     let mut result = Vec::with_capacity(rows.len());

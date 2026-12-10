@@ -395,7 +395,14 @@ pub fn load_nominas_upload_stats(
         .get()
         .map_err(|e| format!("Error de conexión a la base de datos: {}", e))?;
 
-    let rows = fetch_all_nominas_for_stats(&mut client, None)?;
+    // Solo las nóminas del registro patronal de la carga (sin contexto: todas).
+    let id_rp = session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contexto
+        .as_ref()
+        .map(|c| c.id_registro_patronal);
+    let rows = fetch_all_nominas_for_stats(&mut client, id_rp)?;
 
     let d = ui.global::<AppData>();
 
