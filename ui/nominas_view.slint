@@ -129,9 +129,10 @@ export component NominasView inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
 
-                HorizontalLayout {
+                // Si el título y los dos chips no caben en una fila, los chips pasan a la siguiente (completos)
+                FlexboxLayout {
                     spacing: 10px;
-                    alignment: start;
+                    cross-axis-alignment: center;
 
                     Text {
                         text: "💵";
@@ -155,7 +156,6 @@ export component NominasView inherits Rectangle {
                         background: #eff6ff;
                         border-width: 1px;
                         border-color: #bfdbfe;
-                        y: (parent.height - self.height) / 2;
 
                         HorizontalLayout {
                             padding-left: 10px;
@@ -167,7 +167,6 @@ export component NominasView inherits Rectangle {
                                 font-weight: 700;
                                 color: #1d4ed8;
                                 vertical-alignment: center;
-                                overflow: elide;
                             }
                         }
                     }
@@ -181,7 +180,6 @@ export component NominasView inherits Rectangle {
                         background: #fef3c7;
                         border-width: 1px;
                         border-color: #fcd34d;
-                        y: (parent.height - self.height) / 2;
 
                         HorizontalLayout {
                             padding-left: 10px;
@@ -193,7 +191,6 @@ export component NominasView inherits Rectangle {
                                 font-weight: 700;
                                 color: #92400e;
                                 vertical-alignment: center;
-                                overflow: elide;
                             }
                         }
                     }
@@ -211,16 +208,18 @@ export component NominasView inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
+                horizontal-stretch: 0;
 
-                // Botón Detector de Nóminas Faltantes
+                // Botón Detector de Nóminas Faltantes (el ancho sale del texto: antes era fijo y el de Excel no cabía)
                 Rectangle {
                     height: 38px;
                     cross-axis-self-alignment: center;
-                    width: 220px;
                     border-radius: 6px;
                     background: btn_falt.has-hover ? #d97706 : #f59e0b;
 
                     HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
                         alignment: center;
                         spacing: 6px;
                         Text { text: "🔍"; font-size: 13px; vertical-alignment: center; }
@@ -242,11 +241,12 @@ export component NominasView inherits Rectangle {
                 Rectangle {
                     height: 38px;
                     cross-axis-self-alignment: center;
-                    width: 168px;
                     border-radius: 6px;
                     background: btn_excel.has-hover ? #15803d : #16a34a;
 
                     HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
                         alignment: center;
                         spacing: 6px;
                         Text { text: "📥"; font-size: 13px; vertical-alignment: center; }
@@ -300,7 +300,7 @@ export component NominasView inherits Rectangle {
                     max-width: 420px;
                     height: 34px;
                     cross-axis-self-alignment: center;
-                    placeholder-text: "🔍  Buscar por nombre, NSS, RFC/CURP o periodo...";
+                    placeholder-text: "🔍  Nombre, NSS o RFC";
                     text: AppData.nominas_search_query;
                     edited => { AppLogic.nominas_set_search(self.text); }
                 }
@@ -454,7 +454,7 @@ export component NominasView inherits Rectangle {
                 // para que encabezados y datos se desplacen
                 // juntos (scroll horizontal solo cuando las
                 // columnas no caben en el area visible).
-                ScrollView {
+                tabla_nominas := ScrollView {
                     vertical-stretch: 1;
 
                     VerticalLayout {
@@ -514,7 +514,10 @@ export component NominasView inherits Rectangle {
                         if AppData.nominas_list.length == 0 : Rectangle {
                             height: 180px;
 
+                            // Centrado en la parte visible de la tabla (que puede ser más ancha y desplazarse)
                             VerticalLayout {
+                                x: -tabla_nominas.content-x;
+                                width: tabla_nominas.visible-width;
                                 alignment: center;
                                 spacing: 8px;
                                 Text { text: "📭"; font-size: 32px; horizontal-alignment: center; }
@@ -530,6 +533,7 @@ export component NominasView inherits Rectangle {
                                     font-size: 12px;
                                     color: #94a3b8;
                                     horizontal-alignment: center;
+                                    wrap: word-wrap;
                                 }
                             }
                         }

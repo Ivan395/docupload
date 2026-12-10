@@ -116,12 +116,14 @@ export component RevisionesView inherits Rectangle {
             }
         }
 
-        // 2. Header Superior: Título y Acciones
-        HorizontalLayout {
+        // 2. Header Superior: Título y Acciones. Si no caben en una fila, los botones pasan a la siguiente.
+        FlexboxLayout {
             alignment: space-between;
+            cross-axis-alignment: center;
             spacing: 16px;
 
-            // El título cede espacio (con elipsis) antes que los botones, que no deben salirse de la ventana
+            // El título cede espacio (se parte en renglones, sin cortarse) antes que los botones, que no deben
+            // salirse de la ventana
             VerticalLayout {
                 spacing: 4px;
                 horizontal-stretch: 1;
@@ -131,13 +133,13 @@ export component RevisionesView inherits Rectangle {
                     font-size: 22px;
                     font-weight: 800;
                     color: #0f172a;
-                    overflow: elide;
+                    wrap: word-wrap;
                 }
                 Text {
                     text: "Control de correcciones patronales, seguimiento de plazos IMSS, prórrogas y vinculación con obras.";
                     font-size: 12px;
                     color: #64748b;
-                    overflow: elide;
+                    wrap: word-wrap;
                 }
             }
 
@@ -429,10 +431,12 @@ export component RevisionesView inherits Rectangle {
             }
         }
 
-        // 4. Barra de Búsqueda y Pestañas de Filtro
-        HorizontalLayout {
+        // 4. Barra de Búsqueda y Pestañas de Filtro. Si el buscador, las pestañas y el orden no caben en una
+        // fila, el orden pasa a la siguiente en lugar de salirse por la derecha.
+        FlexboxLayout {
             spacing: 14px;
             alignment: space-between;
+            cross-axis-alignment: center;
 
             HorizontalLayout {
                 spacing: 12px;
