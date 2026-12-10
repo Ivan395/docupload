@@ -245,6 +245,10 @@ fn llave_datos(r: &RutasPerfil) -> Result<docu_local::crypto::Llave, String> {
 /// Abre la base local del perfil. Nunca toca la red: si la base aún no existe, devuelve error (la preparan
 /// [`preparar_base_local`] y la sincronización en un hilo de trabajo).
 pub fn create_pool(max_size: u32) -> Result<DbPool, String> {
+    #[cfg(test)]
+    if std::env::var_os(pruebas::BASE_REAL).is_none() {
+        return pruebas::pool_temporal(max_size);
+    }
     let r = rutas();
     if !r.db().exists() {
         return Err("La base local de este equipo todavía no está lista.".into());
@@ -317,5 +321,42 @@ pub fn diagnose_postgres() -> PostgresDiagnosis {
             status_text: "Base local no disponible".to_string(),
             detail_text: detalle,
         }
+    }
+}
+
+/// En las pruebas, [`create_pool`] (y con él [`create_client`] y el pool global) nunca abre la base real del
+/// perfil: lo que una prueba escribe ahí queda en la cola de salida y se sube al servidor central en la siguiente
+/// sincronización. Todas las pruebas del proceso comparten una base temporal (vacía al empezar), con su bóveda.
+/// Las pruebas de diagnóstico que necesitan la base real se corren con `DOCU_PRUEBA_BASE_REAL=1`.
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use std::sync::OnceLock;
+
+    pub const BASE_REAL: &str = "DOCU_PRUEBA_BASE_REAL";
+
+    /// Perfil temporal del proceso, en la carpeta temporal del sistema. Es estático y nunca se suelta, así que su
+    /// carpeta (`docu_prueba_perfil*`) queda ahí al terminar.
+    static PERFIL: OnceLock<tempfile::TempDir> = OnceLock::new();
+    const DEK: [u8; 32] = [5; 32];
+
+    pub fn pool_temporal(max_size: u32) -> Result<DbPool, String> {
+        let dir = PERFIL.get_or_init(|| {
+            let dir = tempfile::Builder::new().prefix("docu_prueba_perfil").tempdir().expect("perfil temporal");
+            let r = RutasPerfil::new(dir.path());
+            let llave = docu_local::sqlite::llave_de_base(&docu_local::crypto::Llave::desde_bytes(DEK));
+            crate::db::local::pruebas::crear_base_vacia(&r.db(), &llave);
+            dir
+        });
+        let r = RutasPerfil::new(dir.path());
+        let dek = docu_local::crypto::Llave::desde_bytes(DEK);
+        let llave = docu_local::sqlite::llave_de_base(&dek);
+        let n = if max_size == 0 { optimal_pool_size() } else { max_size.max(optimal_pool_size()) };
+        let pool = DbPool::abrir(&r.db(), &llave, n).map_err(|e| format!("No se pudo abrir la base de prueba: {e}"))?;
+        let boveda = docu_local::boveda::Boveda::new(r.boveda(), &dek);
+        if let Ok(mut g) = BOVEDA.write() {
+            *g = Some(Arc::new(BovedaApp { boveda, dek, rutas: r }));
+        }
+        Ok(pool)
     }
 }

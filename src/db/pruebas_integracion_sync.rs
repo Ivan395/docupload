@@ -186,6 +186,10 @@ fn sync_incremental_no_destructiva_bd() {
 #[test]
 #[ignore]
 fn diagnostico_tramos_obra_perdidos_bd() {
+    // Diagnóstico de la base real: correr con --ignored y DOCU_PRUEBA_BASE_REAL=1.
+    if std::env::var_os("DOCU_PRUEBA_BASE_REAL").is_none() {
+        return;
+    }
     let mut client = match crate::db::client::create_client() {
         Ok(c) => c,
         Err(e) => {
@@ -363,9 +367,9 @@ fn universo_solo_meses_de_ro() {
             crear_liquidacion_mes(&mut tx, rp, emp, anio, mes);
         }
     }
-    create_obra_tx(&mut tx, &item_ro_usuario(rev, rp, "U0000001", fecha_prueba(2014, 1, 1), fecha_prueba(2014, 5, 30)))
+    create_obra_tx(&mut tx, &item_ro_usuario(rev, rp, "C0000001", fecha_prueba(2014, 1, 1), fecha_prueba(2014, 5, 30)))
         .expect("crear RO 1 de prueba");
-    create_obra_tx(&mut tx, &item_ro_usuario(rev, rp, "U0000002", fecha_prueba(2015, 7, 15), fecha_prueba(2015, 8, 30)))
+    create_obra_tx(&mut tx, &item_ro_usuario(rev, rp, "C0000002", fecha_prueba(2015, 7, 15), fecha_prueba(2015, 8, 30)))
         .expect("crear RO 2 de prueba");
 
     crate::db::reporte_liquidaciones::sync_reportes_liquidaciones_for_revision_tx(&mut tx, rev)
