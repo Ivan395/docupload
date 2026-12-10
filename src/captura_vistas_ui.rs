@@ -188,6 +188,7 @@ fn captura_vistas() {
     let dir = PathBuf::from(std::env::var("CAPTURA_DIR").unwrap_or_else(|_| "/tmp/capturas_ui".to_string()));
     fs::create_dir_all(&dir).expect("no se pudo crear CAPTURA_DIR");
 
+    crate::fuentes_simbolos::registrar_respaldo_de_simbolos();
     let win = MainWindow::new().expect("no se pudo crear MainWindow");
     win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
     llenar_datos(&win);
