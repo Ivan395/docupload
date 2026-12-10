@@ -418,3 +418,27 @@ fn diagnostico_explica_por_que_el_reporte_queda_vacio() {
 
     tx.rollback().unwrap();
 }
+
+#[test]
+fn resumen_de_carga_muestra_nominas_sin_obra_y_solo_del_registro_patronal() {
+    use crate::db::nominas_reporte::fetch_all_nominas_for_stats;
+
+    let mut client = conectar();
+    let mut tx = client.transaction().unwrap();
+    let (_c, rp, rev, emp) = crear_contexto(&mut tx, "RESUMEN");
+    let (_c2, rp2, rev2, emp2) = crear_contexto(&mut tx, "OTRO");
+
+    // Sin obras ni días asignados: la nómina igual debe aparecer en el resumen de la carga.
+    let id_nomina = crear_nomina(&mut tx, rp, rev, emp, d(2026, 4, 1), d(2026, 4, 7));
+    let otra = crear_nomina(&mut tx, rp2, rev2, emp2, d(2026, 4, 1), d(2026, 4, 7));
+
+    let filas = fetch_all_nominas_for_stats(&mut tx, Some(rp)).expect("resumen del registro patronal");
+    let ids: Vec<Uuid> = filas.iter().map(|f| f.id_nomina).collect();
+    assert_eq!(ids, vec![id_nomina], "solo la nómina del registro patronal, aunque no tenga obra");
+
+    let todas = fetch_all_nominas_for_stats(&mut tx, None).expect("resumen sin filtro");
+    let ids: Vec<Uuid> = todas.iter().map(|f| f.id_nomina).collect();
+    assert!(ids.contains(&id_nomina) && ids.contains(&otra), "sin filtro: todas las nóminas");
+
+    tx.rollback().unwrap();
+}
