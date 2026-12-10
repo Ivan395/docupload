@@ -465,6 +465,20 @@ fn usuario_actual() -> String {
 /// Registra (o actualiza) el perfil para el servicio sin sesión. No hace nada si el equipo no tiene llave
 /// pública (AppImage, portable, instalación sin el servicio) o si el registro ya está al día.
 /// Devuelve `true` si escribió el registro.
+/// Quita el prefijo `\\?\` que `canonicalize` pone en Windows (`\\?\C:\…` → `C:\…`,
+/// `\\?\UNC\srv\…` → `\\srv\…`): la ruta registrada queda como la escribe el usuario y la reconoce
+/// cualquier programa. En otros sistemas no cambia nada.
+fn sin_prefijo_verbatim(ruta: PathBuf) -> PathBuf {
+    let Some(texto) = ruta.to_str() else { return ruta };
+    if let Some(resto) = texto.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{resto}"));
+    }
+    match texto.strip_prefix(r"\\?\") {
+        Some(resto) if resto.as_bytes().get(1) == Some(&b':') => PathBuf::from(resto),
+        _ => ruta,
+    }
+}
+
 pub fn registrar_perfil(dir: &DirMaquina, rutas: &RutasPerfil, dek: &Llave) -> Resultado<bool> {
     let publica: [u8; 32] = match std::fs::read(dir.publica()) {
         Ok(b) => b.try_into().map_err(|_| Error::otro(format!("'{}' no es una llave pública", dir.publica().display())))?,
@@ -474,7 +488,7 @@ pub fn registrar_perfil(dir: &DirMaquina, rutas: &RutasPerfil, dek: &Llave) -> R
     if !dir.perfiles().is_dir() {
         return Ok(false);
     }
-    let ruta = std::fs::canonicalize(&rutas.raiz)?;
+    let ruta = sin_prefijo_verbatim(std::fs::canonicalize(&rutas.raiz)?);
     let archivo = dir.perfiles().join(nombre_registro(rutas));
     let (hm, hd) = (huella(&publica), huella_dek(dek));
     if let Some(r) = std::fs::read_to_string(&archivo).ok().and_then(|t| serde_json::from_str::<RegistroPerfil>(&t).ok())
@@ -592,6 +606,15 @@ pub fn cuenta_unix(uid: u32) -> Option<CuentaUnix> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quita_el_prefijo_verbatim_de_windows() {
+        use super::sin_prefijo_verbatim as q;
+        assert_eq!(q(PathBuf::from(r"\\?\C:\Users\a\AppData\Local\DocUpload")), PathBuf::from(r"C:\Users\a\AppData\Local\DocUpload"));
+        assert_eq!(q(PathBuf::from(r"\\?\UNC\srv\c\DocUpload")), PathBuf::from(r"\\srv\c\DocUpload"));
+        assert_eq!(q(PathBuf::from(r"\\?\Volume{x}\d")), PathBuf::from(r"\\?\Volume{x}\d"));
+        assert_eq!(q(PathBuf::from("/home/a/.local/share/docu_ffacd")), PathBuf::from("/home/a/.local/share/docu_ffacd"));
+    }
+
     use super::*;
 
     fn maquina_de_prueba() -> (tempfile::TempDir, DirMaquina) {
@@ -664,7 +687,7 @@ mod tests {
         assert!(!registrar_perfil(&dir, &rutas, &dek).unwrap(), "ya estaba al día");
         let regs = perfiles_registrados(&dir).unwrap();
         assert_eq!(regs.len(), 1);
-        assert_eq!(regs[0].ruta, std::fs::canonicalize(&rutas.raiz).unwrap());
+        assert_eq!(regs[0].ruta, sin_prefijo_verbatim(std::fs::canonicalize(&rutas.raiz).unwrap()));
         assert_eq!(maquina.abrir_dek(&regs[0]).unwrap().bytes(), dek.bytes());
 
         // Otra DEK (perfil recreado): se vuelve a registrar.
