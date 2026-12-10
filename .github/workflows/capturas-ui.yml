@@ -43,22 +43,25 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
-      # Solo restaura la caché que guarda pruebas.yml (misma llave) para no compilar todo desde cero.
-      - name: Restaurar dependencias de cargo
-        uses: actions/cache/restore@v4
+      - name: Cachear dependencias de cargo
+        uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-pruebas-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-capturas-release-crt-${{ hashFiles('Cargo.lock') }}
 
+      # Se compila como el instalador (packaging/windows/build_windows.bat): --release con la CRT estática. En
+      # debug no enlaza: mupdf usa la CRT de depuración (MDd) y unrar la de producción (MD).
       # Sin `shell: bash`: el bash de Git trae su propio `link` y tapa al enlazador de MSVC.
       - name: Tomar las capturas
         env:
           CAPTURA_DIR: ${{ github.workspace }}/capturas
           SLINT_SCALE_FACTOR: ${{ matrix.escala }}
-        run: cargo test --bin docu_ffacd captura_vistas_ui::captura_vistas -- --ignored --nocapture
+          RUSTFLAGS: -C target-feature=+crt-static
+          _CL_: /MT
+        run: cargo test --release --bin docu_ffacd captura_vistas_ui::captura_vistas -- --ignored --nocapture
 
       - name: Subir las capturas
         if: always()
