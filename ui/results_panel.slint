@@ -22,6 +22,7 @@ export component ResultsPanel inherits Rectangle {
                 Rectangle {
                     width: 32px;
                     height: 32px;
+                    cross-axis-self-alignment: center;
                     border-radius: 16px;
                     background: #dcfce7;
                     Text {
@@ -57,6 +58,7 @@ export component ResultsPanel inherits Rectangle {
 
                 if AppData.summary.has-nominas_excel : Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     background: folder_nom_touch.has-hover ? #dbeafe : #eff6ff;
                     border-radius: 8px;
                     border-width: 1px;
@@ -86,6 +88,7 @@ export component ResultsPanel inherits Rectangle {
 
                 if AppData.summary.has-cedulas_excel : Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     background: folder_ced_touch.has-hover ? #ccfbf1 : #f0fdfa;
                     border-radius: 8px;
                     border-width: 1px;
@@ -135,6 +138,7 @@ export component ResultsPanel inherits Rectangle {
                     HorizontalLayout {
                         alignment: space-between;
                         Text {
+                            vertical-alignment: center;
                             text: "NÓMINAS (CFDI 1.2)";
                             font-size: 12px;
                             font-weight: 800;
@@ -144,6 +148,7 @@ export component ResultsPanel inherits Rectangle {
                             background: AppData.summary.has-nominas_excel ? #dcfce7 : #f1f5f9;
                             border-radius: 6px;
                             height: 22px;
+                            cross-axis-self-alignment: center;
                             HorizontalLayout {
                                 padding-left: 8px;
                                 padding-right: 8px;
@@ -200,6 +205,7 @@ export component ResultsPanel inherits Rectangle {
 
                         Rectangle {
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             horizontal-stretch: 1;
                             background: dl_nom_touch.has-hover ? #1e40af : #2563eb;
                             border-radius: 6px;
@@ -225,6 +231,7 @@ export component ResultsPanel inherits Rectangle {
 
                         Rectangle {
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             horizontal-stretch: 1;
                             background: open_nom_res_touch.has-hover ? #e2e8f0 : #ffffff;
                             border-radius: 6px;
@@ -268,6 +275,7 @@ export component ResultsPanel inherits Rectangle {
                     HorizontalLayout {
                         alignment: space-between;
                         Text {
+                            vertical-alignment: center;
                             text: "CÉDULAS DE CUOTAS (SUA)";
                             font-size: 12px;
                             font-weight: 800;
@@ -277,6 +285,7 @@ export component ResultsPanel inherits Rectangle {
                             background: AppData.summary.has-cedulas_excel ? #dcfce7 : #f1f5f9;
                             border-radius: 6px;
                             height: 22px;
+                            cross-axis-self-alignment: center;
                             HorizontalLayout {
                                 padding-left: 8px;
                                 padding-right: 8px;
@@ -333,6 +342,7 @@ export component ResultsPanel inherits Rectangle {
 
                         Rectangle {
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             horizontal-stretch: 1;
                             background: dl_ced_touch.has-hover ? #0f766e : #0d9488;
                             border-radius: 6px;
@@ -358,6 +368,7 @@ export component ResultsPanel inherits Rectangle {
 
                         Rectangle {
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             horizontal-stretch: 1;
                             background: open_ced_res_touch.has-hover ? #e2e8f0 : #ffffff;
                             border-radius: 6px;
@@ -406,6 +417,7 @@ export component ResultsPanel inherits Rectangle {
                     Rectangle {
                         width: 20px;
                         height: 20px;
+                        cross-axis-self-alignment: center;
                         border-radius: 10px;
                         background: #fee2e2;
                         Text {
@@ -419,6 +431,7 @@ export component ResultsPanel inherits Rectangle {
                     }
 
                     Text {
+                        vertical-alignment: center;
                         text: "Archivos No Procesados o Rechazados (" + AppData.unprocessed_items.length + ")";
                         font-size: 15px;
                         font-weight: 800;
@@ -467,6 +480,7 @@ export component ResultsPanel inherits Rectangle {
                                     background: item.category == "NÓMINA" ? #dbeafe : #ccfbf1;
                                     border-radius: 4px;
                                     height: 22px;
+                                    cross-axis-self-alignment: center;
                                     HorizontalLayout {
                                         padding-left: 8px;
                                         padding-right: 8px;
@@ -481,6 +495,7 @@ export component ResultsPanel inherits Rectangle {
                                 }
 
                                 Text {
+                                    vertical-alignment: center;
                                     text: item.filename;
                                     font-size: 13px;
                                     font-weight: 700;
@@ -488,6 +503,7 @@ export component ResultsPanel inherits Rectangle {
                                 }
 
                                 if item.uuid != "" : Text {
+                                    vertical-alignment: center;
                                     text: "UUID: " + item.uuid;
                                     font-size: 11px;
                                     font-weight: 600;
@@ -498,6 +514,7 @@ export component ResultsPanel inherits Rectangle {
                             // Botón copiar error
                             Rectangle {
                                 height: 26px;
+                                cross-axis-self-alignment: center;
                                 background: copy_touch.has-hover ? #fed7aa : #ffedd5;
                                 border-radius: 4px;
 

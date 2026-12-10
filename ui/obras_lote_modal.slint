@@ -78,6 +78,7 @@ export component ObrasLoteModal inherits Rectangle {
                 Rectangle {
                     width: 28px;
                     height: 28px;
+                    cross-axis-self-alignment: center;
                     border-radius: 14px;
                     background: lote_cerrar.has-hover ? #fee2e2 : #f1f5f9;
                     Text {
@@ -181,6 +182,7 @@ export component ObrasLoteModal inherits Rectangle {
                             ComboBox {
                                 width: 140px;
                                 height: 28px;
+                                cross-axis-self-alignment: center;
                                 model: fila.acciones;
                                 current-value: fila.accion;
                                 enabled: !AppData.obras_lote_procesando;

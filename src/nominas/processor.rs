@@ -653,12 +653,12 @@ pub fn process_nominas(
             "Conectando a PostgreSQL y preparando guardado concurrente de nóminas...",
         );
 
-        let num_cpus = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
-        let pool_size = (num_cpus * 2).clamp(4, 32) as u32;
-
-        match crate::db::create_pool(pool_size) {
+        // Se usa el pool global (no se abre otro sobre el mismo archivo de la base local).
+        let pool = match crate::db::get_global_pool() {
+            Some(p) => Ok(p),
+            None => crate::db::reload_global_pool(0),
+        };
+        match pool {
             Ok(pool) => {
                 let cb = |done: usize, total: usize| {
                     progress_callback(
@@ -679,9 +679,20 @@ pub fn process_nominas(
                             db_stats.empleados_guardados
                         );
                         if !db_stats.errores.is_empty() {
-                            for err in db_stats.errores {
+                            for err in &db_stats.errores {
                                 log::warn!("Advertencia al guardar nóminas concurrentemente en BD: {}", err);
                             }
+                            // La interfaz debe mostrar el fallo: no basta con el log.
+                            let primeros = db_stats.errores.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+                            error_guardado = Some(if db_stats.nominas_guardadas == 0 {
+                                format!("No se guardó ninguna nómina: {primeros}")
+                            } else {
+                                format!(
+                                    "Se guardaron {} nóminas, pero {} no se pudieron guardar: {primeros}",
+                                    db_stats.nominas_guardadas,
+                                    db_stats.errores.len()
+                                )
+                            });
                         }
                     }
                     Err(e) => {

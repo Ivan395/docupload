@@ -40,6 +40,8 @@ pub struct CedulasProcessResult {
     pub invalid_count: usize,
     pub invalid_items: Vec<UnprocessedCedula>,
     pub excel_path: Option<PathBuf>,
+    /// Motivo por el que las cédulas no se guardaron (o no todas) en la base de datos; `None` si todo salió bien.
+    pub error_guardado: Option<String>,
 }
 
 pub fn get_employee_data(data: &str, patterns: &OCRPatterns) -> Vec<Employee> {
@@ -106,6 +108,7 @@ pub fn process_cedulas(
             invalid_count: 0,
             invalid_items: Vec::new(),
             excel_path: None,
+            error_guardado: None,
         });
     }
 
@@ -470,6 +473,7 @@ pub fn process_cedulas(
     }
 
     let mut generated_excel_path = None;
+    let mut error_guardado: Option<String> = None;
     if total_files > 0 {
         progress_callback(
             total_files,
@@ -561,17 +565,32 @@ pub fn process_cedulas(
                                 db_stats.empleados_guardados,
                                 db_stats.registros_obras_guardados
                             );
-                            for err in db_stats.errores {
+                            for err in &db_stats.errores {
                                 log::warn!("Advertencia al guardar cédula en BD: {}", err);
+                            }
+                            // La interfaz debe mostrar el fallo: no basta con el log.
+                            if !db_stats.errores.is_empty() {
+                                let primeros = db_stats.errores.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+                                error_guardado = Some(if db_stats.liquidaciones_guardadas == 0 {
+                                    format!("No se guardó ninguna liquidación: {primeros}")
+                                } else {
+                                    format!(
+                                        "Se guardaron {} liquidaciones, pero {} no se pudieron guardar: {primeros}",
+                                        db_stats.liquidaciones_guardadas,
+                                        db_stats.errores.len()
+                                    )
+                                });
                             }
                         }
                         Err(e) => {
                             log::error!("Error al guardar cédulas en PostgreSQL: {}", e);
+                            error_guardado = Some(format!("No se guardó ninguna liquidación: {e}"));
                         }
                     }
                 }
                 Err(e) => {
                     log::warn!("No se pudo conectar a PostgreSQL para guardar cédulas: {}", e);
+                    error_guardado = Some(format!("Sin conexión con la base de datos: {e}"));
                 }
             }
 
@@ -590,6 +609,7 @@ pub fn process_cedulas(
         invalid_count: invalid_items.len(),
         invalid_items,
         excel_path: generated_excel_path,
+        error_guardado,
     })
 }
 

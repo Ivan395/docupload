@@ -76,6 +76,7 @@ component AsigBoton inherits Rectangle {
             colorize: root.variante == 1 ? #ffffff : #475569;
             width: 14px;
             height: 14px;
+            cross-axis-self-alignment: center;
         }
 
         if root.texto != "" : Text {
@@ -147,6 +148,7 @@ component AsigObraPicker inherits Rectangle {
             colorize: #64748b;
             width: 12px;
             height: 12px;
+            cross-axis-self-alignment: center;
         }
     }
 
@@ -455,6 +457,7 @@ export component AsignacionEmpleadosView inherits FocusScope {
                         Rectangle {
                             width: 240px;
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             background: #f1f5f9;
 
                             Text {
@@ -471,6 +474,7 @@ export component AsignacionEmpleadosView inherits FocusScope {
                         for mes in AppData.asig_meses : Rectangle {
                             width: 120px;
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             background: #f1f5f9;
 
                             Text {
@@ -523,6 +527,7 @@ export component AsignacionEmpleadosView inherits FocusScope {
                                         colorize: #dc2626;
                                         width: 14px;
                                         height: 14px;
+                                        cross-axis-self-alignment: center;
                                     }
 
                                     if f.cedula_actualizada : Image {
@@ -530,6 +535,7 @@ export component AsignacionEmpleadosView inherits FocusScope {
                                         colorize: #000000;
                                         width: 13px;
                                         height: 13px;
+                                        cross-axis-self-alignment: center;
                                     }
                                 }
 
@@ -697,6 +703,7 @@ export component AsignacionEmpleadosView inherits FocusScope {
                                     for ch in c.obras : AsigChip {
                                         width: 300px;
                                         height: 30px;
+                                        cross-axis-self-alignment: center;
                                         texto: ch.numero + " · " + ch.dias + "/" + ch.tope + " d";
                                         color_idx: ch.color_idx;
                                         alerta: ch.dias > ch.tope;
@@ -760,6 +767,7 @@ export component AsignacionEmpleadosView inherits FocusScope {
                                     dias_nueva := SpinBox {
                                         width: 72px;
                                         height: 26px;
+                                        cross-axis-self-alignment: center;
                                         minimum: 0;
                                         maximum: obra_pick.seleccion >= 0 && obra_pick.seleccion < c.opciones.length ? c.opciones[obra_pick.seleccion].tope : 0;
                                         value: Math.min(c.disponibles - c.asignados > 0 ? c.disponibles - c.asignados : 0, self.maximum);

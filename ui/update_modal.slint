@@ -38,6 +38,7 @@ export component UpdateModal inherits Rectangle {
                     Rectangle {
                         width: 48px;
                         height: 48px;
+                        cross-axis-self-alignment: center;
                         border-radius: 24px;
                         background: #eff6ff;
                         border-width: 1px;
@@ -73,6 +74,7 @@ export component UpdateModal inherits Rectangle {
                 if !AppData.update_downloading : Rectangle {
                     width: 32px;
                     height: 32px;
+                    cross-axis-self-alignment: center;
                     border-radius: 16px;
                     background: close_touch.has-hover ? #f1f5f9 : transparent;
 
@@ -118,6 +120,7 @@ export component UpdateModal inherits Rectangle {
                         }
                         Rectangle {
                             height: 24px;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: #e2e8f0;
                             HorizontalLayout {
@@ -154,6 +157,7 @@ export component UpdateModal inherits Rectangle {
                         }
                         Rectangle {
                             height: 24px;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: #dcfce7;
                             border-width: 1px;
@@ -216,12 +220,14 @@ export component UpdateModal inherits Rectangle {
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
+                        vertical-alignment: center;
                         text: AppData.update_ready_to_install ? "✓ Descarga finalizada" : "Descargando actualización...";
                         font-size: 12px;
                         font-weight: 700;
                         color: AppData.update_ready_to_install ? #15803d : #1d4ed8;
                     }
                     Text {
+                        vertical-alignment: center;
                         text: AppData.update_status_msg != "" ? AppData.update_status_msg : AppData.update_progress_text;
                         font-size: 12px;
                         font-weight: 600;
@@ -252,6 +258,7 @@ export component UpdateModal inherits Rectangle {
                 // Botón Cancelar / Más tarde
                 if !AppData.update_downloading : Rectangle {
                     height: 40px;
+                    cross-axis-self-alignment: center;
                     border-radius: 8px;
                     background: btn_cancel.has-hover ? #f1f5f9 : transparent;
                     border-width: 1px;
@@ -279,6 +286,7 @@ export component UpdateModal inherits Rectangle {
                 // Botón Principal (Descargar / Instalar)
                 Rectangle {
                     height: 40px;
+                    cross-axis-self-alignment: center;
                     border-radius: 8px;
                     background: AppData.update_downloading || AppData.update_installing ? #94a3b8 : (AppData.update_ready_to_install ? (btn_primary.has-hover ? #15803d : #16a34a) : (btn_primary.has-hover ? #1d4ed8 : #2563eb));
 

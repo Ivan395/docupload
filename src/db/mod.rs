@@ -29,7 +29,7 @@ pub use calendario::*;
 pub use catalogos::*;
 pub use cedulas::{save_cedulas_to_db, CedulasDbStats};
 pub use client::{
-    cerrar_global_pool, create_client, create_pool, diagnose_postgres, get_global_pool, is_fallback_active,
+    cerrar_global_pool, create_client, create_pool, diagnose_postgres, get_global_pool, is_fallback_active, pool_global,
     reload_global_pool, set_global_pool, DbPool, PooledClient, PostgresDiagnosis,
 };
 pub use config::{get_active_config_path, DbConfig, DEFAULT_CONFIG_FILENAME};

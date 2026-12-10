@@ -174,7 +174,13 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
         let resultados = resp["resultados"].as_array().cloned().unwrap_or_default();
 
         // Filas que hay que volver a leer del servidor (el servidor no aceptó todo lo que mandamos).
-        let mut releer: BTreeSet<(String, Uuid)> = BTreeSet::new();
+        // Red fuera de la transacción local: las filas a releer se calculan con los resultados (sin tocar la base)
+        // y se descargan del servidor antes de abrir la escritura local. Si la descarga falla, nada queda a medias.
+        let releer = filas_a_releer(&entradas, &resultados);
+        let mut descargadas = Vec::with_capacity(releer.len());
+        for (t, id) in &releer {
+            descargadas.push((t.clone(), *id, leer_fila_servidor(pg, t, id).await?));
+        }
         let mut con = base.escritura.acquire().await?;
         let mut tx = con.begin().await?;
         sqlx::query("PRAGMA defer_foreign_keys = ON").execute(&mut *tx).await?;
@@ -202,15 +208,11 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
                     r.fusionados += 1;
                     if let Some(srv) = res["id_servidor"].as_str().and_then(|s| Uuid::parse_str(s).ok()) {
                         fusionar_local(&mut tx, tabla(&e.tabla)?, &e.id, &srv).await?;
-                        if res.get("campos_descartados").is_some() {
-                            releer.insert((e.tabla.clone(), srv));
-                        }
                     }
                 }
                 "rechazado" => {
                     r.rechazados += 1;
                     log::warn!("sync: cambio rechazado en {} {}: {}", e.tabla, e.id, mensaje.as_deref().unwrap_or(""));
-                    releer.insert((e.tabla.clone(), e.id));
                 }
                 "descartado" => {
                     if res["eliminar_local"].as_bool() == Some(true) {
@@ -218,13 +220,9 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
                             .bind(e.id)
                             .execute(&mut *tx)
                             .await?;
-                    } else {
-                        releer.insert((e.tabla.clone(), e.id));
                     }
                 }
-                "parcial" => {
-                    releer.insert((e.tabla.clone(), e.id));
-                }
+                "parcial" => {}
                 _ => {}
             }
             if let Some(v) = res.get("version").filter(|v| !v.is_null()) {
@@ -242,8 +240,8 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
                 .execute(&mut *tx)
                 .await?;
         }
-        for (t, id) in &releer {
-            releer_fila(&mut tx, pg, t, id).await?;
+        for (t, id, fila) in &descargadas {
+            aplicar_fila_releida(&mut tx, t, id, fila.as_ref()).await?;
         }
         if let Some(h) = resp["hlc_servidor"].as_str() {
             esquema::observar_hlc(&mut *tx, h).await?;
@@ -256,9 +254,35 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
     }
 }
 
-/// Deja la fila local igual a la del servidor (o la borra si en el servidor no existe).
-async fn releer_fila(con: &mut SqliteConnection, pg: &PgPool, t: &str, id: &Uuid) -> Resultado<()> {
-    let tb = tabla(t)?;
+/// Filas que el servidor no aceptó tal cual (o que cambió al fusionarse) y hay que releer para dejar la base local
+/// igual que el servidor. Se calcula solo con los resultados, antes de abrir la transacción local.
+fn filas_a_releer(entradas: &[Entrada], resultados: &[Value]) -> BTreeSet<(String, Uuid)> {
+    let nulo = Value::Null;
+    let mut releer = BTreeSet::new();
+    for (pos, e) in entradas.iter().enumerate() {
+        let res = resultados.iter().find(|x| x["i"].as_i64() == Some(pos as i64 + 1)).unwrap_or(&nulo);
+        match res["estado"].as_str().unwrap_or("error") {
+            "fusionado" => {
+                let srv = res["id_servidor"].as_str().and_then(|s| Uuid::parse_str(s).ok());
+                if let Some(srv) = srv.filter(|_| res.get("campos_descartados").is_some()) {
+                    releer.insert((e.tabla.clone(), srv));
+                }
+            }
+            "rechazado" | "parcial" => {
+                releer.insert((e.tabla.clone(), e.id));
+            }
+            "descartado" if res["eliminar_local"].as_bool() != Some(true) => {
+                releer.insert((e.tabla.clone(), e.id));
+            }
+            _ => {}
+        }
+    }
+    releer
+}
+
+/// Lee una fila del servidor (`None` si ya no existe). Hace red: no llamar con una transacción local abierta.
+async fn leer_fila_servidor(pg: &PgPool, t: &str, id: &Uuid) -> Resultado<Option<Value>> {
+    tabla(t)?;
     let fila: Option<Value> = crate::remoto::con_limite(
         "la relectura de una fila del servidor",
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT to_jsonb(t) FROM public.{} t WHERE t.id = $1", q(t))))
@@ -266,7 +290,13 @@ async fn releer_fila(con: &mut SqliteConnection, pg: &PgPool, t: &str, id: &Uuid
             .fetch_optional(pg),
     )
     .await?;
-    match fila.as_ref().and_then(Value::as_object) {
+    Ok(fila)
+}
+
+/// Deja la fila local igual a la del servidor (o la borra si en el servidor no existe). Solo escribe en local.
+async fn aplicar_fila_releida(con: &mut SqliteConnection, t: &str, id: &Uuid, fila: Option<&Value>) -> Resultado<()> {
+    let tb = tabla(t)?;
+    match fila.and_then(Value::as_object) {
         Some(obj) => upsert_fila(con, tb, obj).await?,
         None => {
             sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {} WHERE id = ?", q(t)))).bind(id).execute(&mut *con).await?;

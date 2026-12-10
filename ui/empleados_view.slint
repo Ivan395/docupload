@@ -36,6 +36,7 @@ export component EmpleadosView inherits Rectangle {
                     alignment: center;
 
                     Text {
+                        vertical-alignment: center;
                         text: "Padrón de Empleados";
                         font-size: 22px;
                         font-weight: 800;
@@ -44,6 +45,7 @@ export component EmpleadosView inherits Rectangle {
 
                     Rectangle {
                         height: 24px;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: #eff6ff;
                         border-width: 1px;
@@ -63,6 +65,7 @@ export component EmpleadosView inherits Rectangle {
 
                     if AppData.selected_cliente_rfc != "" : Rectangle {
                         height: 24px;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: #f1f5f9;
                         HorizontalLayout {
@@ -92,6 +95,7 @@ export component EmpleadosView inherits Rectangle {
                 // Botón Posibles duplicados (revisión y fusión)
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 8px;
                     background: btn_dup_emp.has-hover ? #fef3c7 : #ffffff;
                     border-width: 1px;
@@ -121,6 +125,7 @@ export component EmpleadosView inherits Rectangle {
                 // Botón Registrar Empleado
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 8px;
                     background: btn_new_emp.has-hover ? #1e40af : #1e3a8a;
 
@@ -179,6 +184,7 @@ export component EmpleadosView inherits Rectangle {
 
                     Rectangle {
                         height: 32px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: AppData.empleados_filter_active_only ? #ecfdf5 : #f8fafc;
                         border-width: 1px;
@@ -191,6 +197,7 @@ export component EmpleadosView inherits Rectangle {
                             alignment: center;
 
                             Text {
+                                vertical-alignment: center;
                                 text: AppData.empleados_filter_active_only ? "✓" : "○";
                                 font-size: 11px;
                                 font-weight: 800;
@@ -479,6 +486,7 @@ export component EmpleadosView inherits Rectangle {
                                                 alignment: center;
                                                 Rectangle {
                                                     height: 24px;
+                                                    cross-axis-self-alignment: center;
                                                     width: 124px;
                                                     border-radius: 12px;
                                                     background: emp.estado_es_baja ? #fef2f2 : #ecfdf5;
@@ -654,6 +662,7 @@ export component EmpleadosView inherits Rectangle {
                             Rectangle {
                                 width: 28px;
                                 height: 28px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 14px;
                                 background: close_emp_panel.has-hover ? #fee2e2 : transparent;
                                 Text {
@@ -850,7 +859,7 @@ export component EmpleadosView inherits Rectangle {
                             HorizontalLayout {
                                 padding: 8px;
                                 spacing: 6px;
-                                Text { text: "⚠"; font-size: 12px; color: #b91c1c; }
+                                Text { vertical-alignment: center; text: "⚠"; font-size: 12px; color: #b91c1c; }
                                 Text {
                                     text: AppData.emp_edit_cross_warning;
                                     font-size: 10px;
@@ -908,6 +917,7 @@ export component EmpleadosView inherits Rectangle {
 
                             Rectangle {
                                 height: 38px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 6px;
                                 background: emp_submit_ta.has-hover ? #1e40af : #1e3a8a;
                                 horizontal-stretch: 1;
