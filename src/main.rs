@@ -37,6 +37,7 @@
 // Comentario
 
 pub mod app_logger;
+pub mod fuentes_simbolos;
 pub mod conexion;
 pub mod sync_local;
 pub mod proteccion;
@@ -3886,6 +3887,8 @@ fn ensure_linux_desktop_integration() {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Antes de crear ventanas e hilos: Slint lee SLINT_FONT_PATH una sola vez.
+    fuentes_simbolos::registrar_respaldo_de_simbolos();
     std::panic::set_hook(Box::new(|info| {
         let hilo = std::thread::current().name().unwrap_or("sin nombre").to_string();
         let ubicacion = info
