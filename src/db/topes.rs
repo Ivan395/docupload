@@ -74,10 +74,11 @@ const SQL_TRAMOS_LOTE: &str = "SELECT rl.id, COALESCE(e.nombre, ''), rl.anio_per
      ORDER BY rl.id, d.fecha NULLS FIRST, d.id";
 
 /// Días de obra "antes" del lote, sumados por (reporte, obra) desde la foto JSON.
-/// El id de la obra sale como texto de la foto JSON; la capa de datos lo lee como `Uuid`.
+/// El id de la obra sale como texto de la foto JSON; la capa de datos lo lee como `Uuid`. Las fotos anteriores a la
+/// 0.6.11 guardan el arreglo de tramos como texto JSON (ver `SQL_FOTO_REPORTE`); el CASE las lee igual.
 const SQL_ASIGNADOS_ANTES: &str = "SELECT rc.id_reporte_liquidacion, t.value ->> 'id_registro_obra', \
      SUM(COALESCE(t.value ->> 'dias_registro_obra', 0)) \
-     FROM reportes_cambios rc, json_each(COALESCE(rc.antes -> '$.tramos', '[]')) t \
+     FROM reportes_cambios rc, json_each(CASE json_type(rc.antes, '$.tramos') WHEN 'text' THEN rc.antes ->> '$.tramos' ELSE COALESCE(rc.antes -> '$.tramos', '[]') END) t \
      WHERE rc.lote_id = $1 AND rc.id_reporte_liquidacion IS NOT NULL AND t.value ->> 'id_registro_obra' IS NOT NULL \
      GROUP BY 1, 2";
 
