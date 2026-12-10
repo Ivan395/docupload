@@ -33,6 +33,8 @@ const NOMBRE: &str = "PRUEBA ASIGNACION UNO";
 /// Folios SIROC válidos ('C' + 7 dígitos), vigentes en marzo 2026.
 const NUMERO_OBRA_1: &str = "C7000001";
 const NUMERO_OBRA_2: &str = "C7000002";
+/// RO de fondo (sin asignar) que hace existir el universo de marzo 2026 antes de guardar la cédula.
+const NUMERO_OBRA_BASE: &str = "C7000000";
 /// Tolerancia para comparar importes (pesos).
 const TOLERANCIA: f64 = 0.05;
 
@@ -307,6 +309,11 @@ fn exigir_sin_duplicados(client: &mut Client, d: &DatosTemporales, contexto: &st
 
 /// Escenario completo: asignar, dividir días, quitar, deshacer y revertir sin duplicar cuotas.
 fn escenario(pool: &DbPool, client: &mut Client, d: &DatosTemporales) -> Result<(), String> {
+    // Sin Registro de Obra del usuario el universo del reporte es vacío (D1): se crea una RO
+    // vigente todo marzo 2026 antes de guardar la cédula. No se asigna a ningún tramo, así que
+    // no altera las expectativas de obras asignadas de los pasos siguientes.
+    crear_obra(client, d, NUMERO_OBRA_BASE)?;
+
     // 1. Cédula sin obras: un reporte con un tramo sin obra de 3100
     guardar_cedula(pool, d)?;
     sync_reportes_liquidaciones_for_revision(client, d.id_revision)?;

@@ -58,7 +58,7 @@ const SQL_RESTAURAR_TRAMOS: &str = "INSERT INTO reportes_detalles_liquidaciones 
            dl.pd_pat, dl.pd_obr, dl.gmp_pat, dl.gmp_obr, dl.rt, dl.iv_pat, dl.iv_obr, dl.gps, \
            dl.patronal, dl.obrera, dl.subtotal, \
            unhex(replace(t.value ->> 'id_registro_obra', '-', '')), t.value ->> 'dias_registro_obra' \
-    FROM json_each($2, '$.tramos') t \
+    FROM json_each(CASE json_type($2, '$.tramos') WHEN 'text' THEN $2 ->> '$.tramos' ELSE $2 -> '$.tramos' END) t \
     JOIN reportes_liquidaciones rl ON rl.id = $1 \
     LEFT JOIN detalles_liquidaciones dl ON dl.id = (\
         SELECT x.id FROM detalles_liquidaciones x \
@@ -76,7 +76,10 @@ const SQL_RESTAURAR_MARCAS: &str = "UPDATE reportes_liquidaciones AS rl \
     WHERE rc.lote_id = $1 AND rc.id_reporte_liquidacion = rl.id";
 
 /// Subconsulta JSON que describe un reporte (`rl`) con sus tramos, incluyendo obra y días
-/// de registro de obra. Se usa como expresión correlacionada sobre `reportes_liquidaciones rl`.
+/// de registro de obra. El arreglo de tramos va envuelto en `json(...)`: en SQLite el resultado de una subconsulta
+/// pierde el subtipo JSON y `json_object` lo guardaría como texto (las fotos anteriores a la 0.6.11 lo tienen así;
+/// por eso `SQL_RESTAURAR_TRAMOS` y `topes::SQL_ASIGNADOS_ANTES` aceptan las dos formas).
+/// Se usa como expresión correlacionada sobre `reportes_liquidaciones rl`.
 /// Los UUID van como texto canónico y los booleanos como `true`/`false`, igual que las fotos que se
 /// guardaron en PostgreSQL (7.3).
 const SQL_FOTO_REPORTE: &str = "json_object(\
@@ -86,7 +89,7 @@ const SQL_FOTO_REPORTE: &str = "json_object(\
         'editado_usuario', json(CASE WHEN rl.editado_usuario THEN 'true' ELSE 'false' END), \
         'cedula_actualizada', json(CASE WHEN rl.cedula_actualizada THEN 'true' ELSE 'false' END)\
     ), \
-    'tramos', COALESCE((\
+    'tramos', json(COALESCE((\
         SELECT json_group_array(json_object(\
             'id', lower(substr(hex(d.id),1,8)||'-'||substr(hex(d.id),9,4)||'-'||substr(hex(d.id),13,4)||'-'||substr(hex(d.id),17,4)||'-'||substr(hex(d.id),21,12)), \
             'clave', d.clave, \
@@ -98,7 +101,7 @@ const SQL_FOTO_REPORTE: &str = "json_object(\
         ) ORDER BY d.fecha NULLS FIRST, d.id) \
         FROM reportes_detalles_liquidaciones d \
         WHERE d.id_reporte_liquidacion = rl.id\
-    ), json('[]'))\
+    ), '[]'))\
 )";
 
 /// Valida que la acción quepa en la columna `accion`.
@@ -430,7 +433,7 @@ mod tests {
 
     #[test]
     fn deshacer_restaura_desde_tramos_de_la_foto() {
-        assert!(SQL_RESTAURAR_TRAMOS.contains("json_each($2, '$.tramos')"));
+        assert!(SQL_RESTAURAR_TRAMOS.contains("json_type($2, '$.tramos')"));
         assert!(SQL_RESTAURAR_TRAMOS.contains("dl.subtotal"));
         assert!(SQL_RESTAURAR_TRAMOS.contains("t.value ->> 'id_registro_obra'"));
         assert!(SQL_RESTAURAR_MARCAS.contains("'$.reporte' ->> '$.editado_usuario'"));

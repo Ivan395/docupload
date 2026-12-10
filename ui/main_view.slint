@@ -261,9 +261,9 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Banner Informativo
+                    // Banner Informativo (el texto se parte en renglones en ventanas angostas)
                     Rectangle {
-                        height: 52px;
+                        min-height: 52px;
                         background: #ebf5ff;
                         border-radius: 10px;
                         border-width: 1px;
@@ -272,6 +272,8 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             padding-left: 18px;
                             padding-right: 18px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
                             spacing: 12px;
                             alignment: start;
 
@@ -298,6 +300,9 @@ export component MainWindow inherits Window {
                                 font-weight: 600;
                                 color: #1e3a8a;
                                 vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                wrap: word-wrap;
                             }
                         }
                     }

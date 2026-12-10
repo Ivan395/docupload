@@ -196,20 +196,7 @@ fn i4_obra_invalida_rechazada() {
         .expect("una obra válida debe crearse");
     assert!(!valida.id.is_empty(), "la obra creada debe devolver id");
 
-    // El CHECK de fechas aplica a filas nuevas aunque esté NOT VALID.
-    // Un error de SQL aborta la transacción, por eso se usa un savepoint.
-    let mut sp = tx.savepoint("i4_check_fechas").expect("savepoint");
-    let insert = sp.execute(
-        "INSERT INTO registros_obras
-            (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin, creado_usuario)
-         VALUES ($1, $2, 'C7000004', $3, $4, true)",
-        &[&rev, &rp, &fin, &inicio],
-    );
-    assert!(
-        insert.is_err(),
-        "el INSERT directo con fecha_fin < fecha_inicio debe fallar por chk_registros_obras_fechas"
-    );
-    sp.rollback().expect("revertir savepoint");
+    // En la base local no hay CHECK de fechas por diseño: lo valida `create_obra_tx` (probado arriba).
 
     tx.rollback().unwrap();
 }
@@ -435,6 +422,9 @@ fn i6_acortar_vigencia_mueve_fuera_de_periodo_y_ampliar_regresa() {
     tx.rollback().unwrap();
 }
 
+/// Universo del reporte (D1 = periodo ∩ obras): sin obras de usuario el universo es vacío; con
+/// obra y periodo acotado solo entra la intersección; ampliar el periodo o desactivar la obra
+/// recalcula el universo.
 #[test]
 #[ignore]
 fn i6b_universo_interseccion_periodo_y_obras() {
@@ -445,7 +435,8 @@ fn i6b_universo_interseccion_periodo_y_obras() {
     let liq_ene = crear_liquidacion(&mut tx, rp, emp, 2025, 1, "ENERO", d(2025, 1, 15), 30, 1000.0);
     let liq_mar = crear_liquidacion(&mut tx, rp, emp, 2025, 3, "MARZO", d(2025, 3, 15), 30, 1000.0);
 
-    // Revisión con periodo de todo 2025 y sin obras de usuario: enero y marzo están en el universo.
+    // (a) Sin obras de usuario el universo es vacío (D1): ni enero ni marzo quedan ACTIVO,
+    //     aunque la revisión tenga periodo de todo 2025.
     tx.execute(
         "UPDATE revisiones SET periodo_inicio = $2, periodo_fin = $3 WHERE id = $1",
         &[&rev, &d(2025, 1, 1), &d(2025, 12, 31)],
@@ -453,19 +444,29 @@ fn i6b_universo_interseccion_periodo_y_obras() {
     .expect("asignar periodo a la revisión de prueba");
 
     sync_reportes_liquidaciones_for_revision_tx(&mut tx, rev).expect("sync inicial");
-    assert_eq!(
+    assert_ne!(
+        estado_reporte_de_liquidacion(&mut tx, liq_ene).as_deref(),
+        Some("ACTIVO"),
+        "sin obras de usuario, enero no debe quedar ACTIVO"
+    );
+    assert_ne!(
         estado_reporte_de_liquidacion(&mut tx, liq_mar).as_deref(),
         Some("ACTIVO"),
-        "solo con periodo, marzo debe quedar ACTIVO"
+        "sin obras de usuario, marzo no debe quedar ACTIVO"
     );
 
-    // Obra de usuario solo en enero: el universo es periodo ∩ obras, así que marzo sale aunque esté en el periodo.
+    // (b) Obra de usuario enero-marzo con periodo solo de enero: el universo es periodo ∩ obras.
     let obra = create_obra_tx(
         &mut tx,
-        &item_obra("", rev, rp, "C7000007", Some(d(2025, 1, 1)), Some(d(2025, 1, 31))),
+        &item_obra("", rev, rp, "C7000007", Some(d(2025, 1, 1)), Some(d(2025, 3, 31))),
     )
     .expect("crear obra de prueba");
     let id_obra: Uuid = obra.id.parse().expect("id de obra");
+    tx.execute(
+        "UPDATE revisiones SET periodo_inicio = $2, periodo_fin = $3 WHERE id = $1",
+        &[&rev, &d(2025, 1, 1), &d(2025, 1, 31)],
+    )
+    .expect("acotar periodo de la revisión a enero");
 
     resincronizar_universo_tx(&mut tx, rev).expect("resincronizar universo");
     assert_eq!(
@@ -473,19 +474,32 @@ fn i6b_universo_interseccion_periodo_y_obras() {
         Some("ACTIVO"),
         "enero debe quedar ACTIVO (dentro del periodo y de la obra)"
     );
-    assert_eq!(
+    assert_ne!(
         estado_reporte_de_liquidacion(&mut tx, liq_mar).as_deref(),
-        Some("FUERA_PERIODO"),
-        "marzo está en el periodo pero fuera de la obra: debe quedar FUERA_PERIODO"
+        Some("ACTIVO"),
+        "marzo está en la obra pero fuera del periodo: no debe quedar ACTIVO"
     );
 
-    // Sin obras de usuario activas: el universo es solo el periodo, así que marzo regresa a ACTIVO.
-    // `desactivar_obra_tx` ya resincroniza el universo internamente.
-    desactivar_obra_tx(&mut tx, id_obra).expect("desactivar obra de prueba");
+    // (c) Ampliar el periodo a todo 2025: marzo pasa a estar dentro del periodo y de la obra.
+    tx.execute(
+        "UPDATE revisiones SET periodo_inicio = $2, periodo_fin = $3 WHERE id = $1",
+        &[&rev, &d(2025, 1, 1), &d(2025, 12, 31)],
+    )
+    .expect("ampliar periodo de la revisión a 2025");
+    resincronizar_universo_tx(&mut tx, rev).expect("resincronizar tras ampliar periodo");
     assert_eq!(
         estado_reporte_de_liquidacion(&mut tx, liq_mar).as_deref(),
         Some("ACTIVO"),
-        "sin obras, marzo debe volver a ACTIVO por el periodo"
+        "con periodo ampliado, marzo debe quedar ACTIVO"
+    );
+
+    // (d) Desactivar la obra: sin obras el universo vuelve a vacío y marzo deja de estar ACTIVO.
+    // `desactivar_obra_tx` ya resincroniza el universo internamente.
+    desactivar_obra_tx(&mut tx, id_obra).expect("desactivar obra de prueba");
+    assert_ne!(
+        estado_reporte_de_liquidacion(&mut tx, liq_mar).as_deref(),
+        Some("ACTIVO"),
+        "sin obras activas, marzo ya no debe estar ACTIVO"
     );
 
     tx.rollback().unwrap();

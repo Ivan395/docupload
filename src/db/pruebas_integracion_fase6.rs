@@ -482,6 +482,9 @@ fn escenario_fusion(pool: &DbPool, client: &mut Client, d: &DatosTemporales) -> 
 
 /// El mismo NSS en MARZO y ABRIL produce un solo empleado y dos liquidaciones.
 fn escenario_mismo_nss(pool: &DbPool, client: &mut Client, d: &DatosTemporales) -> Result<(), String> {
+    // Sin Registro de Obra del usuario el universo es vacío (D1): una RO vigente marzo-abril 2026
+    // cubre los dos meses del lote y hace que se generen los dos reportes.
+    crear_obra(client, d, &numero_obra_unico(), "2026-04-30")?;
     let (negocios, archivos) = lote_dos_meses(d, "ZZ_F6_NSS_MARZO.pdf", "ZZ_F6_NSS_ABRIL.pdf");
     guardar_ok(pool, d, &negocios, &archivos)?;
 
