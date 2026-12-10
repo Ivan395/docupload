@@ -8501,6 +8501,9 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Abre maximizada: el tamaño preferido (1440×900 lógicos) al 125 % de Windows son 1800×1125 px, más que una
+    // pantalla de 1920×1080; la ventana quedaba con la orilla derecha y la barra de estado fuera de la pantalla.
+    main_window.window().set_maximized(true);
     let resultado = main_window.run();
     // Cerrar la base antes de salir: un hilo de sqlx que la libera durante la salida del proceso puede fallar.
     crate::db::cerrar_global_pool();
