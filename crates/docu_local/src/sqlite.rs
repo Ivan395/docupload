@@ -219,6 +219,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn abre_rutas_con_caracteres_de_url() {
         let dir = tempfile::tempdir().unwrap();
+        // Windows no admite `?` en un nombre de carpeta: allá el `?` llega con el prefijo verbatim `\\?\`.
+        #[cfg(windows)]
+        let ruta = {
+            let carpeta = dir.path().join("a#b%20");
+            std::fs::create_dir_all(&carpeta).unwrap();
+            let canonica = std::fs::canonicalize(&carpeta).unwrap();
+            assert!(canonica.to_string_lossy().starts_with(r"\\?\"), "se esperaba una ruta verbatim");
+            canonica.join("docupload.db")
+        };
+        #[cfg(not(windows))]
         let ruta = dir.path().join("a?b#c%20").join("docupload.db");
         std::fs::create_dir_all(ruta.parent().unwrap()).unwrap();
         let base = BaseLocal::abrir(&ruta, &llave(9), true).await.unwrap();
