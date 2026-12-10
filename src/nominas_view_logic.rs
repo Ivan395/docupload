@@ -630,25 +630,23 @@ pub fn sync_and_load_nominas_data(
         }
     };
 
+    // Motivo por el que el reporte de nóminas de la revisión podría quedar vacío
+    // (obras o días asignados que faltan). Vacío si no aplica.
+    let mut motivo_vacio = String::new();
     if let AlcanceNominas::Revision(id_rev) = alcance {
         if let Err(e) = crate::db::nominas_reporte::sync_reportes_nominas_revision(&mut client, id_rev) {
             log::warn!("No se pudo sincronizar el reporte de nóminas: {}", e);
         }
-        let tiene_obras = client
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM registros_obras
-                    WHERE id_revision = $1 AND COALESCE(creado_usuario, false) AND activa)",
-                &[&id_rev],
-            )
-            .map(|r| r.get::<_, bool>(0))
-            .unwrap_or(true);
-        if !tiene_obras {
-            crate::show_toast_message(
-                ui,
-                "Captura registros de obra en la revisión para ver nóminas: sin obras no hay nóminas en alcance.",
-            );
+        motivo_vacio = crate::db::nominas_reporte::diagnosticar_alcance_nominas(&mut client, id_rev)
+            .ok()
+            .and_then(|d| d.motivo_sin_nominas())
+            .unwrap_or_default();
+        if !motivo_vacio.is_empty() {
+            crate::show_toast_message(ui, &motivo_vacio);
         }
     }
+    ui.global::<AppData>()
+        .set_nominas_view_motivo_vacio(motivo_vacio.as_str().into());
 
     let rows = fetch_nominas_reporte(&mut client, alcance)?;
     let totales_rp = fetch_totales_dias_cedula_por_registro_patronal(&mut client, alcance)
