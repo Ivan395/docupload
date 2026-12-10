@@ -19,6 +19,7 @@ export component RevisionesView inherits Rectangle {
             // Botón Volver a Registros Patronales
             Rectangle {
                 height: 26px;
+                cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: btn_back_rp.has-hover ? #e2e8f0 : #f1f5f9;
                 border-width: 1px;
@@ -40,6 +41,7 @@ export component RevisionesView inherits Rectangle {
             // Badge RP
             Rectangle {
                 height: 26px;
+                cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: AppData.selected_rp_is_valid_structure ? #eff6ff : #fee2e2;
                 border-width: 1px;
@@ -70,6 +72,7 @@ export component RevisionesView inherits Rectangle {
             // Badge Cliente & RFC
             Rectangle {
                 height: 26px;
+                cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #f8fafc;
                 border-width: 1px;
@@ -92,6 +95,7 @@ export component RevisionesView inherits Rectangle {
             // Badge Vía Corrección Patronal
             Rectangle {
                 height: 26px;
+                cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #ecfdf5;
                 border-width: 1px;
@@ -115,19 +119,25 @@ export component RevisionesView inherits Rectangle {
         // 2. Header Superior: Título y Acciones
         HorizontalLayout {
             alignment: space-between;
+            spacing: 16px;
 
+            // El título cede espacio (con elipsis) antes que los botones, que no deben salirse de la ventana
             VerticalLayout {
                 spacing: 4px;
+                horizontal-stretch: 1;
+                min-width: 0px;
                 Text {
                     text: "Revisiones Patronales IMSS";
                     font-size: 22px;
                     font-weight: 800;
                     color: #0f172a;
+                    overflow: elide;
                 }
                 Text {
                     text: "Control de correcciones patronales, seguimiento de plazos IMSS, prórrogas y vinculación con obras.";
                     font-size: 12px;
                     color: #64748b;
+                    overflow: elide;
                 }
             }
 
@@ -139,6 +149,7 @@ export component RevisionesView inherits Rectangle {
                 // Botón Cargar Nóminas (a nivel Registro Patronal)
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_load_nominas_rev.has-hover ? #1d4ed8 : #1e40af;
 
@@ -166,6 +177,7 @@ export component RevisionesView inherits Rectangle {
                 // Botón Cargar Cédulas de Cuotas
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_load_cedulas_rev.has-hover ? #1d4ed8 : #1e40af;
 
@@ -193,6 +205,7 @@ export component RevisionesView inherits Rectangle {
                 // Botón + Nueva Revisión (F7)
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: !AppData.selected_rp_is_valid_structure ? #94a3b8 : (btn_new_rev.has-hover ? #1d4ed8 : #1e3a8a);
 
@@ -211,6 +224,7 @@ export component RevisionesView inherits Rectangle {
                         }
                         Rectangle {
                             height: 18px;
+                            cross-axis-self-alignment: center;
                             border-radius: 3px;
                             background: !AppData.selected_rp_is_valid_structure ? #64748b : #2563eb;
                             HorizontalLayout {
@@ -230,6 +244,7 @@ export component RevisionesView inherits Rectangle {
                 // Alta masiva de revisiones (ADD-03)
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: !AppData.selected_rp_is_valid_structure ? #94a3b8 : (btn_lote_rev.has-hover ? #1d4ed8 : #1e3a8a);
 
@@ -293,6 +308,7 @@ export component RevisionesView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 72px;
+                cross-axis-self-alignment: center;
                 border-radius: 8px;
                 background: #ffffff;
                 border-width: 1px;
@@ -323,6 +339,7 @@ export component RevisionesView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 72px;
+                cross-axis-self-alignment: center;
                 border-radius: 8px;
                 background: #ffffff;
                 border-width: 1px;
@@ -353,6 +370,7 @@ export component RevisionesView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 72px;
+                cross-axis-self-alignment: center;
                 border-radius: 8px;
                 background: #ffffff;
                 border-width: 1px;
@@ -383,6 +401,7 @@ export component RevisionesView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 72px;
+                cross-axis-self-alignment: center;
                 border-radius: 8px;
                 background: #ffffff;
                 border-width: 1px;
@@ -421,8 +440,11 @@ export component RevisionesView inherits Rectangle {
 
                 // Buscador
                 Rectangle {
-                    width: 320px;
+                    // Se angosta en ventanas chicas para que el orden y DESC no se salgan por la derecha
+                    preferred-width: 320px;
+                    min-width: 200px;
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: #ffffff;
                     border-width: 1px;
@@ -442,6 +464,7 @@ export component RevisionesView inherits Rectangle {
                         }
                         Rectangle {
                             height: 18px;
+                            cross-axis-self-alignment: center;
                             border-radius: 3px;
                             background: #f1f5f9;
                             HorizontalLayout {
@@ -456,6 +479,7 @@ export component RevisionesView inherits Rectangle {
                 // Filtro: Todos
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: AppData.revisiones_filter_tab == 0 ? #1e3a8a : #ffffff;
                     border-width: 1px;
@@ -480,6 +504,7 @@ export component RevisionesView inherits Rectangle {
                 // Filtro: En Proceso
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: AppData.revisiones_filter_tab == 1 ? #1e3a8a : #ffffff;
                     border-width: 1px;
@@ -504,6 +529,7 @@ export component RevisionesView inherits Rectangle {
                 // Filtro: Aprobadas IMSS
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: AppData.revisiones_filter_tab == 2 ? #1e3a8a : #ffffff;
                     border-width: 1px;
@@ -528,6 +554,7 @@ export component RevisionesView inherits Rectangle {
                 // Filtro: Con Prórroga
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: AppData.revisiones_filter_tab == 3 ? #1e3a8a : #ffffff;
                     border-width: 1px;
@@ -559,7 +586,8 @@ export component RevisionesView inherits Rectangle {
                 Text { text: "⇅ Ordenar por:"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
 
                 cb_sort_rev := ComboBox {
-                    width: 215px;
+                    preferred-width: 215px;
+                    min-width: 160px;
                     height: 32px;
                     model: AppData.revisiones_sort_options;
                     current-value <=> AppData.revisiones_sort_field;
@@ -660,6 +688,7 @@ export component RevisionesView inherits Rectangle {
                                 Rectangle {
                                     width: 44px;
                                     height: 44px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 8px;
                                     background: #eff6ff;
                                     border-width: 1px;
@@ -688,6 +717,7 @@ export component RevisionesView inherits Rectangle {
                                         // Badge Folio
                                         Rectangle {
                                             height: 22px;
+                                            cross-axis-self-alignment: center;
                                             border-radius: 4px;
                                             background: #eff6ff;
                                             border-width: 1px;
@@ -708,6 +738,7 @@ export component RevisionesView inherits Rectangle {
                                         // Badge ID DB
                                         Rectangle {
                                             height: 22px;
+                                            cross-axis-self-alignment: center;
                                             border-radius: 4px;
                                             background: #f1f5f9;
                                             HorizontalLayout {
@@ -734,6 +765,7 @@ export component RevisionesView inherits Rectangle {
                                 // Estatus Usuario
                                 Rectangle {
                                     height: 28px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 14px;
                                     background: rev.estatus == "APROBADA POR EMPRESA" ? #dcfce7 : (rev.estatus == "RECHAZADA" ? #fee2e2 : #ede9fe);
                                     border-width: 1px;
@@ -754,6 +786,7 @@ export component RevisionesView inherits Rectangle {
                                 // Estatus IMSS
                                 Rectangle {
                                     height: 28px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 14px;
                                     background: rev.aprobada_imss ? #064e3b : #0f172a;
                                     HorizontalLayout {
@@ -962,6 +995,7 @@ export component RevisionesView inherits Rectangle {
                             // Botón: Ver Registros de Obras
                             Rectangle {
                                 height: 34px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 6px;
                                 background: btn_obras.has-hover ? #065f46 : #064e3b;
 
@@ -991,6 +1025,7 @@ export component RevisionesView inherits Rectangle {
                             // Botón: Editar
                             Rectangle {
                                 height: 34px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 6px;
                                 background: btn_edit_rev.has-hover ? #eff6ff : #ffffff;
                                 border-width: 1px;
@@ -1022,6 +1057,7 @@ export component RevisionesView inherits Rectangle {
                             // Botón: Eliminar
                             Rectangle {
                                 height: 34px;
+                                cross-axis-self-alignment: center;
                                 width: 36px;
                                 border-radius: 6px;
                                 background: btn_del_rev.has-hover ? #fef2f2 : #ffffff;
@@ -1131,6 +1167,7 @@ export component RevisionesView inherits Rectangle {
                         Rectangle {
                             width: 26px;
                             height: 26px;
+                            cross-axis-self-alignment: center;
                             border-radius: 13px;
                             background: btn_close_rev.has-hover ? #fee2e2 : #f1f5f9;
                             Text {
@@ -1420,6 +1457,7 @@ export component RevisionesView inherits Rectangle {
                                 // Toggle Button ¿Pidió Prórroga?
                                 Rectangle {
                                     height: 26px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 6px;
                                     background: AppData.rev_form_pidio_prorroga ? #ede9fe : #f1f5f9;
                                     border-width: 1px;
@@ -1496,6 +1534,7 @@ export component RevisionesView inherits Rectangle {
                         // Botón Cancelar
                         btn_cancel_rev_box := FocusScope {
                             height: 32px;
+                            cross-axis-self-alignment: center;
                             key-pressed(event) => {
                                 if (event.text == Key.Return) {
                                     AppLogic.close_revision_dialog();
@@ -1535,6 +1574,7 @@ export component RevisionesView inherits Rectangle {
                         // Botón Guardar
                         btn_submit_rev_box := FocusScope {
                             height: 32px;
+                            cross-axis-self-alignment: center;
                             key-pressed(event) => {
                                 if (event.text == Key.Return) {
                                     AppLogic.submit_revision(
@@ -1650,6 +1690,7 @@ export component RevisionesView inherits Rectangle {
                     Rectangle {
                         width: 44px;
                         height: 44px;
+                        cross-axis-self-alignment: center;
                         border-radius: 22px;
                         background: #fef2f2;
                         border-width: 1px;
@@ -1712,6 +1753,7 @@ export component RevisionesView inherits Rectangle {
                     // Cancelar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_del.has-hover ? #f1f5f9 : #ffffff;
                         border-width: 1px;
@@ -1739,6 +1781,7 @@ export component RevisionesView inherits Rectangle {
                     // Sí, Eliminar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_confirm_del.has-hover ? #b91c1c : #dc2626;
 
@@ -1808,6 +1851,7 @@ export component RevisionesView inherits Rectangle {
                         Rectangle {
                             width: 36px;
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: #eff6ff;
                             Text {
@@ -1837,6 +1881,7 @@ export component RevisionesView inherits Rectangle {
                     Rectangle {
                         width: 30px;
                         height: 30px;
+                        cross-axis-self-alignment: center;
                         border-radius: 15px;
                         background: btn_close_source_modal.has-hover ? #f1f5f9 : transparent;
 
@@ -1873,6 +1918,7 @@ export component RevisionesView inherits Rectangle {
                         Rectangle {
                             width: 44px;
                             height: 44px;
+                            cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: #dbeafe;
                             Text {
@@ -1935,6 +1981,7 @@ export component RevisionesView inherits Rectangle {
                         Rectangle {
                             width: 44px;
                             height: 44px;
+                            cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: #d1fae5;
                             Text {
@@ -1985,6 +2032,7 @@ export component RevisionesView inherits Rectangle {
                     alignment: end;
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_source.has-hover ? #f1f5f9 : #ffffff;
                         border-width: 1px;
@@ -2048,6 +2096,7 @@ export component RevisionesView inherits Rectangle {
                         Rectangle {
                             width: 36px;
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: #eff6ff;
                             Text {
@@ -2077,6 +2126,7 @@ export component RevisionesView inherits Rectangle {
                     Rectangle {
                         width: 30px;
                         height: 30px;
+                        cross-axis-self-alignment: center;
                         border-radius: 15px;
                         background: btn_close_source_modal_nom.has-hover ? #f1f5f9 : transparent;
 
@@ -2113,6 +2163,7 @@ export component RevisionesView inherits Rectangle {
                         Rectangle {
                             width: 44px;
                             height: 44px;
+                            cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: #dbeafe;
                             Text {
@@ -2175,6 +2226,7 @@ export component RevisionesView inherits Rectangle {
                         Rectangle {
                             width: 44px;
                             height: 44px;
+                            cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: #d1fae5;
                             Text {
@@ -2225,6 +2277,7 @@ export component RevisionesView inherits Rectangle {
                     alignment: end;
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_source_nom.has-hover ? #f1f5f9 : #ffffff;
                         border-width: 1px;

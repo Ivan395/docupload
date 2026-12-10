@@ -112,7 +112,8 @@ export component NominasView inherits Rectangle {
     in property <length> table_w: AppData.window_width - 40px;
     in property <bool> wide: self.table_w >= 1500px;
     in property <bool> medium: self.table_w >= 1250px;
-    in property <bool> narrow: self.table_w >= 1020px;
+    // 1100 px: con menos, los filtros completos (etiquetas, "Solo sin cédula") no caben en la barra
+    in property <bool> narrow: self.table_w >= 1100px;
 
     VerticalLayout {
         padding: 20px;
@@ -126,6 +127,7 @@ export component NominasView inherits Rectangle {
             VerticalLayout {
                 spacing: 4px;
                 horizontal-stretch: 1;
+                min-width: 0px;
 
                 HorizontalLayout {
                     spacing: 10px;
@@ -143,6 +145,8 @@ export component NominasView inherits Rectangle {
                         font-weight: 800;
                         color: #0f172a;
                         vertical-alignment: center;
+                        // El título nunca se recorta: ceden primero los dos chips de la derecha
+                        min-width: self.preferred-width;
                     }
 
                     Rectangle {
@@ -163,6 +167,7 @@ export component NominasView inherits Rectangle {
                                 font-weight: 700;
                                 color: #1d4ed8;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
                     }
@@ -188,6 +193,7 @@ export component NominasView inherits Rectangle {
                                 font-weight: 700;
                                 color: #92400e;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
                     }
@@ -209,6 +215,7 @@ export component NominasView inherits Rectangle {
                 // Botón Detector de Nóminas Faltantes
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     width: 220px;
                     border-radius: 6px;
                     background: btn_falt.has-hover ? #d97706 : #f59e0b;
@@ -234,6 +241,7 @@ export component NominasView inherits Rectangle {
 
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     width: 168px;
                     border-radius: 6px;
                     background: btn_excel.has-hover ? #15803d : #16a34a;
@@ -291,6 +299,7 @@ export component NominasView inherits Rectangle {
                     min-width: 190px;
                     max-width: 420px;
                     height: 34px;
+                    cross-axis-self-alignment: center;
                     placeholder-text: "🔍  Buscar por nombre, NSS, RFC/CURP o periodo...";
                     text: AppData.nominas_search_query;
                     edited => { AppLogic.nominas_set_search(self.text); }
@@ -299,6 +308,7 @@ export component NominasView inherits Rectangle {
                 Rectangle {
                     width: 36px;
                     height: 34px;
+                    cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_clear.has-hover ? #fee2e2 : #fef2f2;
                     border-width: 1px;
@@ -364,7 +374,7 @@ export component NominasView inherits Rectangle {
                     background: AppData.nominas_only_sin_cedula ? #fef3c7 : #f8fafc;
                     border-width: 1px;
                     border-color: AppData.nominas_only_sin_cedula ? #f59e0b : #e2e8f0;
-                    y: (parent.height - self.height) / 2;
+                    cross-axis-self-alignment: center;
 
                     HorizontalLayout {
                         padding-left: 10px;
@@ -399,6 +409,7 @@ export component NominasView inherits Rectangle {
                 // comparar sin salir de la vista.
                 Rectangle {
                     height: 34px;
+                    cross-axis-self-alignment: center;
                     width: root.narrow ? 176px : 116px;
                     border-radius: 6px;
                     background: btn_detalle.has-hover ? #dbeafe : #eff6ff;
@@ -752,6 +763,7 @@ export component NominasView inherits Rectangle {
 
                         for t in AppData.nominas_totales_por_mes : Rectangle {
                             height: 24px;
+                            cross-axis-self-alignment: center;
                             border-radius: 5px;
                             background: #ffffff;
                             border-width: 1px;
@@ -796,6 +808,7 @@ export component NominasView inherits Rectangle {
 
                         Rectangle {
                             height: 30px;
+                            cross-axis-self-alignment: center;
                             width: 34px;
                             border-radius: 6px;
                             background: prev.has-hover && AppData.nominas_page_current > 1 ? #eff6ff : #f8fafc;
@@ -828,6 +841,7 @@ export component NominasView inherits Rectangle {
 
                         Rectangle {
                             height: 30px;
+                            cross-axis-self-alignment: center;
                             width: 34px;
                             border-radius: 6px;
                             background: next.has-hover && AppData.nominas_page_current < AppData.nominas_page_total ? #eff6ff : #f8fafc;
@@ -900,6 +914,7 @@ export component NominasView inherits Rectangle {
                     Rectangle {
                         width: 32px;
                         height: 32px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: close.has-hover ? #fee2e2 : #f8fafc;
                         border-width: 1px;
@@ -978,6 +993,7 @@ export component NominasView inherits Rectangle {
                     alignment: space-between;
 
                     Text {
+                        vertical-alignment: center;
                         text: "Solo percepciones; las deducciones no se incluyen en este reporte.";
                         font-size: 11px;
                         color: #94a3b8;
@@ -985,6 +1001,7 @@ export component NominasView inherits Rectangle {
 
                     Rectangle {
                         height: 32px;
+                        cross-axis-self-alignment: center;
                         width: 210px;
                         border-radius: 6px;
                         background: #f0fdf4;
@@ -1048,6 +1065,7 @@ export component NominasView inherits Rectangle {
                     Rectangle {
                         width: 32px;
                         height: 32px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: close_ed.has-hover ? #fee2e2 : #f8fafc;
                         border-width: 1px;
@@ -1198,6 +1216,7 @@ export component NominasView inherits Rectangle {
                                 LineEdit {
                                     width: 130px;
                                     height: 28px;
+                                    cross-axis-self-alignment: center;
                                     text: cp.importe_actual_str;
                                     enabled: !AppData.nominas_edit_is_baja;
                                     edited(val) => { AppLogic.nominas_edit_update_concepto(idx, val); }
@@ -1221,6 +1240,7 @@ export component NominasView inherits Rectangle {
 
                         Rectangle {
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             width: 100px;
                             border-radius: 6px;
                             background: btn_c_can.has-hover ? #f1f5f9 : #f8fafc;
@@ -1243,6 +1263,7 @@ export component NominasView inherits Rectangle {
 
                         Rectangle {
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             width: 140px;
                             border-radius: 6px;
                             background: AppData.nominas_edit_is_baja ? #cbd5e1 : (btn_c_save.has-hover ? #1d4ed8 : #2563eb);
@@ -1314,6 +1335,7 @@ export component NominasView inherits Rectangle {
                     Rectangle {
                         width: 32px;
                         height: 32px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: close_cp.has-hover ? #fee2e2 : #f8fafc;
                         border-width: 1px;
@@ -1355,6 +1377,7 @@ export component NominasView inherits Rectangle {
                         ComboBox {
                             horizontal-stretch: 1;
                             height: 32px;
+                            cross-axis-self-alignment: center;
                             model: AppData.nominas_copy_template_labels;
                             current-index <=> AppData.nominas_copy_selected_template_idx;
                             selected(idx) => { AppLogic.nominas_copy_select_template(self.current-index); }
@@ -1488,6 +1511,7 @@ export component NominasView inherits Rectangle {
                                 LineEdit {
                                     width: 130px;
                                     height: 28px;
+                                    cross-axis-self-alignment: center;
                                     text: cp.importe_actual_str;
                                     edited(val) => { AppLogic.nominas_copy_update_concepto(idx, val); }
                                 }
@@ -1510,6 +1534,7 @@ export component NominasView inherits Rectangle {
 
                         Rectangle {
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             width: 100px;
                             border-radius: 6px;
                             background: btn_cp_can.has-hover ? #f1f5f9 : #f8fafc;
@@ -1532,6 +1557,7 @@ export component NominasView inherits Rectangle {
 
                         Rectangle {
                             height: 36px;
+                            cross-axis-self-alignment: center;
                             width: 180px;
                             border-radius: 6px;
                             background: btn_cp_submit.has-hover ? #15803d : #16a34a;
@@ -1600,6 +1626,7 @@ export component NominasView inherits Rectangle {
                     Rectangle {
                         width: 32px;
                         height: 32px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: close_fl.has-hover ? #fee2e2 : #f8fafc;
                         border-width: 1px;
@@ -1637,6 +1664,7 @@ export component NominasView inherits Rectangle {
                         Rectangle {
                             width: 150px;
                             height: 32px;
+                            cross-axis-self-alignment: center;
                             border-radius: 6px;
                             background: btn_sel_all.has-hover ? #e2e8f0 : #f1f5f9;
                             border-width: 1px;
@@ -1679,6 +1707,7 @@ export component NominasView inherits Rectangle {
                         // Botón Creación Masiva
                         Rectangle {
                             height: 34px;
+                            cross-axis-self-alignment: center;
                             width: 260px;
                             border-radius: 6px;
                             background: AppData.nominas_faltantes_selected_count > 0 ? (btn_bulk.has-hover ? #1d4ed8 : #2563eb) : #cbd5e1;
@@ -1879,6 +1908,7 @@ export component NominasView inherits Rectangle {
 
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         width: 110px;
                         border-radius: 6px;
                         background: btn_f_close.has-hover ? #f1f5f9 : #ffffff;

@@ -20,6 +20,7 @@ export component ClientesView inherits Rectangle {
                     spacing: 10px;
                     alignment: start;
                     Text {
+                        vertical-alignment: center;
                         text: "Catálogo de Clientes";
                         font-size: 22px;
                         font-weight: 800;
@@ -61,6 +62,7 @@ export component ClientesView inherits Rectangle {
                 Rectangle {
                     width: 260px;
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 8px;
                     background: #ffffff;
                     border-width: 1px;
@@ -85,6 +87,7 @@ export component ClientesView inherits Rectangle {
                 // Botón + Nuevo Cliente
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 8px;
                     background: new_cli_btn.has-hover ? #1e40af : #1e3a8a;
 
@@ -160,6 +163,7 @@ export component ClientesView inherits Rectangle {
 
                             Rectangle {
                                 height: 36px;
+                                cross-axis-self-alignment: center;
                                 width: 160px;
                                 border-radius: 6px;
                                 background: #dc2626;
@@ -237,6 +241,7 @@ export component ClientesView inherits Rectangle {
                                 // ID Badge
                                 Rectangle {
                                     height: 24px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: #f1f5f9;
                                     HorizontalLayout {
@@ -255,6 +260,7 @@ export component ClientesView inherits Rectangle {
                                 // Status Badge
                                 Rectangle {
                                     height: 24px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 12px;
                                     background: cli.has_ingested_data ? #ecfdf5 : #fffbeb;
                                     border-width: 1px;
@@ -291,6 +297,7 @@ export component ClientesView inherits Rectangle {
                                 // Botón Editar Datos (Habilitado para todos los clientes)
                                 Rectangle {
                                     height: 30px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 6px;
                                     background: edit_touch.has-hover ? #eff6ff : #ffffff;
                                     border-width: 1px;
@@ -327,6 +334,7 @@ export component ClientesView inherits Rectangle {
                                 // Botón Eliminar Cliente
                                 Rectangle {
                                     height: 30px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 6px;
                                     background: del_cli_touch.has-hover ? #fee2e2 : #ffffff;
                                     border-width: 1px;
@@ -440,6 +448,7 @@ export component ClientesView inherits Rectangle {
                             // Registros Patronales Badge
                             Rectangle {
                                 height: 38px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 8px;
                                 background: #eff6ff;
                                 border-width: 1px;
@@ -466,6 +475,7 @@ export component ClientesView inherits Rectangle {
                             // Empleados Activos Badge
                             Rectangle {
                                 height: 38px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 8px;
                                 background: cli.empleados_count > 0 ? #ecfdf5 : #f1f5f9;
                                 border-width: 1px;
@@ -497,6 +507,7 @@ export component ClientesView inherits Rectangle {
                             // Botón: Ver Registros Patronales
                             Rectangle {
                                 height: 42px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 8px;
                                 background: btn_rp_nav.has-hover ? #1e40af : #1e3a8a;
                                 horizontal-stretch: 1;
@@ -526,6 +537,7 @@ export component ClientesView inherits Rectangle {
                             // Botón: Ver Empleados (Deshabilitado si empleados_count == 0)
                             Rectangle {
                                 height: 40px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 8px;
                                 background: cli.empleados_count == 0 ? #e2e8f0 : (btn_emp_nav.has-hover ? #047857 : #059669);
                                 horizontal-stretch: 1;
@@ -590,6 +602,7 @@ export component ClientesView inherits Rectangle {
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
+                        vertical-alignment: center;
                         text: "Crear Nuevo Cliente";
                         font-size: 16px;
                         font-weight: 800;
@@ -598,6 +611,7 @@ export component ClientesView inherits Rectangle {
                     Rectangle {
                         width: 26px;
                         height: 26px;
+                        cross-axis-self-alignment: center;
                         border-radius: 13px;
                         background: close_new_cli.has-hover ? #fee2e2 : transparent;
                         Text {
@@ -731,6 +745,7 @@ export component ClientesView inherits Rectangle {
 
                     Button {
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         text: "Cancelar";
                         clicked => { AppLogic.close_new_cliente_dialog(); }
                     }
@@ -738,6 +753,7 @@ export component ClientesView inherits Rectangle {
                     // Siempre habilitado: al enviar se marcan los campos obligatorios vacíos o inválidos
                     Rectangle {
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         width: 140px;
                         border-radius: 6px;
                         background: new_cli_submit.has-hover ? #1e40af : #1e3a8a;
@@ -799,6 +815,7 @@ export component ClientesView inherits Rectangle {
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
+                        vertical-alignment: center;
                         text: "Actualizar Datos del Cliente";
                         font-size: 16px;
                         font-weight: 800;
@@ -807,6 +824,7 @@ export component ClientesView inherits Rectangle {
                     Rectangle {
                         width: 26px;
                         height: 26px;
+                        cross-axis-self-alignment: center;
                         border-radius: 13px;
                         background: close_edit_cli.has-hover ? #fee2e2 : transparent;
                         Text {
@@ -940,6 +958,7 @@ export component ClientesView inherits Rectangle {
 
                     Button {
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         text: "Cancelar";
                         clicked => { AppLogic.close_edit_cliente_dialog(); }
                     }
@@ -947,6 +966,7 @@ export component ClientesView inherits Rectangle {
                     // Siempre habilitado: al enviar se marcan los campos obligatorios vacíos o inválidos
                     Rectangle {
                         height: 34px;
+                        cross-axis-self-alignment: center;
                         width: 150px;
                         border-radius: 6px;
                         background: edit_cli_submit.has-hover ? #1e40af : #1e3a8a;
@@ -1014,6 +1034,7 @@ export component ClientesView inherits Rectangle {
                     Rectangle {
                         width: 44px;
                         height: 44px;
+                        cross-axis-self-alignment: center;
                         border-radius: 22px;
                         background: #fef2f2;
                         border-width: 1px;
@@ -1076,6 +1097,7 @@ export component ClientesView inherits Rectangle {
                     // Cancelar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_del_cli.has-hover ? #f1f5f9 : #ffffff;
                         border-width: 1px;
@@ -1103,6 +1125,7 @@ export component ClientesView inherits Rectangle {
                     // Sí, Eliminar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_confirm_del_cli.has-hover ? #b91c1c : #dc2626;
 

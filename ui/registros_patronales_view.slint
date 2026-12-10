@@ -20,6 +20,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                     alignment: center;
 
                     Text {
+                        vertical-alignment: center;
                         text: "Registros Patronales IMSS";
                         font-size: 22px;
                         font-weight: 800;
@@ -28,6 +29,7 @@ export component RegistrosPatronalesView inherits Rectangle {
 
                     Rectangle {
                         height: 24px;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: #eff6ff;
                         border-width: 1px;
@@ -47,6 +49,7 @@ export component RegistrosPatronalesView inherits Rectangle {
 
                     if AppData.selected_cliente_rfc != "" : Rectangle {
                         height: 24px;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: #f1f5f9;
                         HorizontalLayout {
@@ -64,6 +67,7 @@ export component RegistrosPatronalesView inherits Rectangle {
 
                     if AppData.selected_cliente_id != "" : Rectangle {
                         height: 24px;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: btn_del_header_cli.has-hover ? #fee2e2 : #fef2f2;
                         border-width: 1px;
@@ -110,6 +114,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                 // Botón Nuevo Registro Patronal
                 Rectangle {
                     height: 38px;
+                    cross-axis-self-alignment: center;
                     border-radius: 8px;
                     background: btn_new_rp.has-hover ? #1e40af : #1e3a8a;
 
@@ -167,6 +172,7 @@ export component RegistrosPatronalesView inherits Rectangle {
 
                     Rectangle {
                         height: 26px;
+                        cross-axis-self-alignment: center;
                         border-radius: 13px;
                         background: #eff6ff;
                         border-width: 1px;
@@ -300,6 +306,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                             }
                                             if !rp.is_valid_structure : Rectangle {
                                                 height: 19px;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 4px;
                                                 background: #fee2e2;
                                                 border-width: 1px;
@@ -321,6 +328,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                             spacing: 6px;
                                             Rectangle {
                                                 height: 18px;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 3px;
                                                 background: rp.has_ingested_data ? #ecfdf5 : #fffbeb;
                                                 border-width: 1px;
@@ -442,6 +450,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                     // Botón: Editar Registro Patronal
                                     Rectangle {
                                         height: 32px;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 6px;
                                         background: edit_rp_touch.has-hover ? #eff6ff : #ffffff;
                                         border-width: 1px;
@@ -473,6 +482,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                     // Botón: Ver Revisiones Patronales
                                     Rectangle {
                                         height: 32px;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 6px;
                                         background: rev_rp_touch.has-hover ? #047857 : #059669;
 
@@ -502,6 +512,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                     // Botón: Eliminar Registro Patronal
                                     Rectangle {
                                         height: 32px;
+                                        cross-axis-self-alignment: center;
                                         width: 36px;
                                         border-radius: 6px;
                                         background: del_rp_touch.has-hover ? #fee2e2 : #ffffff;
@@ -576,6 +587,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                     Rectangle {
                         width: 28px;
                         height: 28px;
+                        cross-axis-self-alignment: center;
                         border-radius: 14px;
                         background: close_rp_btn.has-hover ? #fee2e2 : transparent;
                         Text {
@@ -633,10 +645,11 @@ export component RegistrosPatronalesView inherits Rectangle {
 
                             HorizontalLayout {
                                 alignment: space-between;
-                                Text { text: "Actividad Económica Según Acta / Cédula (Opcional)"; font-size: 11px; font-weight: 700; color: #0f172a; }
+                                Text { vertical-alignment: center; text: "Actividad Económica Según Acta / Cédula (Opcional)"; font-size: 11px; font-weight: 700; color: #0f172a; }
 
                                 Rectangle {
                                     height: 20px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: AppData.rp_form_char_count >= 300 ? #fee2e2 : (AppData.rp_form_char_count >= 250 ? #fef3c7 : #f1f5f9);
 
@@ -694,6 +707,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                     }
                                     Rectangle {
                                         height: 20px;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 4px;
                                         background: #eff6ff;
                                         HorizontalLayout {
@@ -838,6 +852,7 @@ export component RegistrosPatronalesView inherits Rectangle {
 
                     Rectangle {
                         height: 38px;
+                        cross-axis-self-alignment: center;
                         width: 170px;
                         border-radius: 6px;
                         background: rp_submit_ta.has-hover ? #1e40af : #1e3a8a;
@@ -911,6 +926,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                     Rectangle {
                         width: 44px;
                         height: 44px;
+                        cross-axis-self-alignment: center;
                         border-radius: 22px;
                         background: #fef2f2;
                         border-width: 1px;
@@ -973,6 +989,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                     // Cancelar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_del_cli_rp.has-hover ? #f1f5f9 : #ffffff;
                         border-width: 1px;
@@ -1000,6 +1017,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                     // Sí, Eliminar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_confirm_del_cli_rp.has-hover ? #b91c1c : #dc2626;
 
@@ -1065,6 +1083,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                     Rectangle {
                         width: 44px;
                         height: 44px;
+                        cross-axis-self-alignment: center;
                         border-radius: 22px;
                         background: #fef2f2;
                         border-width: 1px;
@@ -1127,6 +1146,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                     // Cancelar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_cancel_del_rp.has-hover ? #f1f5f9 : #ffffff;
                         border-width: 1px;
@@ -1154,6 +1174,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                     // Sí, Eliminar
                     Rectangle {
                         height: 36px;
+                        cross-axis-self-alignment: center;
                         border-radius: 6px;
                         background: btn_confirm_del_rp.has-hover ? #b91c1c : #dc2626;
 

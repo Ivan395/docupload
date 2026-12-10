@@ -63,6 +63,7 @@ component PestanaCol inherits Rectangle {
         }
         if root.contador > 0 : Rectangle {
             height: 18px;
+            cross-axis-self-alignment: center;
             min-width: 18px;
             border-radius: 9px;
             background: #dc2626;
@@ -168,6 +169,7 @@ export component ColaboracionModal inherits ModalOverlay {
             Rectangle {
                 width: 28px;
                 height: 28px;
+                cross-axis-self-alignment: center;
                 border-radius: 14px;
                 background: cerrar_col.has-hover ? #fee2e2 : #f1f5f9;
                 Text { text: "✕"; font-size: 12px; font-weight: 800; color: cerrar_col.has-hover ? #b91c1c : #64748b; horizontal-alignment: center; vertical-alignment: center; }
@@ -216,6 +218,7 @@ export component ColaboracionModal inherits ModalOverlay {
                     }
                     if AppData.colaboracion_filtro_revision_id != "" : Rectangle {
                         height: 24px;
+                        cross-axis-self-alignment: center;
                         border-radius: 12px;
                         background: chip_rev.has-hover ? #dbeafe : #eff6ff;
                         border-width: 1px;
@@ -260,8 +263,10 @@ export component ColaboracionModal inherits ModalOverlay {
                 HorizontalLayout {
                     padding: 14px;
                     spacing: 8px;
-                    Image { source: @image-url("assets/icons/check.svg"); colorize: #15803d; width: 16px; height: 16px; }
+                    Image { source: @image-url("assets/icons/check.svg"); colorize: #15803d; width: 16px; height: 16px;
+                    cross-axis-self-alignment: center; }
                     Text {
+                        vertical-alignment: center;
                         text: AppData.colaboracion_solo_no_leidas ? "No tienes alertas sin leer." : "No tienes alertas.";
                         font-size: 12px;
                         font-weight: 700;
@@ -293,6 +298,7 @@ export component ColaboracionModal inherits ModalOverlay {
                                 alignment: start;
                                 Rectangle {
                                     height: 20px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: #e0e7ff;
                                     HorizontalLayout {
@@ -303,6 +309,7 @@ export component ColaboracionModal inherits ModalOverlay {
                                 }
                                 if !alerta.leida : Rectangle {
                                     height: 20px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: #dbeafe;
                                     HorizontalLayout {
@@ -371,7 +378,7 @@ export component ColaboracionModal inherits ModalOverlay {
                 border-color: #e2e8f0;
                 HorizontalLayout {
                     padding: 14px;
-                    Text { text: "No tienes permisos ni solicitudes."; font-size: 12px; font-weight: 700; color: #475569; }
+                    Text { vertical-alignment: center; text: "No tienes permisos ni solicitudes."; font-size: 12px; font-weight: 700; color: #475569; }
                 }
             }
 
@@ -405,6 +412,7 @@ export component ColaboracionModal inherits ModalOverlay {
                                 }
                                 Rectangle {
                                     height: 20px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 4px;
                                     background: permiso.estado == "PENDIENTE" ? #fef3c7
                                         : permiso.estado == "APROBADO" ? #dcfce7

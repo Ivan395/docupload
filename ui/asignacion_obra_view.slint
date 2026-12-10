@@ -124,8 +124,10 @@ component TarjetaObraItem inherits Rectangle {
                 colorize: #b45309;
                 width: 13px;
                 height: 13px;
+                cross-axis-self-alignment: center;
             }
             Text {
+                vertical-alignment: center;
                 text: root.t.sin_monto ? "Sin monto" : "Monto: $" + root.t.monto;
                 font-size: 11px;
                 font-weight: 600;
@@ -156,12 +158,14 @@ component TarjetaObraItem inherits Rectangle {
                     colorize: #991b1b;
                     width: 13px;
                     height: 13px;
+                    cross-axis-self-alignment: center;
                 }
                 if !root.t.supera_18 : Image {
                     source: @image-url("assets/icons/check.svg");
                     colorize: #166534;
                     width: 13px;
                     height: 13px;
+                    cross-axis-self-alignment: center;
                 }
                 Text {
                     text: root.t.supera_18 ? "Supera 18%" : "Dentro del 18%";

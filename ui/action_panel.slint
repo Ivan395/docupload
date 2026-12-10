@@ -32,6 +32,7 @@ export component ActionPanel inherits Rectangle {
                 Rectangle {
                     width: 24px;
                     height: 24px;
+                    cross-axis-self-alignment: center;
                     border-radius: 12px;
                     background: root.can-process ? #dbeafe : #f1f5f9;
 
@@ -70,6 +71,7 @@ export component ActionPanel inherits Rectangle {
                 // Limpiar todo
                 Rectangle {
                     height: 42px;
+                    cross-axis-self-alignment: center;
                     background: clear_touch.has-hover ? #e2e8f0 : #f1f5f9;
                     border-radius: 8px;
 
@@ -99,6 +101,7 @@ export component ActionPanel inherits Rectangle {
                 // Botón Procesar Nóminas (Independiente)
                 if AppData.nominas_files.length > 0 : Rectangle {
                     height: 42px;
+                    cross-axis-self-alignment: center;
                     background: AppData.nominas_is_processing ? #93c5fd : (proc_nom_touch.has-hover ? #1e40af : #2563eb);
                     border-radius: 8px;
 
@@ -138,6 +141,7 @@ export component ActionPanel inherits Rectangle {
                 // Botón Procesar Cédulas (Independiente)
                 if AppData.cedulas_files.length > 0 : Rectangle {
                     height: 42px;
+                    cross-axis-self-alignment: center;
                     background: AppData.cedulas_is_processing ? #99f6e4 : (proc_ced_touch.has-hover ? #0f766e : #0d9488);
                     border-radius: 8px;
 
@@ -177,6 +181,7 @@ export component ActionPanel inherits Rectangle {
                 // Botón Procesar Ambos (cuando ambos tienen archivos y ninguno está en proceso)
                 if AppData.nominas_files.length > 0 && AppData.cedulas_files.length > 0 && !AppData.nominas_is_processing && !AppData.cedulas_is_processing : Rectangle {
                     height: 42px;
+                    cross-axis-self-alignment: center;
                     background: proc_both_touch.has-hover ? #0f172a : #1e293b;
                     border-radius: 8px;
 
@@ -234,6 +239,7 @@ export component ActionPanel inherits Rectangle {
                             Rectangle {
                                 width: 22px;
                                 height: 22px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 11px;
                                 background: #e0e7ff;
                                 Text { text: "1"; font-size: 11px; font-weight: 800; color: #1d4ed8; horizontal-alignment: center; vertical-alignment: center; }
@@ -265,6 +271,7 @@ export component ActionPanel inherits Rectangle {
 
                                 Rectangle {
                                     height: 32px;
+                                    cross-axis-self-alignment: center;
                                     background: open_nom_act_btn.has-hover ? #e2e8f0 : #f1f5f9;
                                     border-radius: 6px;
                                     border-width: 1px;
@@ -293,6 +300,7 @@ export component ActionPanel inherits Rectangle {
 
                                 Rectangle {
                                     height: 32px;
+                                    cross-axis-self-alignment: center;
                                     background: dl_nom_act_btn.has-hover ? #1e40af : #2563eb;
                                     border-radius: 6px;
 
@@ -358,6 +366,7 @@ export component ActionPanel inherits Rectangle {
                             Rectangle {
                                 width: 22px;
                                 height: 22px;
+                                cross-axis-self-alignment: center;
                                 border-radius: 11px;
                                 background: #ccfbf1;
                                 Text { text: "2"; font-size: 11px; font-weight: 800; color: #0f766e; horizontal-alignment: center; vertical-alignment: center; }
@@ -389,6 +398,7 @@ export component ActionPanel inherits Rectangle {
 
                                 Rectangle {
                                     height: 32px;
+                                    cross-axis-self-alignment: center;
                                     background: open_ced_act_btn.has-hover ? #e2e8f0 : #f1f5f9;
                                     border-radius: 6px;
                                     border-width: 1px;
@@ -417,6 +427,7 @@ export component ActionPanel inherits Rectangle {
 
                                 Rectangle {
                                     height: 32px;
+                                    cross-axis-self-alignment: center;
                                     background: dl_ced_act_btn.has-hover ? #0f766e : #0d9488;
                                     border-radius: 6px;
 
@@ -474,8 +485,9 @@ export component ActionPanel inherits Rectangle {
 
             HorizontalLayout {
                 spacing: 8px;
-                Text { text: "🔒"; font-size: 13px; color: #059669; }
+                Text { vertical-alignment: center; text: "🔒"; font-size: 13px; color: #059669; }
                 Text {
+                    vertical-alignment: center;
                     text: "Conexión directa SOAP con el SAT (ConsultaCFDIService) • Procesamiento de PDFs 100% local";
                     font-size: 11px;
                     color: #64748b;
@@ -483,6 +495,7 @@ export component ActionPanel inherits Rectangle {
             }
 
             Text {
+                vertical-alignment: center;
                 text: "Servicio SAT Oficial  •  Integridad Verificada";
                 font-size: 11px;
                 font-weight: 700;
