@@ -930,11 +930,18 @@ impl<'a> TransactionBuilder<'a> {
 // Pool
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Pool de conexiones a la base local (equivale al pool `r2d2` de PostgreSQL).
+/// Mensaje de error mientras la base local de este equipo todavía no está abierta.
+pub const BASE_NO_LISTA: &str = "La base local de este equipo todavía no está lista.";
+
+/// Asa compartida del pool de la base local (equivale al pool `r2d2` de PostgreSQL).
+///
+/// Los clones comparten el mismo pool interno. Puede nacer vacía ([`DbPool::pendiente`]) y llenarse o cambiar
+/// después con [`DbPool::reemplazar_por`]: así los callbacks que capturaron el asa al arrancar ven la base en
+/// cuanto se abre.
 #[derive(Clone, Debug)]
 pub struct DbPool {
-    pool: SqlitePool,
-    max: u32,
+    interno: Arc<std::sync::RwLock<Option<SqlitePool>>>,
+    max: Arc<std::sync::atomic::AtomicU32>,
 }
 
 /// Conexión tomada del pool: se usa como `Client` y vuelve al pool al soltarse.
@@ -964,9 +971,53 @@ impl GenericClient for PooledClient {
     }
 }
 
+/// Envuelve una conexión tomada del pool; si volvió a mitad de una transacción (pánico en un hilo), la deshace.
+fn envolver_conexion(con: PoolConnection<Sqlite>) -> PooledClient {
+    let mut cliente = Client { con: std::mem::ManuallyDrop::new(con), abiertas: 0 };
+    // Una conexión que volvió al pool a mitad de una transacción (pánico en un hilo) no debe arrastrarla.
+    let en_transaccion = bloquear(docu_local::sqlite::en_transaccion(&mut cliente.con));
+    if en_transaccion {
+        let _ = ejecutar_lote(&mut cliente.con, "ROLLBACK");
+    }
+    PooledClient(cliente)
+}
+
 impl DbPool {
+    /// Asa sin base todavía: [`DbPool::get`] devuelve error y [`DbPool::try_get`] devuelve `None` hasta que se
+    /// llene con [`DbPool::reemplazar_por`].
+    pub fn pendiente() -> Self {
+        DbPool {
+            interno: Arc::new(std::sync::RwLock::new(None)),
+            max: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        }
+    }
+
     pub fn desde(pool: SqlitePool, max: u32) -> Self {
-        DbPool { pool, max }
+        DbPool {
+            interno: Arc::new(std::sync::RwLock::new(Some(pool))),
+            max: Arc::new(std::sync::atomic::AtomicU32::new(max)),
+        }
+    }
+
+    /// Clon del pool interno, o error si la base todavía no está abierta. Suelta el candado antes de esperar.
+    fn pool_actual(&self) -> Result<SqlitePool, Error> {
+        self.interno.read().ok().and_then(|g| g.clone()).ok_or_else(|| Error::nuevo(BASE_NO_LISTA))
+    }
+
+    /// ¿El asa tiene ya una base abierta?
+    pub fn esta_abierta(&self) -> bool {
+        self.interno.read().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// Copia el pool y el tamaño de `otro` dentro de esta asa (todos sus clones ven el cambio). Si `otro` no
+    /// está abierto, esta asa queda sin base.
+    pub fn reemplazar_por(&self, otro: &DbPool) {
+        let pool = otro.interno.read().ok().and_then(|g| g.clone());
+        let max = otro.max_size();
+        if let Ok(mut g) = self.interno.write() {
+            *g = pool;
+        }
+        self.max.store(max, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Abre la base local cifrada del perfil. Si la base es de un esquema anterior (p. ej. sin los disparadores
@@ -985,35 +1036,41 @@ impl DbPool {
                 .await
                 .map_err(|e| Error::nuevo(format!("No se pudo actualizar el esquema de la base local: {e}")))
         })?;
-        Ok(DbPool { pool, max: conexiones })
+        Ok(DbPool::desde(pool, conexiones))
     }
 
+    /// Conexión del pool; espera si todas están ocupadas. Error si la base todavía no está abierta.
     pub fn get(&self) -> Result<PooledClient, Error> {
-        let con = bloquear(self.pool.acquire())?;
-        let mut cliente = Client { con: std::mem::ManuallyDrop::new(con), abiertas: 0 };
-        // Una conexión que volvió al pool a mitad de una transacción (pánico en un hilo) no debe arrastrarla.
-        let en_transaccion = bloquear(docu_local::sqlite::en_transaccion(&mut cliente.con));
-        if en_transaccion {
-            let _ = ejecutar_lote(&mut cliente.con, "ROLLBACK");
-        }
-        Ok(PooledClient(cliente))
+        let pool = self.pool_actual()?;
+        let con = bloquear(pool.acquire())?;
+        Ok(envolver_conexion(con))
+    }
+
+    /// Como [`DbPool::get`], pero sin esperar: `None` si no hay conexión libre o la base no está abierta.
+    pub fn try_get(&self) -> Option<PooledClient> {
+        let pool = self.pool_actual().ok()?;
+        let con = pool.try_acquire()?;
+        Some(envolver_conexion(con))
     }
 
     pub fn max_size(&self) -> u32 {
-        self.max
+        self.max.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    pub fn sqlx(&self) -> &SqlitePool {
-        &self.pool
+    /// Clon del pool de `sqlx`, si la base está abierta.
+    pub fn sqlx(&self) -> Option<SqlitePool> {
+        self.interno.read().ok().and_then(|g| g.clone())
     }
 
-    /// Cierra el pool y espera a que se suelten las conexiones (máximo `espera`).
+    /// Cierra el pool y espera a que se suelten las conexiones (máximo `espera`). Deja el asa sin base.
     ///
     /// Necesario antes de terminar el proceso: si no, un hilo de `sqlx` puede cerrar una conexión mientras el
     /// proceso ya está liberando OpenSSL y SQLCipher, y el programa termina con SIGSEGV.
     pub fn cerrar(&self, espera: std::time::Duration) {
-        let pool = self.pool.clone();
-        let _ = bloquear(async move { tokio::time::timeout(espera, pool.close()).await });
+        let pool = self.interno.write().ok().and_then(|mut g| g.take());
+        if let Some(pool) = pool {
+            let _ = bloquear(async move { tokio::time::timeout(espera, pool.close()).await });
+        }
     }
 }
 
@@ -1082,6 +1139,30 @@ pub mod pruebas {
 mod tests {
     use super::pruebas::base_temporal;
     use super::*;
+
+    #[test]
+    fn asa_pendiente_sin_base() {
+        let pool = DbPool::pendiente();
+        assert!(!pool.esta_abierta());
+        assert!(pool.sqlx().is_none());
+        let e = pool.get().err().expect("sin base debe fallar");
+        assert_eq!(e.to_string(), BASE_NO_LISTA);
+        assert!(pool.try_get().is_none());
+    }
+
+    #[test]
+    fn asa_clonada_antes_de_abrir_ve_la_base() {
+        let pendiente = DbPool::pendiente();
+        let capturada = pendiente.clone();
+        let (_t, abierto) = base_temporal();
+        pendiente.reemplazar_por(&abierto);
+        assert!(capturada.esta_abierta());
+        assert_eq!(capturada.max_size(), abierto.max_size());
+        let mut c = capturada.get().expect("conexión tras reemplazar");
+        let n: i64 = c.query_one("SELECT 1", &[]).unwrap().get(0);
+        assert_eq!(n, 1);
+        assert!(capturada.try_get().is_some());
+    }
 
     #[test]
     fn tipos_ida_y_vuelta() {

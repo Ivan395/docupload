@@ -95,10 +95,49 @@ pub fn apartar(db: &Path, motivo: &str) -> Resultado<PathBuf> {
     Ok(destino)
 }
 
-/// Abre la base del perfil si existe y está completa. `Ok(None)` si no existe; `Err` si no sirve.
-async fn abrir_existente(db: &Path, llave: &LlaveBase) -> Resultado<Option<BaseLocal>> {
+/// Resultado de mirar la base del perfil sin tocarla.
+pub enum Existente {
+    /// No hay archivo de base.
+    NoExiste,
+    /// La base abre con la llave y está completa (o se sembró sin servidor).
+    Lista(BaseLocal),
+    /// La base abre y el esquema se aplicó, pero `hidratacion` no es COMPLETA ni LOCAL (quedó a medias).
+    Incompleta,
+}
+
+/// Qué hacer con la base del perfil después de mirarla.
+enum Decision {
+    Usar(BaseLocal),
+    NoHay,
+    Apartada(PathBuf),
+}
+
+/// Mira la base del perfil. Solo aparta si está incompleta o no abre con la llave; cualquier otro error (p. ej.
+/// SQLITE_BUSY porque la app está escribiendo, o E/S pasajera) se devuelve sin tocar el archivo.
+async fn revisar_base(db: &Path, llave: &LlaveBase) -> Resultado<Decision> {
+    match abrir_existente(db, llave).await {
+        Ok(Existente::Lista(base)) => Ok(Decision::Usar(base)),
+        Ok(Existente::NoExiste) => Ok(Decision::NoHay),
+        Ok(Existente::Incompleta) => {
+            log::warn!("La base local quedó incompleta; se aparta y se crea otra.");
+            Ok(Decision::Apartada(apartar(db, "incompleta")?))
+        }
+        Err(Error::LlaveIncorrecta(ruta)) => {
+            log::warn!("La base local no abre con la llave de este equipo ({ruta}); se aparta y se crea otra.");
+            Ok(Decision::Apartada(apartar(db, "danada")?))
+        }
+        Err(e) => {
+            log::warn!("La base local no se pudo abrir ({e}); no se toca el archivo.");
+            Err(e)
+        }
+    }
+}
+
+/// Abre la base del perfil y revisa si está completa. `Err` solo para fallos al abrirla o aplicar el esquema:
+/// nunca aparta nada por sí misma.
+async fn abrir_existente(db: &Path, llave: &LlaveBase) -> Resultado<Existente> {
     if !db.exists() {
-        return Ok(None);
+        return Ok(Existente::NoExiste);
     }
     let base = BaseLocal::abrir(db, llave, false).await?;
     let completa = async {
@@ -115,10 +154,10 @@ async fn abrir_existente(db: &Path, llave: &LlaveBase) -> Resultado<Option<BaseL
     }
     .await;
     match completa {
-        Ok(true) => Ok(Some(base)),
+        Ok(true) => Ok(Existente::Lista(base)),
         Ok(false) => {
             base.cerrar().await;
-            Err(Error::otro("la base local quedó a medio llenar"))
+            Ok(Existente::Incompleta)
         }
         Err(e) => {
             // Cerrar antes de devolver el error: quien llama aparta el archivo y en Windows no puede si sigue abierto.
@@ -144,20 +183,18 @@ where
     let db = rutas.db();
 
     let mut apartada = None;
-    match abrir_existente(&db, &llave).await {
-        Ok(Some(base)) => return Ok((base, Preparacion::Existente)),
-        Ok(None) => {}
-        Err(e) => {
-            let motivo = if matches!(e, Error::LlaveIncorrecta(_)) { "danada" } else { "incompleta" };
-            log::warn!("La base local no se puede usar ({e}); se crea una nueva.");
-            apartada = Some(apartar(&db, motivo)?);
-        }
+    match revisar_base(&db, &llave).await? {
+        Decision::Usar(base) => return Ok((base, Preparacion::Existente)),
+        Decision::NoHay => {}
+        Decision::Apartada(ruta) => apartada = Some(ruta),
     }
 
     let _candado = Candado::tomar(rutas.candado("hidratacion"))?;
     // Otra instancia pudo terminar mientras esperábamos.
-    if let Ok(Some(base)) = abrir_existente(&db, &llave).await {
-        return Ok((base, Preparacion::Existente));
+    match revisar_base(&db, &llave).await? {
+        Decision::Usar(base) => return Ok((base, Preparacion::Existente)),
+        Decision::NoHay => {}
+        Decision::Apartada(ruta) => apartada = Some(ruta),
     }
 
     let pg = conectar().await?;
@@ -252,20 +289,16 @@ pub async fn crear_base_sin_servidor(
     let llave = LlaveBase::new(*dek.derivar(ETIQUETA_SQLITE).bytes());
     let db = rutas.db();
 
-    match abrir_existente(&db, &llave).await {
-        Ok(Some(base)) => return Ok((base, 0)),
-        Ok(None) => {}
-        Err(e) => {
-            let motivo = if matches!(e, Error::LlaveIncorrecta(_)) { "danada" } else { "incompleta" };
-            log::warn!("La base local no se puede usar ({e}); se crea una nueva.");
-            apartar(&db, motivo)?;
-        }
+    match revisar_base(&db, &llave).await? {
+        Decision::Usar(base) => return Ok((base, 0)),
+        Decision::NoHay | Decision::Apartada(_) => {}
     }
 
     let _candado = Candado::tomar(rutas.candado("hidratacion"))?;
     // Otra instancia pudo terminar mientras esperábamos.
-    if let Ok(Some(base)) = abrir_existente(&db, &llave).await {
-        return Ok((base, 0));
+    match revisar_base(&db, &llave).await? {
+        Decision::Usar(base) => return Ok((base, 0)),
+        Decision::NoHay | Decision::Apartada(_) => {}
     }
 
     let nueva = rutas.db_nueva();
@@ -433,6 +466,72 @@ mod tests {
         let clientes: i64 = sqlx::query_scalar("SELECT count(*) FROM clientes").fetch_one(&base.lectura).await.unwrap();
         assert_eq!(clientes, 0);
         base.cerrar().await;
+    }
+
+    /// Cuenta los archivos apartados de la base (`docupload.db.<motivo>-<fecha>`) que contienen `marca`.
+    fn apartadas(rutas: &RutasPerfil, marca: &str) -> usize {
+        std::fs::read_dir(rutas.db_dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(marca))
+            .count()
+    }
+
+    /// Base completa mientras otra conexión tiene una escritura abierta (candado ocupado): no se aparta. Puede
+    /// fallar con SQLITE_BUSY tras el busy_timeout, pero el archivo sigue en su ruta.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn base_completa_con_candado_ocupado_no_se_aparta() {
+        let d = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(d.path());
+        let dek = Llave::aleatoria();
+        let llave = LlaveBase::new(*dek.derivar(ETIQUETA_SQLITE).bytes());
+        let (base, _) = crear_base_sin_servidor(&rutas, &dek, None, &|_| {}).await.unwrap();
+        esquema::fijar_estado(&base.escritura, "hidratacion", Some(esquema::HIDRATACION_COMPLETA)).await.unwrap();
+        base.cerrar().await;
+
+        // Otro proceso (la app) escribe y mantiene el candado de escritura.
+        let otra = BaseLocal::abrir(&rutas.db(), &llave, false).await.unwrap();
+        let mut con = otra.escritura.acquire().await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *con).await.unwrap();
+        esquema::fijar_estado(&mut *con, "prueba_candado", Some("1")).await.unwrap();
+
+        let sin_red = || async { Err::<PgPool, _>(Error::SinConexion("prueba".into())) };
+        let r = preparar_base_local(&rutas, &dek, sin_red, &|_| {}).await;
+        assert!(!matches!(r, Ok((_, Preparacion::Creada { .. }))), "no debe crear una base nueva");
+        if let Err(e) = &r {
+            assert!(!matches!(e, Error::LlaveIncorrecta(_)), "un candado ocupado no es llave incorrecta: {e}");
+        }
+        if let Ok((b, _)) = r {
+            b.cerrar().await;
+        }
+        assert!(rutas.db().exists(), "la base sigue en su ruta");
+        assert_eq!(apartadas(&rutas, ".incompleta-") + apartadas(&rutas, ".danada-"), 0);
+
+        sqlx::query("ROLLBACK").execute(&mut *con).await.unwrap();
+        drop(con);
+        otra.cerrar().await;
+    }
+
+    /// Base sin `hidratacion` (a medias): `abrir_existente` la reporta como incompleta y solo entonces se aparta.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn base_sin_hidratacion_es_incompleta_y_se_aparta() {
+        let d = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(d.path());
+        let dek = Llave::aleatoria();
+        let llave = LlaveBase::new(*dek.derivar(ETIQUETA_SQLITE).bytes());
+        let (base, _) = crear_base_sin_servidor(&rutas, &dek, None, &|_| {}).await.unwrap();
+        sqlx::query("DELETE FROM sync_estado WHERE clave = 'hidratacion'").execute(&base.escritura).await.unwrap();
+        base.cerrar().await;
+
+        assert!(matches!(abrir_existente(&rutas.db(), &llave).await.unwrap(), Existente::Incompleta));
+        assert!(rutas.db().exists(), "mirar la base no la aparta");
+        assert_eq!(apartadas(&rutas, ".incompleta-"), 0);
+
+        let sin_red = || async { Err::<PgPool, _>(Error::SinConexion("prueba".into())) };
+        let r = preparar_base_local(&rutas, &dek, sin_red, &|_| {}).await;
+        assert!(matches!(r, Err(Error::SinConexion(_))));
+        assert_eq!(apartadas(&rutas, ".incompleta-"), 1);
+        assert!(!rutas.db().exists(), "la base apartada ya no está en su ruta");
     }
 
     /// Siembra desde una base PostgreSQL anterior real (copia, nunca la original):

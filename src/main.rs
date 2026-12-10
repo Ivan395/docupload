@@ -1636,7 +1636,15 @@ fn spawn_cedulas_worker(
                         }
                         app_data.set_unprocessed_items(ModelRc::new(VecModel::from(current_unproc)));
 
-                        show_toast_message(&ui, &format!("¡Cédulas procesadas: {} válidas!", outcome.valid_count));
+                        // Mismo aviso que en nóminas: si no se guardó en la base, se dice en pantalla (además del log).
+                        let mensaje_cedulas = match outcome.error_guardado {
+                            Some(ref err) => format!(
+                                "¡Cédulas procesadas: {} válidas! (no se guardaron en la base de datos: {})",
+                                outcome.valid_count, err
+                            ),
+                            None => format!("¡Cédulas procesadas: {} válidas!", outcome.valid_count),
+                        };
+                        show_toast_message(&ui, &mensaje_cedulas);
                         if let Some(ref p) = pool_for_update {
                             load_clientes_ui(&ui, p);
                             update_global_stats(&ui, p);
@@ -4040,12 +4048,15 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // La base local se abre aquí solo si ya existe; si falta, se prepara en un hilo de trabajo (ver
     // `abrir_base_en_segundo_plano`) para que la ventana aparezca enseguida.
+    // El asa global se captura desde ya: aunque la base aún no esté abierta, cuando se abra (aquí o en el hilo de
+    // preparación) todos los callbacks la verán. Por eso `db_pool` siempre es `Some`.
     let imss_inhabiles: Arc<RwLock<HashSet<chrono::NaiveDate>>> = Arc::new(RwLock::new(HashSet::new()));
-    let db_pool: Option<Arc<DbPool>> = if docu_local::perfil::RutasPerfil::predeterminada().db().exists() {
+    let db_pool: Option<Arc<DbPool>> = Some(crate::db::pool_global());
+    if docu_local::perfil::RutasPerfil::predeterminada().db().exists() {
         match create_pool(8) {
             Ok(pool) => {
-                let arc_pool = Arc::new(pool);
-                crate::db::set_global_pool(arc_pool.clone());
+                crate::db::set_global_pool(Arc::new(pool));
+                let arc_pool = crate::db::pool_global();
                 if let Ok(mut client) = arc_pool.get() {
                     if let Err(e) = ensure_schema(&mut client) {
                         let detailed = crate::db::format_pg_error(&e);
@@ -4063,7 +4074,6 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     }
                 }
-                Some(arc_pool)
             }
             Err(e) => {
                 eprintln!("Advertencia: No se pudo abrir la base local: {}", e);
@@ -4072,15 +4082,13 @@ fn main() -> Result<(), slint::PlatformError> {
                     "create_pool",
                     &format!("No se pudo inicializar el pool de conexiones: {}", e),
                 );
-                None
             }
         }
-    } else {
-        None
-    };
+    }
 
-    // Reintento de promociones de cédulas pendientes (solo filas STAGED) en segundo plano
-    if let Some(pool_reintento) = db_pool.clone() {
+    // Reintento de promociones de cédulas pendientes (solo filas STAGED) en segundo plano (solo si la base ya
+    // estaba abierta al arrancar)
+    if let Some(pool_reintento) = crate::db::get_global_pool() {
         let spawn_reintento = std::thread::Builder::new()
             .name("reintento_promociones_cedulas".into())
             .spawn(move || {
@@ -4124,7 +4132,7 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     }
 
-    if db_pool.is_none() {
+    if crate::db::get_global_pool().is_none() {
         abrir_base_en_segundo_plano(main_window.as_weak(), imss_inhabiles.clone());
     }
 
@@ -4218,9 +4226,9 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    if let Some(ref pool) = db_pool {
-        update_global_stats(&main_window, pool);
-        load_clientes_ui(&main_window, pool);
+    if let Some(pool) = crate::db::get_global_pool() {
+        update_global_stats(&main_window, &pool);
+        load_clientes_ui(&main_window, &pool);
     }
 
     // 1. Select Nominas Files
