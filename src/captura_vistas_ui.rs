@@ -4,7 +4,8 @@
 //! Ejecutar:
 //!   cargo test captura_vistas -- --ignored --nocapture
 //! Variables de entorno: CAPTURA_DIR (por defecto /tmp/capturas_ui), CAPTURA_VISTAS (lista de vistas separadas
-//! por comas) y SLINT_SCALE_FACTOR (escala de pantalla; el flujo capturas-ui.yml usa 1.25 en Windows).
+//! por comas), CAPTURA_ALTO (alto fijo para todas), CAPTURA_PESTANA_NOMINAS (pestaña del resumen de la carga
+//! de nóminas, 0–3) y SLINT_SCALE_FACTOR (escala de pantalla; el flujo capturas-ui.yml usa 1.25 en Windows).
 //!
 //! Los tamaños son lógicos (lo que ve el layout de Slint): 1920×1080 al 125 % maximizado deja ≈ 1536×816 útiles
 //! (barra de tareas y título fuera), al 150 % ≈ 1280×680, una laptop de 1366×768 al 100 % ≈ 1366×728 y una
@@ -154,6 +155,48 @@ fn llenar_datos(w: &MainWindow) {
         })
         .collect();
     a.set_empleados_list(ModelRc::new(VecModel::from(emps)));
+    llenar_resumen_nominas(&a);
+}
+
+/// Resumen de la carga de nóminas con el cálculo real (`resumir`) sobre nóminas falsas: 12 trabajadores,
+/// de enero a junio, con el periodo revisado de abril a junio. `CAPTURA_PESTANA_NOMINAS` (0–3) elige la pestaña.
+fn llenar_resumen_nominas(a: &AppData) {
+    use crate::nominas_resumen::tests::{cedula, d, nomina};
+    let nombres = [
+        "Juan Pérez López", "María Fernanda Gómez Ruiz", "José Luis Hernández Castro", "Ana Sofía Martínez",
+        "Carlos Alberto Ramírez Sánchez", "Luis Ángel Torres", "Patricia Morales Vega", "Miguel Ángel Flores Díaz",
+        "Rosa Elena Jiménez", "Francisco Javier Reyes Ortiz", "Laura Cristina Mendoza", "Pedro Antonio Guzmán Silva",
+    ];
+    let mut filas = Vec::new();
+    let mut ced = Vec::new();
+    for (i, nombre) in nombres.iter().enumerate() {
+        let emp = uuid::Uuid::from_u128(i as u128 + 1);
+        let nss = format!("{:011}", 31_234_567_890u64 + i as u64);
+        for mes in 1..=6u32 {
+            // Algunos trabajadores entran en marzo; uno solo aparece en cédula.
+            if i % 4 == 3 && mes < 3 {
+                continue;
+            }
+            for semana in 0..if i == 11 { 0 } else { 4u32 } {
+                let sdi = 380.0 + 15.0 * i as f64;
+                let tipo = if semana == 3 && mes == 5 { "E" } else { "O" };
+                filas.push(nomina(
+                    emp, nombre, &nss, Some(d(2026, mes, 1 + semana * 7)), 7.0, 7.0 * sdi * 0.9, sdi, tipo, "02",
+                ));
+            }
+            let dias = if i % 5 == 0 { 26.0 } else { 28.0 };
+            ced.push(cedula(emp, nombre, &nss, 2026, mes, dias));
+        }
+    }
+    let resumen = crate::nominas_resumen::resumir(&filas, &ced, Some((d(2026, 4, 1), d(2026, 6, 30))));
+    crate::nominas_upload_view_logic::publicar_resumen(a, &resumen, None);
+    a.set_nominas_resumen_banner(
+        "Se muestran todas las nóminas del registro patronal. En azul, lo que corresponde al periodo revisado de la revisión REV-2026-014: 01/04/2026 al 30/06/2026.".into(),
+    );
+    a.set_nominas_resumen_banner_tipo(1);
+    let pestana = std::env::var("CAPTURA_PESTANA_NOMINAS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    a.set_nominas_resumen_pestana(pestana);
+    a.set_nominas_view_state(2);
 }
 
 fn guardar_png(dir: &Path, nombre: &str, buf: &SharedPixelBuffer<Rgba8Pixel>) -> std::io::Result<PathBuf> {
@@ -170,8 +213,11 @@ fn guardar_png(dir: &Path, nombre: &str, buf: &SharedPixelBuffer<Rgba8Pixel>) ->
 /// Pasos: (nombre de archivo, ancho, alto, vista, sidebar abierto).
 fn pasos() -> Vec<(String, u32, u32, i32, bool)> {
     let filtro = std::env::var("CAPTURA_VISTAS").ok();
+    // CAPTURA_ALTO fija el alto de todas las capturas, para ver lo que queda abajo de la vista.
+    let alto_fijo: Option<u32> = std::env::var("CAPTURA_ALTO").ok().and_then(|v| v.parse().ok());
     let mut v = Vec::new();
     for (tn, ancho, alto) in TAMANOS {
+        let alto = alto_fijo.unwrap_or(alto);
         for (id, vn) in VISTAS {
             if filtro.as_deref().is_some_and(|f| !f.split(',').any(|x| x == vn)) {
                 continue;
