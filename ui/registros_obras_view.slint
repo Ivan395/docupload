@@ -10,7 +10,11 @@ export component RegistrosObrasView inherits Rectangle {
     // Ancho copiado desde un callback (no un binding) para limitar el título sin crear un ciclo de layout
     property <length> ancho_vista: 1200px;
     changed width => { root.ancho_vista = root.width; }
-    init => { root.ancho_vista = root.width; }
+    init => {
+        root.ancho_vista = root.width;
+        // La vista se crea cada vez que se abre: así los botones reflejan lo cargado o borrado en otras vistas
+        AppLogic.refrescar_existencias_revision();
+    }
 
     VerticalLayout {
         padding: 24px;
@@ -147,7 +151,7 @@ export component RegistrosObrasView inherits Rectangle {
                 cross-axis-alignment: center;
                 horizontal-stretch: 1;
 
-                // Botón Cargar Nominas
+                // Botón Cargar / Resumen Nóminas
                 Rectangle {
                     height: 38px;
                     cross-axis-self-alignment: center;
@@ -159,9 +163,10 @@ export component RegistrosObrasView inherits Rectangle {
                         padding-right: 16px;
                         spacing: 8px;
                         alignment: center;
-                        Text { text: "📑"; font-size: 13px; vertical-alignment: center; }
+                        Text { text: AppData.revision_has_nominas ? "📊" : "📑"; font-size: 13px; vertical-alignment: center; }
                         Text {
-                            text: "Cargar Nominas";
+                            // Sin nóminas del registro patronal se ofrece cargarlas; con una o más, ver su resumen
+                            text: AppData.revision_has_nominas ? "Resumen Nóminas" : "Cargar Nóminas";
                             font-size: 12px;
                             font-weight: 700;
                             color: #ffffff;
@@ -175,7 +180,7 @@ export component RegistrosObrasView inherits Rectangle {
                     }
                 }
 
-                // Botón Resumen Cédulas de Cuotas
+                // Botón Cargar / Resumen Liquidaciones (cédulas de cuotas)
                 Rectangle {
                     height: 38px;
                     cross-axis-self-alignment: center;
@@ -187,9 +192,10 @@ export component RegistrosObrasView inherits Rectangle {
                         padding-right: 16px;
                         spacing: 8px;
                         alignment: center;
-                        Text { text: "📊"; font-size: 13px; vertical-alignment: center; }
+                        Text { text: AppData.revision_has_cedulas ? "📊" : "📑"; font-size: 13px; vertical-alignment: center; }
                         Text {
-                            text: "Resumen Cedulas de Cuotas";
+                            // Misma lógica que nóminas: sin liquidaciones del registro patronal, "Cargar"; con alguna, "Resumen"
+                            text: AppData.revision_has_cedulas ? "Resumen Liquidaciones" : "Cargar Liquidaciones";
                             font-size: 12px;
                             font-weight: 700;
                             color: #ffffff;
