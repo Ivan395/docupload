@@ -1,0 +1,384 @@
+import { ScrollView } from "std-widgets.slint";
+import { AppData, TarjetaResumenNomina, ColumnaResumen, FilaResumen } from "models.slint";
+
+// ────────────────────────────────────────────────────────────────────────────
+// Resumen de la carga de nóminas
+//
+// Muestra las estadísticas de TODAS las nóminas del registro patronal y
+// resalta en azul lo que corresponde al periodo revisado de la revisión en la
+// que está el analista (tarjetas: línea "En la revisión"; tablas: filas con
+// fondo azul y barra a la izquierda).
+// ────────────────────────────────────────────────────────────────────────────
+
+component TarjetaResumen inherits Rectangle {
+    in property <TarjetaResumenNomina> datos;
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    background: #ffffff;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: #e2e8f0;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.datos.titulo;
+                font-size: 10px;
+                font-weight: 800;
+                color: #64748b;
+                letter-spacing: 0.5px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            Text { text: root.datos.icono; font-size: 14px; vertical-alignment: center; }
+        }
+
+        Text {
+            text: root.datos.valor;
+            font-size: 18px;
+            font-weight: 800;
+            color: #0f172a;
+            wrap: word-wrap;
+        }
+
+        if root.datos.detalle != "" : Text {
+            text: root.datos.detalle;
+            font-size: 11px;
+            color: #475569;
+            wrap: word-wrap;
+        }
+
+        if root.datos.revision != "" : Rectangle {
+            background: #eff6ff;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #bfdbfe;
+
+            HorizontalLayout {
+                padding: 6px;
+                padding-left: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.datos.revision;
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: #1d4ed8;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// Tabla genérica: encabezados + filas; las filas resaltadas son las del periodo revisado.
+export component TablaResumen inherits Rectangle {
+    in property <string> titulo;
+    in property <string> subtitulo;
+    in property <[ColumnaResumen]> columnas;
+    in property <[FilaResumen]> filas;
+    in property <string> vacio: "Sin datos.";
+    // Alto máximo del cuerpo; con más filas aparece la barra de desplazamiento.
+    in property <length> alto-maximo: 420px;
+    // Ancho mínimo de la tabla (las columnas no caben → desplazamiento horizontal).
+    in property <length> ancho-minimo: 640px;
+
+    background: #ffffff;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: #e2e8f0;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        // Si sobra alto, queda abajo de la tabla y no entre el título y el subtítulo.
+        alignment: start;
+
+        if root.titulo != "" : VerticalLayout {
+            spacing: 2px;
+            vertical-stretch: 0;
+            Text { text: root.titulo; font-size: 14px; font-weight: 800; color: #0f172a; wrap: word-wrap; }
+            if root.subtitulo != "" : Text { text: root.subtitulo; font-size: 11px; color: #64748b; wrap: word-wrap; }
+        }
+
+        if root.filas.length == 0 : Text {
+            text: root.vacio;
+            font-size: 12px;
+            color: #94a3b8;
+            wrap: word-wrap;
+        }
+
+        if root.filas.length > 0 : Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #e2e8f0;
+            clip: true;
+            height: min(root.alto-maximo, 38px + root.filas.length * 34px + 18px);
+
+            ScrollView {
+                VerticalLayout {
+                    min-width: root.ancho-minimo;
+                    alignment: start;
+
+                    // Encabezado
+                    Rectangle {
+                        background: #f8fafc;
+                        min-height: 36px;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 12px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 8px;
+                            for col in root.columnas : Text {
+                                text: col.titulo;
+                                min-width: col.ancho;
+                                preferred-width: col.ancho;
+                                max-width: col.estira ? 100000px : col.ancho;
+                                horizontal-stretch: col.estira ? 1 : 0;
+                                horizontal-alignment: col.derecha ? right : left;
+                                vertical-alignment: center;
+                                font-size: 11px;
+                                font-weight: 800;
+                                color: #475569;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: #e2e8f0; }
+
+                    for fila in root.filas : Rectangle {
+                        background: fila.resaltada ? #eff6ff : #ffffff;
+                        min-height: 34px;
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 12px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 8px;
+                            for celda[i] in fila.celdas : Text {
+                                text: celda;
+                                min-width: root.columnas[i].ancho;
+                                preferred-width: root.columnas[i].ancho;
+                                max-width: root.columnas[i].estira ? 100000px : root.columnas[i].ancho;
+                                horizontal-stretch: root.columnas[i].estira ? 1 : 0;
+                                horizontal-alignment: root.columnas[i].derecha ? right : left;
+                                vertical-alignment: center;
+                                font-size: 11.5px;
+                                font-weight: fila.resaltada ? 700 : 500;
+                                color: fila.tonos[i] == 1 ? #15803d : fila.tonos[i] == 2 ? #b91c1c : fila.tonos[i] == 3 ? #94a3b8 : (fila.resaltada ? #1e3a8a : #1e293b);
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        // Barra azul de las filas del periodo revisado
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: 4px;
+                            height: parent.height;
+                            background: fila.resaltada ? #2563eb : transparent;
+                        }
+                        Rectangle {
+                            x: 0px;
+                            y: parent.height - 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: #f1f5f9;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Pestana inherits Rectangle {
+    in property <string> texto;
+    in property <bool> activa;
+    callback elegida();
+
+    height: 34px;
+    border-radius: 6px;
+    background: root.activa ? #1e40af : (ta.has-hover ? #e2e8f0 : #f1f5f9);
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: root.texto;
+            font-size: 12px;
+            font-weight: 700;
+            color: root.activa ? #ffffff : #334155;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.elegida(); }
+    }
+}
+
+// Panel completo del resumen: aviso de la revisión, tarjetas y pestañas de estadísticas.
+export component ResumenNominasPanel inherits VerticalLayout {
+    spacing: 16px;
+    alignment: start;
+
+    // Aviso: qué se resalta (o por qué no se resalta nada)
+    if AppData.nominas_resumen_banner != "" : Rectangle {
+        background: AppData.nominas_resumen_banner_tipo == 1 ? #eff6ff : AppData.nominas_resumen_banner_tipo == 2 ? #fffbeb : #f8fafc;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: AppData.nominas_resumen_banner_tipo == 1 ? #bfdbfe : AppData.nominas_resumen_banner_tipo == 2 ? #fde68a : #e2e8f0;
+
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 10px;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                cross-axis-self-alignment: center;
+                border-radius: 3px;
+                background: AppData.nominas_resumen_banner_tipo == 1 ? #2563eb : AppData.nominas_resumen_banner_tipo == 2 ? #d97706 : #94a3b8;
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: AppData.nominas_resumen_banner;
+                font-size: 12px;
+                font-weight: 600;
+                color: AppData.nominas_resumen_banner_tipo == 1 ? #1e3a8a : AppData.nominas_resumen_banner_tipo == 2 ? #92400e : #334155;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // Tarjetas (dos filas de tres)
+    HorizontalLayout {
+        spacing: 16px;
+        for t in AppData.nominas_resumen_tarjetas : TarjetaResumen { datos: t; }
+    }
+    if AppData.nominas_resumen_tarjetas_2.length > 0 : HorizontalLayout {
+        spacing: 16px;
+        for t in AppData.nominas_resumen_tarjetas_2 : TarjetaResumen { datos: t; }
+    }
+
+    // Pestañas de estadísticas
+    FlexboxLayout {
+        spacing: 8px;
+        cross-axis-alignment: center;
+        Pestana { texto: "Por mes"; activa: AppData.nominas_resumen_pestana == 0; elegida => { AppData.nominas_resumen_pestana = 0; } }
+        Pestana { texto: "Por trabajador"; activa: AppData.nominas_resumen_pestana == 1; elegida => { AppData.nominas_resumen_pestana = 1; } }
+        Pestana { texto: "Nómina contra cédula"; activa: AppData.nominas_resumen_pestana == 2; elegida => { AppData.nominas_resumen_pestana = 2; } }
+        Pestana { texto: "Composición"; activa: AppData.nominas_resumen_pestana == 3; elegida => { AppData.nominas_resumen_pestana = 3; } }
+    }
+
+    if AppData.nominas_resumen_pestana == 0 : TablaResumen {
+        titulo: "Nóminas por mes";
+        subtitulo: "Mes de la fecha final de pago. En azul, los meses del periodo revisado.";
+        vacio: "No hay nóminas con fecha de pago.";
+        ancho-minimo: 620px;
+        columnas: [
+            { titulo: "Mes", ancho: 150px, estira: true, derecha: false },
+            { titulo: "Nóminas", ancho: 80px, estira: false, derecha: true },
+            { titulo: "Trabajadores", ancho: 100px, estira: false, derecha: true },
+            { titulo: "Días pagados", ancho: 110px, estira: false, derecha: true },
+            { titulo: "Percepciones", ancho: 140px, estira: false, derecha: true },
+        ];
+        filas: AppData.nominas_resumen_por_mes;
+    }
+
+    if AppData.nominas_resumen_pestana == 1 : TablaResumen {
+        titulo: "Nóminas por trabajador";
+        subtitulo: "En azul, los trabajadores con nóminas o cédula dentro del periodo revisado.";
+        vacio: "No hay trabajadores.";
+        ancho-minimo: 900px;
+        columnas: [
+            { titulo: "Trabajador", ancho: 200px, estira: true, derecha: false },
+            { titulo: "NSS", ancho: 100px, estira: false, derecha: false },
+            { titulo: "Nóminas (en revisión)", ancho: 110px, estira: false, derecha: true },
+            { titulo: "Primer – último periodo", ancho: 170px, estira: false, derecha: false },
+            { titulo: "Días pagados", ancho: 90px, estira: false, derecha: true },
+            { titulo: "Percepciones", ancho: 120px, estira: false, derecha: true },
+            { titulo: "SDI promedio", ancho: 100px, estira: false, derecha: true },
+        ];
+        filas: AppData.nominas_resumen_por_trabajador;
+    }
+
+    if AppData.nominas_resumen_pestana == 2 : VerticalLayout {
+        spacing: 16px;
+        if AppData.nominas_resumen_cedula_nota != "" : Text {
+            text: AppData.nominas_resumen_cedula_nota;
+            font-size: 12px;
+            color: #475569;
+            wrap: word-wrap;
+        }
+        TablaResumen {
+            titulo: "Días por mes: nómina contra cédula";
+            subtitulo: "Diferencia = días pagados en nómina − días de la cédula de liquidación. En azul, los meses del periodo revisado.";
+            vacio: "No hay nóminas ni cédulas para comparar.";
+            ancho-minimo: 760px;
+            columnas: [
+                { titulo: "Mes", ancho: 140px, estira: true, derecha: false },
+                { titulo: "Días nómina", ancho: 100px, estira: false, derecha: true },
+                { titulo: "Días cédula", ancho: 100px, estira: false, derecha: true },
+                { titulo: "Diferencia", ancho: 90px, estira: false, derecha: true },
+                { titulo: "Solo en nómina", ancho: 120px, estira: false, derecha: true },
+                { titulo: "Solo en cédula", ancho: 120px, estira: false, derecha: true },
+            ];
+            filas: AppData.nominas_resumen_cedula_mes;
+        }
+        TablaResumen {
+            titulo: "Trabajadores con diferencias";
+            subtitulo: "Solo los trabajadores cuyos días de nómina y de cédula no coinciden.";
+            vacio: "Los días de nómina y de cédula coinciden en todos los trabajadores.";
+            ancho-minimo: 720px;
+            columnas: [
+                { titulo: "Trabajador", ancho: 200px, estira: true, derecha: false },
+                { titulo: "NSS", ancho: 100px, estira: false, derecha: false },
+                { titulo: "Días nómina", ancho: 100px, estira: false, derecha: true },
+                { titulo: "Días cédula", ancho: 100px, estira: false, derecha: true },
+                { titulo: "Diferencia", ancho: 90px, estira: false, derecha: true },
+            ];
+            filas: AppData.nominas_resumen_cedula_trabajador;
+        }
+    }
+
+    if AppData.nominas_resumen_pestana == 3 : HorizontalLayout {
+        spacing: 16px;
+        TablaResumen {
+            horizontal-stretch: 1;
+            titulo: "Tipo de nómina";
+            vacio: "Sin datos.";
+            ancho-minimo: 320px;
+            columnas: [
+                { titulo: "Tipo", ancho: 120px, estira: true, derecha: false },
+                { titulo: "Nóminas", ancho: 70px, estira: false, derecha: true },
+                { titulo: "En la revisión", ancho: 100px, estira: false, derecha: true },
+            ];
+            filas: AppData.nominas_resumen_tipos;
+        }
+        TablaResumen {
+            horizontal-stretch: 1;
+            titulo: "Periodicidad de pago";
+            vacio: "Sin datos.";
+            ancho-minimo: 320px;
+            columnas: [
+                { titulo: "Periodicidad", ancho: 120px, estira: true, derecha: false },
+                { titulo: "Nóminas", ancho: 70px, estira: false, derecha: true },
+                { titulo: "En la revisión", ancho: 100px, estira: false, derecha: true },
+            ];
+            filas: AppData.nominas_resumen_periodicidades;
+        }
+    }
+}

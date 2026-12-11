@@ -16,6 +16,8 @@ pub struct NominasDbStats {
     pub contratos_guardados: usize,
     pub detalles_guardados: usize,
     pub empleados_guardados: usize,
+    /// Nóminas cuyo UUID ya estaba en la base: no se duplicaron.
+    pub nominas_ya_registradas: usize,
     pub errores: Vec<String>,
 }
 
@@ -154,7 +156,7 @@ fn save_single_nomina_tx(
     tipo_concepto_cache: &HashMap<String, Uuid>,
     conceptos_cache: &Mutex<HashMap<(Uuid, String), Uuid>>,
     conceptos_cfdi_cache: &Mutex<HashMap<(String, String), Uuid>>,
-) -> Result<(usize, usize, usize, usize, usize), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<(usize, usize, usize, usize, usize, bool), Box<dyn std::error::Error + Send + Sync>> {
     let mut empleados_count = 0;
     let mut cfdis_count = 0;
     let mut contratos_count = 0;
@@ -169,6 +171,9 @@ fn save_single_nomina_tx(
     //
     // Devuelve ceros en todas las cuentas: no se insertó nada; la nómina ya
     // existía. La estadística `nominas_guardadas` no se incrementa.
+    //
+    // El último valor de la tupla es `true` solo en ese caso (nómina ya
+    // registrada); en el camino normal es `false`.
     let timbre_uuid_parsed = emp.uuid.as_deref().and_then(|u| Uuid::parse_str(u).ok());
     if let Some(uuid_timbre) = timbre_uuid_parsed {
         let ya_existe: bool = tx
@@ -182,7 +187,7 @@ fn save_single_nomina_tx(
                 "Nómina con UUID {} ya registrada; se omite para no duplicar.",
                 uuid_timbre
             );
-            return Ok((0, 0, 0, 0, 0));
+            return Ok((0, 0, 0, 0, 0, true));
         }
     }
 
@@ -730,7 +735,7 @@ fn save_single_nomina_tx(
         detalles_count += 1;
     }
 
-    Ok((empleados_count, cfdis_count, contratos_count, nominas_count, detalles_count))
+    Ok((empleados_count, cfdis_count, contratos_count, nominas_count, detalles_count, false))
 }
 
 pub fn save_nominas_concurrent(
@@ -836,6 +841,7 @@ pub fn save_nominas_concurrent(
     let contratos_count = AtomicUsize::new(0);
     let detalles_count = AtomicUsize::new(0);
     let empleados_count = AtomicUsize::new(0);
+    let ya_registradas_count = AtomicUsize::new(0);
     let errores = Mutex::new(Vec::new());
 
     employees.par_iter().for_each(|emp| {
@@ -905,7 +911,7 @@ pub fn save_nominas_concurrent(
             &conceptos_cache,
             &conceptos_cfdi_cache,
         ) {
-            Ok((e_c, c_c, ct_c, n_c, d_c)) => {
+            Ok((e_c, c_c, ct_c, n_c, d_c, ya_existe)) => {
                 if let Err(e) = tx.commit() {
                     errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
                         "Error haciendo commit para {}: {}",
@@ -917,6 +923,9 @@ pub fn save_nominas_concurrent(
                     contratos_count.fetch_add(ct_c, Ordering::Relaxed);
                     nominas_count.fetch_add(n_c, Ordering::Relaxed);
                     detalles_count.fetch_add(d_c, Ordering::Relaxed);
+                    if ya_existe {
+                        ya_registradas_count.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
             Err(e) => {
@@ -942,6 +951,7 @@ pub fn save_nominas_concurrent(
         contratos_guardados: contratos_count.load(Ordering::Relaxed),
         detalles_guardados: detalles_count.load(Ordering::Relaxed),
         empleados_guardados: empleados_count.load(Ordering::Relaxed),
+        nominas_ya_registradas: ya_registradas_count.load(Ordering::Relaxed),
         errores: errores.into_inner().unwrap(),
     };
 
@@ -1046,7 +1056,7 @@ pub fn save_nominas_to_db(
             &conceptos_cache,
             &conceptos_cfdi_cache,
         ) {
-            Ok((e_c, c_c, ct_c, n_c, d_c)) => {
+            Ok((e_c, c_c, ct_c, n_c, d_c, ya_existe)) => {
                 if let Err(e) = tx.commit() {
                     stats.errores.push(format!("Error haciendo commit: {:?}", e));
                 } else {
@@ -1055,6 +1065,9 @@ pub fn save_nominas_to_db(
                     stats.contratos_guardados += ct_c;
                     stats.nominas_guardadas += n_c;
                     stats.detalles_guardados += d_c;
+                    if ya_existe {
+                        stats.nominas_ya_registradas += 1;
+                    }
                 }
             }
             Err(e) => {

@@ -380,3 +380,111 @@ fn i1_liquidaciones_no_tocan_nominas() {
         "nominas.rs no debe ejecutar un DELETE sin filtro sobre nominas"
     );
 }
+
+#[test]
+fn diagnostico_explica_por_que_el_reporte_queda_vacio() {
+    use crate::db::nominas_reporte::diagnosticar_alcance_nominas;
+
+    let mut client = conectar();
+    let mut tx = client.transaction().unwrap();
+    let (_c, rp, rev, emp) = crear_contexto(&mut tx, "DIAG");
+
+    // Sin nóminas no hay nada que explicar.
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico sin nóminas");
+    assert_eq!(diag.nominas_registro_patronal, 0);
+    assert_eq!(diag.motivo_sin_nominas(), None);
+
+    // Nómina cargada, sin obras del usuario.
+    crear_nomina(&mut tx, rp, rev, emp, d(2026, 3, 1), d(2026, 3, 15));
+    sync(&mut tx, rev);
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico sin obras");
+    assert_eq!((diag.nominas_registro_patronal, diag.en_reporte, diag.obras_usuario, diag.tramos_asignados), (1, 0, 0, 0));
+    assert!(diag.motivo_sin_nominas().expect("motivo").contains("Registros de Obra"));
+
+    // Obra creada, sin días asignados.
+    let obra = crear_obra(&mut tx, rp, rev, "C9999999", d(2026, 1, 1), d(2026, 12, 31));
+    sync(&mut tx, rev);
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico sin días");
+    assert_eq!((diag.obras_usuario, diag.tramos_asignados), (1, 0));
+    assert!(diag.motivo_sin_nominas().expect("motivo").contains("días asignados"));
+
+    // Días asignados en el mes de la nómina: entra al reporte y ya no hay motivo.
+    asignar_cedula(&mut tx, rp, rev, emp, obra, 2026, 3, "MARZO", 15);
+    sync(&mut tx, rev);
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico con días");
+    assert!(diag.tramos_asignados > 0, "{diag:?}");
+    assert!(diag.en_reporte > 0, "la nómina debe entrar al reporte: {diag:?}");
+    assert_eq!(diag.motivo_sin_nominas(), None);
+
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn resumen_de_carga_muestra_nominas_sin_obra_y_solo_del_registro_patronal() {
+    use crate::db::nominas_reporte::fetch_all_nominas_for_stats;
+
+    let mut client = conectar();
+    let mut tx = client.transaction().unwrap();
+    let (_c, rp, rev, emp) = crear_contexto(&mut tx, "RESUMEN");
+    let (_c2, rp2, rev2, emp2) = crear_contexto(&mut tx, "OTRO");
+
+    // Sin obras ni días asignados: la nómina igual debe aparecer en el resumen de la carga.
+    let id_nomina = crear_nomina(&mut tx, rp, rev, emp, d(2026, 4, 1), d(2026, 4, 7));
+    let otra = crear_nomina(&mut tx, rp2, rev2, emp2, d(2026, 4, 1), d(2026, 4, 7));
+
+    let filas = fetch_all_nominas_for_stats(&mut tx, Some(rp)).expect("resumen del registro patronal");
+    let ids: Vec<Uuid> = filas.iter().map(|f| f.id_nomina).collect();
+    assert_eq!(ids, vec![id_nomina], "solo la nómina del registro patronal, aunque no tenga obra");
+
+    let todas = fetch_all_nominas_for_stats(&mut tx, None).expect("resumen sin filtro");
+    let ids: Vec<Uuid> = todas.iter().map(|f| f.id_nomina).collect();
+    assert!(ids.contains(&id_nomina) && ids.contains(&otra), "sin filtro: todas las nóminas");
+
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn dias_cedula_y_periodo_revisado_del_registro_patronal() {
+    use crate::db::nominas_reporte::{fetch_dias_cedula_registro_patronal, periodo_revisado};
+
+    let mut client = conectar();
+    let mut tx = client.transaction().unwrap();
+    let (_c, rp, rev, emp) = crear_contexto(&mut tx, "CEDULA");
+    let obra = crear_obra(&mut tx, rp, rev, "OBRA-CEDULA", d(2026, 1, 1), d(2026, 12, 31));
+    asignar_cedula(&mut tx, rp, rev, emp, obra, 2026, 3, "MARZO", 15);
+
+    let dias = fetch_dias_cedula_registro_patronal(&mut tx, rp).expect("días de cédula del RP");
+    assert_eq!(dias.len(), 1, "debe haber una fila por empleado y mes: {dias:?}");
+    assert_eq!(dias[0].id_empleado, emp);
+    assert_eq!(dias[0].anio, 2026);
+    assert_eq!(dias[0].mes, 3);
+    assert_eq!(dias[0].dias, 15.0);
+
+    // Otro registro patronal no debe traer los días de este.
+    let (_c2, rp2, _rev2, _emp2) = crear_contexto(&mut tx, "CEDULA-OTRO");
+    let otro = fetch_dias_cedula_registro_patronal(&mut tx, rp2).expect("días de cédula del otro RP");
+    assert!(otro.is_empty(), "no debe aparecer cédula de otro registro patronal: {otro:?}");
+
+    // Periodo revisado: sin fechas en la revisión de prueba.
+    assert_eq!(periodo_revisado(&mut tx, rev).expect("periodo revisado"), None);
+
+    tx.execute(
+        "UPDATE revisiones SET periodo_inicio = $2, periodo_fin = $3 WHERE id = $1",
+        &[&rev, &d(2026, 4, 1), &d(2026, 6, 30)],
+    )
+    .expect("fijar periodo de la revisión de prueba");
+    assert_eq!(
+        periodo_revisado(&mut tx, rev).expect("periodo revisado"),
+        Some((d(2026, 4, 1), d(2026, 6, 30)))
+    );
+
+    // Inicio posterior al fin: no hay periodo válido.
+    tx.execute(
+        "UPDATE revisiones SET periodo_inicio = $2, periodo_fin = $3 WHERE id = $1",
+        &[&rev, &d(2026, 7, 1), &d(2026, 6, 30)],
+    )
+    .expect("fijar periodo invertido de la revisión de prueba");
+    assert_eq!(periodo_revisado(&mut tx, rev).expect("periodo revisado"), None);
+
+    tx.rollback().unwrap();
+}
