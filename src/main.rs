@@ -1042,6 +1042,31 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
     app_data.set_revisiones_list(ModelRc::new(VecModel::from(filtered)));
 }
 
+/// Recalcula si la revisión seleccionada (su registro patronal) ya tiene cédulas/liquidaciones, nóminas,
+/// reportes y obras. Si no hay revisión, base o la consulta falla, deja los valores como estaban.
+fn refrescar_existencias_revision(ui: &MainWindow, pool: Option<&DbPool>) {
+    let app_data = ui.global::<AppData>();
+    let Ok(rev) = Uuid::parse_str(app_data.get_selected_revision_id().as_str()) else { return };
+    let Some(pool) = pool else { return };
+    let mut client = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            log::warn!("No se pudo revisar qué datos tiene la revisión: {}", e);
+            return;
+        }
+    };
+    match check_all_data_exists(&mut client, rev) {
+        Ok((has_cedulas, has_nominas, has_liquidaciones, has_obras)) => {
+            app_data.set_revision_has_cedulas(has_cedulas);
+            app_data.set_revision_has_nominas(has_nominas);
+            app_data.set_revision_has_liquidaciones(has_liquidaciones);
+            app_data.set_revision_has_obras(has_obras);
+            app_data.set_revision_has_all_data(has_obras && has_cedulas && has_nominas && has_liquidaciones);
+        }
+        Err(e) => log::warn!("No se pudo revisar qué datos tiene la revisión: {}", e),
+    }
+}
+
 fn load_obras_ui(ui: &MainWindow, pool: &DbPool, revision_id: &str) {
     if revision_id.trim().is_empty() {
         ui.global::<AppData>().set_obras_list(ModelRc::new(VecModel::default()));
@@ -7959,6 +7984,18 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         app_logic.on_open_resumen_cedulas_from_obras(render_resumen.clone());
         app_logic.on_open_cedulas_from_obras(render_resumen);
+    }
+
+    // 51c. Al abrir Registros de Obras: recalcula qué tiene la revisión (los botones dicen "Cargar" o "Resumen")
+    {
+        let ui_weak = main_window.as_weak();
+        let pool_clone = db_pool.clone();
+        app_logic.on_refrescar_existencias_revision(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let pool = crate::db::get_global_pool().or_else(|| pool_clone.clone());
+                refrescar_existencias_revision(&ui, pool.as_deref());
+            }
+        });
     }
 
     // 52. Cerrar modal de empresa no coincide en Cédulas
