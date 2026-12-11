@@ -2044,6 +2044,8 @@ callback recargar_cedulas_view();
     // Reporte Nóminas
     callback open_nominas_view();
     callback open_nominas_carga();
+    // Al abrir Registros de Obras: recalcula si la revisión ya tiene nóminas, liquidaciones, etc. (rótulos de los botones)
+    callback refrescar_existencias_revision();
 
     // Redimensionado de la ventana (alimenta las vistas responsivas)
     callback view_resized(length);
