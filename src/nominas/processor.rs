@@ -49,6 +49,8 @@ pub struct NominasProcessResult {
     pub error_guardado: Option<String>,
     /// true solo si se intentó guardar en la BD y no hubo error de guardado.
     pub guardado_en_bd: bool,
+    /// Nóminas cuyo UUID ya estaba en la base: no se duplicaron.
+    pub ya_registradas: usize,
 }
 
 /// A dónde se guardan las nóminas en la BD. `None` = solo validar y generar Excel (sin BD).
@@ -86,6 +88,7 @@ pub fn process_nominas(
             excel_path: None,
             error_guardado: None,
             guardado_en_bd: false,
+            ya_registradas: 0,
         });
     }
 
@@ -642,6 +645,7 @@ pub fn process_nominas(
     // Guardar en la base de datos PostgreSQL si hay empleados válidos
     let mut error_guardado: Option<String> = None;
     let mut intento_guardado = false;
+    let mut ya_registradas = 0usize;
     // Se guarda si hay registro patronal o revisión destino; sin ninguno se omite el bloque de BD.
     let destino_bd = destino.filter(|d| d.id_registro_patronal.is_some() || d.id_revision.is_some());
     if let Some(destino_guardado) = destino_bd.filter(|_| !valid_employees.is_empty()) {
@@ -670,6 +674,7 @@ pub fn process_nominas(
 
                 match crate::db::save_nominas_concurrent(&pool, &valid_employees, Some(&cb), destino_guardado) {
                     Ok(db_stats) => {
+                        ya_registradas = db_stats.nominas_ya_registradas;
                         log::info!(
                             "Nóminas guardadas en PostgreSQL concurrentemente: {} nóminas, {} cfdis, {} contratos, {} detalles, {} empleados",
                             db_stats.nominas_guardadas,
@@ -719,5 +724,6 @@ pub fn process_nominas(
         excel_path: generated_excel_path,
         guardado_en_bd: intento_guardado && error_guardado.is_none(),
         error_guardado,
+        ya_registradas,
     })
 }

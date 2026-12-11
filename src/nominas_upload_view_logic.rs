@@ -5,13 +5,17 @@ use uuid::Uuid;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::db::nominas_reporte::{
-    fetch_all_nominas_for_stats, summarize_nominas, month_name_es,
+    fetch_all_nominas_for_stats, fetch_dias_cedula_registro_patronal, month_name_es,
+    periodo_revisado, summarize_nominas,
 };
 use crate::db::DbPool;
-use crate::nominas_view_logic::{fmt_dias, fmt_money, NominasSessionState};
+use crate::nominas_resumen::{resumir, Periodo, ResumenCargaNominas, Totales};
+use crate::nominas_view_logic::{fmt_dias, fmt_fecha, fmt_money, NominasSessionState};
 use crate::rustfs::{sanitize_path_component, sanitize_relative_path};
 use crate::show_toast_message;
-use crate::{AppData, AppLogic, FileItemData, MainWindow, NominaRow};
+use crate::{
+    AppData, AppLogic, FileItemData, FilaResumen, MainWindow, NominaRow, TarjetaResumenNomina,
+};
 
 /// Contexto con el que se cargan nóminas: a qué registro patronal (y, si aplica, a qué revisión)
 /// se guardan. Se fija al abrir la vista de carga y es la única fuente de cliente, RP y ruta RustFS.
@@ -395,7 +399,31 @@ pub fn load_nominas_upload_stats(
         .get()
         .map_err(|e| format!("Error de conexión a la base de datos: {}", e))?;
 
-    let rows = fetch_all_nominas_for_stats(&mut client, None)?;
+    // Solo las nóminas del registro patronal de la carga (sin contexto: todas).
+    let ctx = session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contexto
+        .clone();
+    let id_rp = ctx.as_ref().map(|c| c.id_registro_patronal);
+    let rows = fetch_all_nominas_for_stats(&mut client, id_rp)?;
+
+    // Días de cédula del registro patronal y periodo revisado de la revisión (si la hay).
+    // Si fallan, el resumen sale sin cédula o sin resaltar, pero la carga se muestra igual.
+    let cedula = match id_rp {
+        Some(rp) => fetch_dias_cedula_registro_patronal(&mut client, rp).unwrap_or_else(|e| {
+            log::warn!("Resumen de nóminas sin días de cédula: {}", e);
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let periodo = match ctx.as_ref().and_then(|c| c.id_revision) {
+        Some(rev) => periodo_revisado(&mut client, rev).unwrap_or_else(|e| {
+            log::warn!("Resumen de nóminas sin periodo revisado: {}", e);
+            None
+        }),
+        None => None,
+    };
 
     let d = ui.global::<AppData>();
 
@@ -413,6 +441,9 @@ pub fn load_nominas_upload_stats(
         d.set_nominas_view_mes_stats(ModelRc::new(VecModel::from(Vec::new())));
         return Ok(());
     }
+
+    let resumen = resumir(&rows, &cedula, periodo);
+    publicar_resumen(&d, &resumen, ctx.as_ref());
 
     let s = summarize_nominas(&rows);
 
@@ -558,7 +589,12 @@ pub fn load_nominas_upload_stats(
             total_gravado_str: crate::nominas_view_logic::fmt_money(r.percepciones_gravadas).into(),
             total_exento_str: crate::nominas_view_logic::fmt_money(r.percepciones_exentas).into(),
             num_percepciones: r.num_percepciones,
-            row_bg_color: slint::Color::from_rgb_u8(0xff, 0xff, 0xff),
+            // Nóminas del periodo revisado, en azul (igual que el resumen).
+            row_bg_color: if crate::nominas_resumen::en_periodo(r.fecha_periodo, periodo) {
+                slint::Color::from_rgb_u8(0xef, 0xf6, 0xff)
+            } else {
+                slint::Color::from_rgb_u8(0xff, 0xff, 0xff)
+            },
             row_hover_color: slint::Color::from_rgb_u8(0xf1, 0xf5, 0xf9),
             percepcion_detalle_str: "-".into(),
             salario_diario_str: crate::nominas_view_logic::fmt_money(r.salario_diario_integrado).into(),
@@ -585,6 +621,352 @@ pub fn load_nominas_upload_stats(
     }
 
     Ok(())
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Resumen de la carga (panel de tarjetas y pestañas)
+// ────────────────────────────────────────────────────────────────────────────
+
+const TONO_NORMAL: i32 = 0;
+const TONO_VERDE: i32 = 1;
+const TONO_ROJO: i32 = 2;
+const TONO_TENUE: i32 = 3;
+
+/// "Marzo 2026".
+fn nombre_mes(anio: i32, mes: u32) -> String {
+    let nombre = month_name_es(mes).to_lowercase();
+    let mut letras = nombre.chars();
+    match letras.next() {
+        Some(primera) => format!("{}{} {}", primera.to_uppercase(), letras.as_str(), anio),
+        None => format!("{}/{}", mes, anio),
+    }
+}
+
+fn nombre_mes_de(fecha: Option<chrono::NaiveDate>) -> String {
+    use chrono::Datelike;
+    fecha.map_or_else(|| "-".to_string(), |f| nombre_mes(f.year(), f.month()))
+}
+
+fn rango_meses(t: &Totales) -> String {
+    let primero = nombre_mes_de(t.primer_periodo);
+    let ultimo = nombre_mes_de(t.ultimo_periodo);
+    if primero == ultimo {
+        primero
+    } else {
+        format!("{} – {}", primero, ultimo)
+    }
+}
+
+/// Diferencia de días con signo ("+10", "-15", "0").
+fn fmt_diferencia(v: f64) -> String {
+    if v.abs() < 0.005 {
+        "0".to_string()
+    } else if v > 0.0 {
+        format!("+{}", fmt_dias(v))
+    } else {
+        format!("-{}", fmt_dias(-v))
+    }
+}
+
+fn tono_diferencia(v: f64) -> i32 {
+    if v.abs() < 0.005 {
+        TONO_VERDE
+    } else {
+        TONO_ROJO
+    }
+}
+
+fn fila(celdas: Vec<String>, tonos: Vec<i32>, resaltada: bool) -> FilaResumen {
+    FilaResumen {
+        celdas: ModelRc::new(VecModel::from(
+            celdas.into_iter().map(slint::SharedString::from).collect::<Vec<_>>(),
+        )),
+        tonos: ModelRc::new(VecModel::from(tonos)),
+        resaltada,
+    }
+}
+
+fn tarjeta(titulo: &str, icono: &str, valor: String, detalle: String, revision: String) -> TarjetaResumenNomina {
+    TarjetaResumenNomina {
+        titulo: titulo.into(),
+        icono: icono.into(),
+        valor: valor.into(),
+        detalle: detalle.into(),
+        revision: revision.into(),
+    }
+}
+
+/// Aviso sobre qué se resalta: (texto, tipo). Tipo 0 informativo, 1 revisión con periodo, 2 aviso.
+fn banner_resumen(ctx: Option<&ContextoCargaNominas>, periodo: Option<Periodo>) -> (String, i32) {
+    match (ctx.and_then(|c| c.id_revision.map(|_| c)), periodo) {
+        (Some(c), Some((inicio, fin))) => (
+            format!(
+                "Se muestran todas las nóminas del registro patronal. En azul, lo que corresponde al periodo revisado de la revisión {}: {} al {}.",
+                c.revision_nombre,
+                fmt_fecha(Some(inicio)),
+                fmt_fecha(Some(fin))
+            ),
+            1,
+        ),
+        (Some(c), None) => (
+            format!(
+                "La revisión {} no tiene periodo revisado (fecha de inicio y fin), así que no se resalta nada: se muestran todas las nóminas del registro patronal.",
+                c.revision_nombre
+            ),
+            2,
+        ),
+        (None, _) => (
+            "Se muestran todas las nóminas del registro patronal. Para resaltar el periodo revisado, abre la carga desde una revisión.".to_string(),
+            0,
+        ),
+    }
+}
+
+/// Tarjetas del resumen: dos filas de tres.
+fn tarjetas_resumen(r: &ResumenCargaNominas) -> (Vec<TarjetaResumenNomina>, Vec<TarjetaResumenNomina>) {
+    let g = &r.general;
+    let v = &r.revision;
+    let con_rev = r.periodo_revision.is_some();
+    let rev = |texto: String| if con_rev { texto } else { String::new() };
+
+    let fila1 = vec![
+        tarjeta(
+            "PERIODOS PROCESADOS",
+            "📅",
+            rango_meses(g),
+            format!("{} mes(es) con nóminas", g.meses),
+            rev(if v.nominas == 0 {
+                "En la revisión: sin nóminas".to_string()
+            } else {
+                format!("En la revisión: {} ({} mes(es))", rango_meses(v), v.meses)
+            }),
+        ),
+        tarjeta(
+            "TRABAJADORES",
+            "👥",
+            g.trabajadores.to_string(),
+            format!("Promedio: {} días pagados por trabajador", fmt_dias(g.prom_dias_trabajador)),
+            rev(format!(
+                "En la revisión: {} · {} días por trabajador",
+                v.trabajadores,
+                fmt_dias(v.prom_dias_trabajador)
+            )),
+        ),
+        tarjeta(
+            "NÓMINAS / DÍAS PAGADOS",
+            "📄",
+            format!("{} nóminas", g.nominas),
+            format!("Días pagados: {}", fmt_dias(g.dias_pagados)),
+            rev(format!("En la revisión: {} nóminas · {} días", v.nominas, fmt_dias(v.dias_pagados))),
+        ),
+    ];
+
+    let fila2 = vec![
+        tarjeta(
+            "TOTAL PERCEPCIONES",
+            "💵",
+            fmt_money(g.percepciones),
+            format!("Promedio por trabajador: {}", fmt_money(g.prom_percepciones_trabajador)),
+            rev(format!("En la revisión: {}", fmt_money(v.percepciones))),
+        ),
+        tarjeta(
+            "SDI PROMEDIO",
+            "📈",
+            fmt_money(g.sdi_prom),
+            format!("Mínimo {} · Máximo {}", fmt_money(g.sdi_min), fmt_money(g.sdi_max)),
+            rev(format!(
+                "En la revisión: {} (mín. {} · máx. {})",
+                fmt_money(v.sdi_prom),
+                fmt_money(v.sdi_min),
+                fmt_money(v.sdi_max)
+            )),
+        ),
+        tarjeta(
+            "DÍAS DE CÉDULA",
+            "📋",
+            fmt_dias(g.dias_cedula),
+            format!("Nómina − cédula: {} días", fmt_diferencia(g.dias_pagados - g.dias_cedula)),
+            rev(format!(
+                "En la revisión: {} días (nómina − cédula: {})",
+                fmt_dias(v.dias_cedula),
+                fmt_diferencia(v.dias_pagados - v.dias_cedula)
+            )),
+        ),
+    ];
+    (fila1, fila2)
+}
+
+fn filas_por_mes_ui(r: &ResumenCargaNominas) -> Vec<FilaResumen> {
+    r.por_mes
+        .iter()
+        .filter(|m| m.nominas > 0)
+        .map(|m| {
+            fila(
+                vec![
+                    nombre_mes(m.anio, m.mes),
+                    m.nominas.to_string(),
+                    m.trabajadores.to_string(),
+                    fmt_dias(m.dias_pagados),
+                    fmt_money(m.percepciones),
+                ],
+                vec![TONO_NORMAL; 5],
+                m.en_revision,
+            )
+        })
+        .collect()
+}
+
+fn filas_por_trabajador_ui(r: &ResumenCargaNominas) -> Vec<FilaResumen> {
+    let con_rev = r.periodo_revision.is_some();
+    r.por_trabajador
+        .iter()
+        .map(|t| {
+            if t.solo_en_cedula {
+                return fila(
+                    vec![
+                        t.nombre.to_uppercase(),
+                        t.nss.clone(),
+                        "0".to_string(),
+                        "Solo en cédula".to_string(),
+                        "0".to_string(),
+                        "-".to_string(),
+                        "-".to_string(),
+                    ],
+                    vec![TONO_NORMAL, TONO_NORMAL, TONO_ROJO, TONO_TENUE, TONO_TENUE, TONO_TENUE, TONO_TENUE],
+                    t.en_revision,
+                );
+            }
+            let nominas = if con_rev {
+                format!("{} ({})", t.nominas, t.nominas_en_revision)
+            } else {
+                t.nominas.to_string()
+            };
+            let periodos = if t.primer_periodo == t.ultimo_periodo {
+                fmt_fecha(t.primer_periodo)
+            } else {
+                format!("{} – {}", fmt_fecha(t.primer_periodo), fmt_fecha(t.ultimo_periodo))
+            };
+            let sdi = if t.sdi_prom > 0.0 { fmt_money(t.sdi_prom) } else { "-".to_string() };
+            fila(
+                vec![
+                    t.nombre.to_uppercase(),
+                    t.nss.clone(),
+                    nominas,
+                    periodos,
+                    fmt_dias(t.dias_pagados),
+                    fmt_money(t.percepciones),
+                    sdi,
+                ],
+                vec![TONO_NORMAL; 7],
+                t.en_revision,
+            )
+        })
+        .collect()
+}
+
+fn filas_cedula_mes_ui(r: &ResumenCargaNominas) -> Vec<FilaResumen> {
+    r.por_mes
+        .iter()
+        .map(|m| {
+            let tono_cuenta = |n: usize| if n == 0 { TONO_TENUE } else { TONO_ROJO };
+            fila(
+                vec![
+                    nombre_mes(m.anio, m.mes),
+                    fmt_dias(m.dias_pagados),
+                    fmt_dias(m.dias_cedula),
+                    fmt_diferencia(m.diferencia_dias),
+                    m.trabajadores_solo_nomina.to_string(),
+                    m.trabajadores_solo_cedula.to_string(),
+                ],
+                vec![
+                    TONO_NORMAL,
+                    TONO_NORMAL,
+                    TONO_NORMAL,
+                    tono_diferencia(m.diferencia_dias),
+                    tono_cuenta(m.trabajadores_solo_nomina),
+                    tono_cuenta(m.trabajadores_solo_cedula),
+                ],
+                m.en_revision,
+            )
+        })
+        .collect()
+}
+
+fn filas_cedula_trabajador_ui(r: &ResumenCargaNominas) -> Vec<FilaResumen> {
+    let mut lista: Vec<&crate::nominas_resumen::FilaTrabajador> = r
+        .por_trabajador
+        .iter()
+        .filter(|t| t.diferencia_dias.abs() >= 0.005)
+        .collect();
+    // Primero las diferencias más grandes.
+    lista.sort_by(|a, b| {
+        b.diferencia_dias
+            .abs()
+            .total_cmp(&a.diferencia_dias.abs())
+            .then_with(|| a.nombre.cmp(&b.nombre))
+    });
+    lista
+        .into_iter()
+        .map(|t| {
+            fila(
+                vec![
+                    t.nombre.to_uppercase(),
+                    t.nss.clone(),
+                    fmt_dias(t.dias_pagados),
+                    fmt_dias(t.dias_cedula),
+                    fmt_diferencia(t.diferencia_dias),
+                ],
+                vec![TONO_NORMAL, TONO_NORMAL, TONO_NORMAL, TONO_NORMAL, tono_diferencia(t.diferencia_dias)],
+                t.en_revision,
+            )
+        })
+        .collect()
+}
+
+fn nota_cedula(r: &ResumenCargaNominas) -> String {
+    if r.general.dias_cedula <= 0.0 {
+        "Este registro patronal aún no tiene días de cédula (liquidaciones cargadas), así que la diferencia es igual a los días de nómina.".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn filas_grupos_ui(grupos: &[crate::nominas_resumen::Grupo], con_rev: bool) -> Vec<FilaResumen> {
+    grupos
+        .iter()
+        .map(|g| {
+            let en_rev = if con_rev { g.nominas_en_revision.to_string() } else { "-".to_string() };
+            fila(
+                vec![g.etiqueta.clone(), g.nominas.to_string(), en_rev],
+                vec![TONO_NORMAL, TONO_NORMAL, if con_rev { TONO_NORMAL } else { TONO_TENUE }],
+                con_rev && g.nominas_en_revision > 0,
+            )
+        })
+        .collect()
+}
+
+fn modelo<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(v))
+}
+
+/// Publica en la interfaz el resumen de la carga.
+pub(crate) fn publicar_resumen(d: &AppData, r: &ResumenCargaNominas, ctx: Option<&ContextoCargaNominas>) {
+    let (banner, tipo) = banner_resumen(ctx, r.periodo_revision);
+    d.set_nominas_resumen_banner(banner.into());
+    d.set_nominas_resumen_banner_tipo(tipo);
+
+    let (fila1, fila2) = tarjetas_resumen(r);
+    d.set_nominas_resumen_tarjetas(modelo(fila1));
+    d.set_nominas_resumen_tarjetas_2(modelo(fila2));
+
+    let con_rev = r.periodo_revision.is_some();
+    d.set_nominas_resumen_por_mes(modelo(filas_por_mes_ui(r)));
+    d.set_nominas_resumen_por_trabajador(modelo(filas_por_trabajador_ui(r)));
+    d.set_nominas_resumen_cedula_mes(modelo(filas_cedula_mes_ui(r)));
+    d.set_nominas_resumen_cedula_trabajador(modelo(filas_cedula_trabajador_ui(r)));
+    d.set_nominas_resumen_cedula_nota(nota_cedula(r).into());
+    d.set_nominas_resumen_tipos(modelo(filas_grupos_ui(&r.tipos_nomina, con_rev)));
+    d.set_nominas_resumen_periodicidades(modelo(filas_grupos_ui(&r.periodicidades, con_rev)));
 }
 
 impl NominasUploadSessionState {
@@ -812,6 +1194,28 @@ pub fn wire_nominas_upload_callbacks(
                 _ => None,
             };
 
+            // Si las nóminas se leyeron pero no aparecen en el reporte, explica por qué
+            // (obras o días asignados que faltan). Un fallo aquí no detiene la carga.
+            let motivo_msg: Option<String> = match res {
+                Ok(ref r) if r.valid_count > 0 => match (pool_w.as_ref(), revision_id_w) {
+                    (Some(pool), Some(rev)) => match pool.get() {
+                        Ok(mut client) => match crate::db::nominas_reporte::diagnosticar_alcance_nominas(&mut client, rev) {
+                            Ok(diag) => diag.motivo_sin_nominas(),
+                            Err(e) => {
+                                log::warn!("No se pudo diagnosticar el alcance de nóminas: {}", e);
+                                None
+                            }
+                        },
+                        Err(e) => {
+                            log::warn!("Sin conexión para diagnosticar el alcance de nóminas: {}", e);
+                            None
+                        }
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+
             let ui_final = ui_w.clone();
             let session_final = session_w.clone();
             let pool_final = pool_w.clone();
@@ -905,23 +1309,33 @@ pub fn wire_nominas_upload_callbacks(
                         }
                         let mut msg = if rustfs_err > 0 {
                             format!(
-                                "Procesamiento completado: {} nóminas válidas, {} omitidas o inválidas. RustFS: {} subido(s), {} error(es).",
+                                "Procesamiento completado: {} nómina(s) leída(s), {} descartada(s). RustFS: {} subido(s), {} error(es).",
                                 r.valid_count, r.invalid_count, rustfs_ok, rustfs_err
                             )
                         } else if rustfs_ok > 0 {
                             format!(
-                                "Procesamiento completado: {} nóminas válidas, {} omitidas o inválidas. {} archivo(s) en RustFS.",
+                                "Procesamiento completado: {} nómina(s) leída(s), {} descartada(s). {} archivo(s) en RustFS.",
                                 r.valid_count, r.invalid_count, rustfs_ok
                             )
                         } else {
                             format!(
-                                "Procesamiento completado: {} nóminas válidas, {} omitidas o inválidas.",
+                                "Procesamiento completado: {} nómina(s) leída(s), {} descartada(s).",
                                 r.valid_count, r.invalid_count
                             )
                         };
+                        if r.ya_registradas > 0 {
+                            msg.push_str(&format!(
+                                " {} ya estaban cargadas y no se duplicaron.",
+                                r.ya_registradas
+                            ));
+                        }
                         if let Some(ref extra) = copy_msg {
                             msg.push(' ');
                             msg.push_str(extra);
+                        }
+                        if let Some(ref motivo) = motivo_msg {
+                            msg.push(' ');
+                            msg.push_str(motivo);
                         }
                         if let Some(ref err) = r.error_guardado {
                             crate::form_errors::mostrar_error_sistema(

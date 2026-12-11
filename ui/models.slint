@@ -642,6 +642,32 @@ export struct EmpleadoMesStatsRow {
     dias_cedula: string,
 }
 
+/// Tarjeta del resumen de la carga de nóminas: total del registro patronal y, aparte, la parte de la revisión.
+export struct TarjetaResumenNomina {
+    titulo: string,
+    icono: string,
+    valor: string,
+    detalle: string,
+    // Vacío = no hay revisión con periodo revisado (no se muestra la línea).
+    revision: string,
+}
+
+/// Columna de una tabla del resumen de nóminas.
+export struct ColumnaResumen {
+    titulo: string,
+    ancho: length,
+    estira: bool,
+    derecha: bool,
+}
+
+/// Fila de una tabla del resumen. `tonos[i]`: 0 normal, 1 verde, 2 rojo, 3 tenue.
+/// `resaltada`: corresponde al periodo revisado de la revisión actual.
+export struct FilaResumen {
+    celdas: [string],
+    tonos: [int],
+    resaltada: bool,
+}
+
 export struct MesStatsRow {
     mes: string,
     anio: int,
@@ -1281,6 +1307,7 @@ export global AppData {
     in-out property <int> nominas_view_files_count: 0;
     in-out property <string> nominas_view_total_size_str: "0.0 MB";
     in-out property <string> nominas_view_extracted_count_str: "0 Nóminas Extraídas";
+    in-out property <string> nominas_view_motivo_vacio: "";
     in-out property <int> nominas_view_warning_count: 0;
     in-out property <string> nominas_view_status_banner_text: "Sin archivos en memoria temporal";
     in-out property <bool> nominas_view_is_processing: false;
@@ -1301,6 +1328,22 @@ export global AppData {
     // Estadísticas mensuales (para análisis del analista)
     in-out property <[MesStatsRow]> nominas_view_mes_stats: [];
     in-out property <int> nominas_view_total_empleados_unicos: 0;
+
+    // Resumen de la carga de nóminas (todo el registro patronal; lo del periodo revisado, resaltado)
+    // banner_tipo: 0 informativo (sin revisión), 1 revisión con periodo, 2 aviso (revisión sin periodo)
+    in-out property <string> nominas_resumen_banner: "";
+    in-out property <int> nominas_resumen_banner_tipo: 0;
+    in-out property <[TarjetaResumenNomina]> nominas_resumen_tarjetas: [];
+    in-out property <[TarjetaResumenNomina]> nominas_resumen_tarjetas_2: [];
+    // Pestaña: 0 por mes, 1 por trabajador, 2 nómina contra cédula, 3 composición
+    in-out property <int> nominas_resumen_pestana: 0;
+    in-out property <[FilaResumen]> nominas_resumen_por_mes: [];
+    in-out property <[FilaResumen]> nominas_resumen_por_trabajador: [];
+    in-out property <[FilaResumen]> nominas_resumen_cedula_mes: [];
+    in-out property <[FilaResumen]> nominas_resumen_cedula_trabajador: [];
+    in-out property <string> nominas_resumen_cedula_nota: "";
+    in-out property <[FilaResumen]> nominas_resumen_tipos: [];
+    in-out property <[FilaResumen]> nominas_resumen_periodicidades: [];
 
     // Modal de Alerta: Discrepancias en Nóminas XML
     in-out property <bool> show_nominas_mismatch_modal: false;

@@ -1,5 +1,5 @@
 use chrono::{Datelike, NaiveDate};
-use crate::db::local::Client;
+use crate::db::local::{Client, GenericClient};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -730,17 +730,17 @@ pub fn fetch_percepciones_por_nomina(
     Ok(map)
 }
 
-/// Obtiene TODAS las nóminas procesadas (de la tabla `nominas`) para
-/// las estadísticas de la vista de carga. A diferencia de
-/// `fetch_nominas_reporte` (que lee de `reportes_nominas` filtradas),
-/// esta consulta devuelve TODAS las nóminas procesadas sin filtrar
-/// por obra de usuario ni coincidencia de fechas.
+/// Obtiene las nóminas procesadas (de la tabla `nominas`) para el resumen
+/// de la vista de carga. A diferencia de `fetch_nominas_reporte` (que lee de
+/// `reportes_nominas` filtradas), no filtra por obra de usuario ni por días
+/// asignados: el resumen muestra lo que se cargó aunque todavía no entre al
+/// reporte de ninguna revisión.
 ///
-/// Incluye joins con empleados, revisiones, cfdis y contratos para
-/// obtener todos los campos necesarios para las estadísticas.
-pub fn fetch_all_nominas_for_stats(
-    client: &mut Client,
-    id_cliente: Option<Uuid>,
+/// `id_registro_patronal`: solo las nóminas de ese registro patronal (las
+/// nóminas pertenecen al RP; sus revisiones las comparten). `None` = todas.
+pub fn fetch_all_nominas_for_stats<C: GenericClient>(
+    client: &mut C,
+    id_registro_patronal: Option<Uuid>,
 ) -> Result<Vec<NominaReporteRowDb>, String> {
     let sql = format!(
         r#"
@@ -795,15 +795,7 @@ pub fn fetch_all_nominas_for_stats(
             LEFT JOIN cfdis cf ON cf.id = n.id_cfdi
             LEFT JOIN contratos ct ON ct.id_cfdi = n.id_cfdi
             LEFT JOIN per ON per.id_nomina = n.id
-            WHERE ($1 IS NULL OR e.id_cliente = $1)
-              AND EXISTS (
-                  SELECT 1
-                  FROM reportes_liquidaciones rl
-                  JOIN reportes_vinculaciones_obras_liquidaciones rv
-                       ON rv.id_reporte_liquidacion = rl.id
-                  WHERE rl.id_empleado = n.id_empleado
-                    AND rv.id_registro_obra IS NOT NULL
-              )
+            WHERE ($1 IS NULL OR COALESCE(n.id_registro_patronal, r.id_registro_patronal) = $1)
         )
         SELECT
             b.id_nomina,
@@ -845,7 +837,7 @@ pub fn fetch_all_nominas_for_stats(
     );
 
     let rows = client
-        .query(sql.as_str(), &[&id_cliente])
+        .query(sql.as_str(), &[&id_registro_patronal])
         .map_err(|e| format!("Error consultando nóminas para estadísticas: {}", e))?;
 
     let mut result = Vec::with_capacity(rows.len());
@@ -1553,6 +1545,73 @@ pub fn check_all_data_exists(
     Ok((cedulas, nominas, reportes, obras))
 }
 
+/// Cuántas nóminas hay y por qué podrían no aparecer en el reporte de nóminas de una revisión.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiagnosticoAlcanceNominas {
+    /// Nóminas del registro patronal de la revisión (o ligadas a la revisión).
+    pub nominas_registro_patronal: i64,
+    /// Filas ACTIVO del reporte de nóminas de la revisión.
+    pub en_reporte: i64,
+    /// Registros de obra creados por el usuario y activos en la revisión.
+    pub obras_usuario: i64,
+    /// Tramos con días (> 0) asignados a esas obras.
+    pub tramos_asignados: i64,
+}
+
+impl DiagnosticoAlcanceNominas {
+    /// Explica al usuario por qué hay nóminas cargadas pero el reporte de nóminas está vacío.
+    /// Devuelve `None` si no hay nada que explicar (no hay nóminas o ya aparecen en el reporte).
+    pub fn motivo_sin_nominas(&self) -> Option<String> {
+        if self.nominas_registro_patronal == 0 || self.en_reporte > 0 {
+            return None;
+        }
+        let n = self.nominas_registro_patronal;
+        let texto = if self.obras_usuario == 0 {
+            format!(
+                "Hay {n} nómina(s) cargadas del registro patronal, pero esta revisión todavía no tiene Registros de Obra creados por ti. Crea la obra en Registros de Obras (F5) y asigna los días de los trabajadores en Reporte Liquidaciones (F8); entonces las nóminas aparecerán aquí."
+            )
+        } else if self.tramos_asignados == 0 {
+            format!(
+                "Hay {n} nómina(s) cargadas del registro patronal, pero ningún trabajador tiene días asignados a una obra de esta revisión. Asígnalos en Reporte Liquidaciones (F8) con el Asistente de asignación o Asignar Máximo; entonces las nóminas aparecerán aquí."
+            )
+        } else {
+            format!(
+                "Hay {n} nómina(s) cargadas del registro patronal, pero ninguna coincide con los trabajadores y meses que tienen días asignados a las obras de esta revisión."
+            )
+        };
+        Some(texto)
+    }
+}
+
+/// Diagnostica el alcance de las nóminas de una revisión (una sola consulta).
+pub fn diagnosticar_alcance_nominas<C: GenericClient>(
+    client: &mut C,
+    id_revision: Uuid,
+) -> Result<DiagnosticoAlcanceNominas, String> {
+    let row = client
+        .query_one(
+            r#"
+            SELECT
+              (SELECT COUNT(*) FROM nominas n WHERE n.id_revision = $1
+                  OR n.id_registro_patronal = (SELECT r.id_registro_patronal FROM revisiones r WHERE r.id = $1)),
+              (SELECT COUNT(*) FROM reportes_nominas rn WHERE rn.id_revision = $1 AND rn.estado = 'ACTIVO'),
+              (SELECT COUNT(*) FROM registros_obras ro WHERE ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) AND ro.activa),
+              (SELECT COUNT(*) FROM reportes_detalles_liquidaciones d
+                  JOIN registros_obras ro ON ro.id = d.id_registro_obra
+                  WHERE ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) AND ro.activa
+                    AND COALESCE(d.dias_registro_obra, 0) > 0)
+            "#,
+            &[&id_revision],
+        )
+        .map_err(|e| format!("Error diagnosticando el alcance de nóminas: {}", e))?;
+    Ok(DiagnosticoAlcanceNominas {
+        nominas_registro_patronal: row.get(0),
+        en_reporte: row.get(1),
+        obras_usuario: row.get(2),
+        tramos_asignados: row.get(3),
+    })
+}
+
 /// Exporta el Reporte de Nóminas a un archivo Excel (.xlsx) profesional.
 pub fn export_reporte_nominas_to_excel(
     file_path: &std::path::Path,
@@ -1881,6 +1940,78 @@ pub fn export_reporte_nominas_to_excel(
     Ok(())
 }
 
+/// Días de cédula (liquidaciones) de un trabajador en un mes, del registro patronal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiasCedulaMes {
+    pub id_empleado: Uuid,
+    pub nombre: String,
+    pub nss: String,
+    pub anio: i32,
+    pub mes: u32,
+    pub dias: f64,
+}
+
+/// Días de cédula por trabajador y mes de todas las liquidaciones del registro patronal.
+pub fn fetch_dias_cedula_registro_patronal<C: GenericClient>(
+    client: &mut C,
+    id_registro_patronal: Uuid,
+) -> Result<Vec<DiasCedulaMes>, String> {
+    let sql = r#"
+        SELECT l.id_empleado, TRIM(COALESCE(e.nombre, '')), TRIM(COALESCE(e.nss, '')),
+               CAST(l.anio_periodo AS INTEGER),
+               CAST(COALESCE(l.mes_periodo_int, CASE UPPER(TRIM(l.mes_periodo))
+                    WHEN 'ENERO' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN 'MARZO' THEN 3 WHEN 'ABRIL' THEN 4
+                    WHEN 'MAYO' THEN 5 WHEN 'JUNIO' THEN 6 WHEN 'JULIO' THEN 7 WHEN 'AGOSTO' THEN 8
+                    WHEN 'SEPTIEMBRE' THEN 9 WHEN 'OCTUBRE' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN 'DICIEMBRE' THEN 12 END) AS INTEGER) AS mes,
+               CAST(SUM(COALESCE(dl.dias, 0)) AS REAL)
+        FROM liquidaciones l
+        JOIN empleados e ON e.id = l.id_empleado
+        JOIN detalles_liquidaciones dl ON dl.id_liquidacion = l.id
+        WHERE l.id_registro_patronal = $1 AND l.anio_periodo IS NOT NULL
+        GROUP BY l.id_empleado, 2, 3, 4, 5
+        HAVING mes BETWEEN 1 AND 12
+    "#;
+
+    let rows = client
+        .query(sql, &[&id_registro_patronal])
+        .map_err(|e| format!("Error consultando los días de cédula: {}", e))?;
+
+    Ok(rows
+        .iter()
+        .map(|r| DiasCedulaMes {
+            id_empleado: r.get(0),
+            nombre: row_get_str(r, 1),
+            nss: row_get_str(r, 2),
+            anio: row_get_i32(r, 3),
+            mes: row_get_i32(r, 4) as u32,
+            dias: row_get_f64(r, 5),
+        })
+        .collect())
+}
+
+/// Periodo revisado (inicio, fin) de la revisión; `None` si falta alguna de las dos fechas o si inicio > fin.
+pub fn periodo_revisado<C: GenericClient>(
+    client: &mut C,
+    id_revision: Uuid,
+) -> Result<Option<(NaiveDate, NaiveDate)>, String> {
+    let row = client
+        .query_opt(
+            "SELECT periodo_inicio, periodo_fin FROM revisiones WHERE id = $1",
+            &[&id_revision],
+        )
+        .map_err(|e| format!("Error consultando el periodo de la revisión: {}", e))?;
+
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let inicio = row_get_date(&r, 0);
+    let fin = row_get_date(&r, 1);
+    Ok(match (inicio, fin) {
+        (Some(i), Some(f)) if i <= f => Some((i, f)),
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2095,5 +2226,72 @@ mod tests_sync_nominas {
         assert_eq!(AlcanceNominas::Todo.condicion("rn", "e"), "($1 IS NULL)");
         assert_eq!(AlcanceNominas::Todo.param(), None);
         assert_eq!(AlcanceNominas::Revision(rev).param(), Some(rev));
+    }
+}
+
+#[cfg(test)]
+mod pruebas_diagnostico {
+    use super::DiagnosticoAlcanceNominas;
+
+    const PROHIBIDAS: [&str; 9] = [
+        "no se puede",
+        "error",
+        "bloqueado",
+        "inválid",
+        "invalid",
+        "falló",
+        "fallo",
+        "denegad",
+        "rechazad",
+    ];
+
+    fn diag(nominas: i64, en_reporte: i64, obras: i64, tramos: i64) -> DiagnosticoAlcanceNominas {
+        DiagnosticoAlcanceNominas {
+            nominas_registro_patronal: nominas,
+            en_reporte,
+            obras_usuario: obras,
+            tramos_asignados: tramos,
+        }
+    }
+
+    fn sin_prohibidas(texto: &str) {
+        let bajo = texto.to_lowercase();
+        for p in PROHIBIDAS {
+            assert!(!bajo.contains(p), "el texto contiene `{p}`: {texto}");
+        }
+    }
+
+    #[test]
+    fn sin_nominas_no_hay_motivo() {
+        assert_eq!(diag(0, 0, 0, 0).motivo_sin_nominas(), None);
+    }
+
+    #[test]
+    fn con_filas_en_reporte_no_hay_motivo() {
+        assert_eq!(diag(52, 3, 0, 0).motivo_sin_nominas(), None);
+    }
+
+    #[test]
+    fn sin_obras_de_usuario_explica_que_faltan_obras() {
+        let texto = diag(52, 0, 0, 0).motivo_sin_nominas().expect("debe haber motivo");
+        assert!(texto.contains("52 nómina(s)"));
+        assert!(texto.contains("Registros de Obra"));
+        sin_prohibidas(&texto);
+    }
+
+    #[test]
+    fn con_obras_sin_dias_explica_que_falta_asignar() {
+        let texto = diag(52, 0, 2, 0).motivo_sin_nominas().expect("debe haber motivo");
+        assert!(texto.contains("52 nómina(s)"));
+        assert!(texto.contains("días asignados"));
+        sin_prohibidas(&texto);
+    }
+
+    #[test]
+    fn con_dias_pero_sin_coincidencia_explica_el_desfase() {
+        let texto = diag(52, 0, 2, 5).motivo_sin_nominas().expect("debe haber motivo");
+        assert!(texto.contains("52 nómina(s)"));
+        assert!(texto.contains("ninguna coincide"));
+        sin_prohibidas(&texto);
     }
 }
