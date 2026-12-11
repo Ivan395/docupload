@@ -1940,6 +1940,78 @@ pub fn export_reporte_nominas_to_excel(
     Ok(())
 }
 
+/// Días de cédula (liquidaciones) de un trabajador en un mes, del registro patronal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiasCedulaMes {
+    pub id_empleado: Uuid,
+    pub nombre: String,
+    pub nss: String,
+    pub anio: i32,
+    pub mes: u32,
+    pub dias: f64,
+}
+
+/// Días de cédula por trabajador y mes de todas las liquidaciones del registro patronal.
+pub fn fetch_dias_cedula_registro_patronal<C: GenericClient>(
+    client: &mut C,
+    id_registro_patronal: Uuid,
+) -> Result<Vec<DiasCedulaMes>, String> {
+    let sql = r#"
+        SELECT l.id_empleado, TRIM(COALESCE(e.nombre, '')), TRIM(COALESCE(e.nss, '')),
+               CAST(l.anio_periodo AS INTEGER),
+               CAST(COALESCE(l.mes_periodo_int, CASE UPPER(TRIM(l.mes_periodo))
+                    WHEN 'ENERO' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN 'MARZO' THEN 3 WHEN 'ABRIL' THEN 4
+                    WHEN 'MAYO' THEN 5 WHEN 'JUNIO' THEN 6 WHEN 'JULIO' THEN 7 WHEN 'AGOSTO' THEN 8
+                    WHEN 'SEPTIEMBRE' THEN 9 WHEN 'OCTUBRE' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN 'DICIEMBRE' THEN 12 END) AS INTEGER) AS mes,
+               CAST(SUM(COALESCE(dl.dias, 0)) AS REAL)
+        FROM liquidaciones l
+        JOIN empleados e ON e.id = l.id_empleado
+        JOIN detalles_liquidaciones dl ON dl.id_liquidacion = l.id
+        WHERE l.id_registro_patronal = $1 AND l.anio_periodo IS NOT NULL
+        GROUP BY l.id_empleado, 2, 3, 4, 5
+        HAVING mes BETWEEN 1 AND 12
+    "#;
+
+    let rows = client
+        .query(sql, &[&id_registro_patronal])
+        .map_err(|e| format!("Error consultando los días de cédula: {}", e))?;
+
+    Ok(rows
+        .iter()
+        .map(|r| DiasCedulaMes {
+            id_empleado: r.get(0),
+            nombre: row_get_str(r, 1),
+            nss: row_get_str(r, 2),
+            anio: row_get_i32(r, 3),
+            mes: row_get_i32(r, 4) as u32,
+            dias: row_get_f64(r, 5),
+        })
+        .collect())
+}
+
+/// Periodo revisado (inicio, fin) de la revisión; `None` si falta alguna de las dos fechas o si inicio > fin.
+pub fn periodo_revisado<C: GenericClient>(
+    client: &mut C,
+    id_revision: Uuid,
+) -> Result<Option<(NaiveDate, NaiveDate)>, String> {
+    let row = client
+        .query_opt(
+            "SELECT periodo_inicio, periodo_fin FROM revisiones WHERE id = $1",
+            &[&id_revision],
+        )
+        .map_err(|e| format!("Error consultando el periodo de la revisión: {}", e))?;
+
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let inicio = row_get_date(&r, 0);
+    let fin = row_get_date(&r, 1);
+    Ok(match (inicio, fin) {
+        (Some(i), Some(f)) if i <= f => Some((i, f)),
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

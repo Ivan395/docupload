@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { AppData, AppLogic, FileItemData, NominaRow, MismatchDetailItem } from "models.slint";
+import { ResumenNominasPanel } from "nominas_resumen.slint";
 
 // ────────────────────────────────────────────────────────────────────────────
 // Vista de Carga de Nóminas
@@ -640,114 +641,9 @@ export component NominasUploadView inherits Rectangle {
             if AppData.nominas_view_state == 2 : VerticalLayout {
                 spacing: 20px;
 
-                // 3.1. Tarjetas de estadísticas generales
-                HorizontalLayout {
-                    spacing: 16px;
-
-                    // Tarjeta 1: Rango de periodos
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        background: #ffffff;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: #e2e8f0;
-
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 8px;
-
-                            HorizontalLayout {
-                                alignment: space-between;
-                                Text { vertical-alignment: center; text: "PERIODOS PROCESADOS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
-                                Text { vertical-alignment: center; text: "📅"; font-size: 14px; color: #2563eb; }
-                            }
-
-                            Text {
-                                text: AppData.nominas_view_periodo_rango_str;
-                                font-size: 18px;
-                                font-weight: 800;
-                                color: #0f172a;
-                            }
-
-                            Text {
-                                text: AppData.nominas_view_periodo_sub_str;
-                                font-size: 11px;
-                                color: #475569;
-                            }
-                        }
-                    }
-
-                    // Tarjeta 2: Total de trabajadores y días
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        background: #ffffff;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: #e2e8f0;
-
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 8px;
-
-                            HorizontalLayout {
-                                alignment: space-between;
-                                Text { vertical-alignment: center; text: "TRABAJADORES / DÍAS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
-                                Text { vertical-alignment: center; text: "👥"; font-size: 14px; color: #059669; }
-                            }
-
-                            Text {
-                                text: AppData.nominas_view_total_trabajadores_str;
-                                font-size: 18px;
-                                font-weight: 800;
-                                color: #0f172a;
-                            }
-
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text {
-                                    text: "Días pagados: " + AppData.nominas_view_total_dias_str;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: #059669;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                    }
-
-                    // Tarjeta 3: Total de percepciones
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        background: #ffffff;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: #e2e8f0;
-
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 8px;
-
-                            HorizontalLayout {
-                                alignment: space-between;
-                                Text { vertical-alignment: center; text: "TOTAL PERCEPCIONES"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
-                                Text { vertical-alignment: center; text: "💵"; font-size: 14px; color: #7c3aed; }
-                            }
-
-                            Text {
-                                text: AppData.nominas_view_total_percepciones_str;
-                                font-size: 18px;
-                                font-weight: 800;
-                                color: #0f172a;
-                            }
-
-                            Text {
-                                text: AppData.nominas_view_sbc_sub_str;
-                                font-size: 11px;
-                                color: #475569;
-                            }
-                        }
-                    }
-                }
+                // 3.1. Resumen: estadísticas del registro patronal; lo del periodo revisado, resaltado
+                // Sin estirar: el alto que sobre se lo queda el detalle de abajo.
+                ResumenNominasPanel { vertical-stretch: 0; }
 
                 // 3.2. Detalle paginado de nóminas
                 Rectangle {
@@ -778,6 +674,12 @@ export component NominasUploadView inherits Rectangle {
                                     font-size: 12px;
                                     color: #64748b;
                                     vertical-alignment: center;
+                                }
+                                if AppData.nominas_resumen_banner_tipo == 1 : Text {
+                                    text: "En azul, las nóminas del periodo revisado.";
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: #1d4ed8;
                                 }
                             }
 

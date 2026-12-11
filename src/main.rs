@@ -50,6 +50,7 @@ mod instancia;
 pub mod nominas;
 pub mod nominas_upload_view_logic;
 pub mod nominas_view_logic;
+pub mod nominas_resumen;
 pub mod rustfs;
 pub mod temporales;
 pub mod reporte_view_logic;
