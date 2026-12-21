@@ -515,7 +515,10 @@ pub fn register_calendar_callbacks(
         let pool_clone = pool_opt.clone();
         let holidays_rw = imss_inhabiles.clone();
         app_logic.on_cal_submit_add_holiday(move |date_str, motivo| {
-            if let Some(ui) = ui_weak.upgrade() {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let pool_clone = pool_clone.clone();
+            let holidays_rw = holidays_rw.clone();
+            crate::operacion_ui::guardar_con_capa(&ui, "Guardando día inhábil", "Actualizando el calendario…", move |ui| {
                 let app_data = ui.global::<AppData>();
                 app_data.set_cal_holiday_error_msg("".into());
                 let mut errores = crate::form_errors::ErroresFormulario::new();
@@ -599,7 +602,7 @@ pub fn register_calendar_callbacks(
                         crate::form_errors::mostrar_error_general(&ui, "No se pudo guardar el día festivo", &e);
                     }
                 }
-            }
+            });
         });
     }
 
@@ -633,7 +636,10 @@ pub fn register_calendar_callbacks(
         let pool_clone = pool_opt.clone();
         let holidays_rw = imss_inhabiles.clone();
         app_logic.on_cal_confirm_delete_holiday(move || {
-            if let Some(ui) = ui_weak.upgrade() {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let pool_clone = pool_clone.clone();
+            let holidays_rw = holidays_rw.clone();
+            crate::operacion_ui::guardar_con_capa(&ui, "Eliminando día inhábil", "Actualizando el calendario…", move |ui| {
                 let app_data = ui.global::<AppData>();
                 let pool = match pool_clone {
                     Some(ref p) => p,
@@ -685,7 +691,7 @@ pub fn register_calendar_callbacks(
                         crate::form_errors::mostrar_error_general(&ui, "No se pudo eliminar el día festivo", &e.to_string());
                     }
                 }
-            }
+            });
         });
     }
 

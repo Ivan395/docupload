@@ -164,24 +164,31 @@ pub fn extract_zip_with_dest(
                     .by_index(idx)
                     .map_err(|e| format!("Error accediendo a archivo {} en ZIP: {}", idx, e))?;
 
-                let outpath = dest_folder.join(enclosed_name);
+                let outpath = docu_local::fs_util::unir_ruta_relativa(
+                    &dest_folder,
+                    &enclosed_name.to_string_lossy(),
+                );
                 if let Some(parent) = outpath.parent() {
                     if !parent.exists() {
                         let _ = fs::create_dir_all(parent);
                     }
                 }
 
-                let outfile_raw = File::create(&outpath).map_err(|e| {
-                    format!("Error creando archivo extraído {:?}: {}", outpath, e)
-                })?;
-                let mut outfile = io::BufWriter::with_capacity(64 * 1024, outfile_raw);
-                io::copy(&mut file_entry, &mut outfile).map_err(|e| {
-                    format!("Error escribiendo archivo extraído {:?}: {}", outpath, e)
-                })?;
-                use std::io::Write;
-                outfile.flush().map_err(|e| {
-                    format!("Error finalizando archivo extraído {:?}: {}", outpath, e)
-                })?;
+                {
+                    let outfile_raw = File::create(&outpath).map_err(|e| {
+                        format!("Error creando archivo extraído {:?}: {}", outpath, e)
+                    })?;
+                    let mut outfile = io::BufWriter::with_capacity(64 * 1024, outfile_raw);
+                    io::copy(&mut file_entry, &mut outfile).map_err(|e| {
+                        format!("Error escribiendo archivo extraído {:?}: {}", outpath, e)
+                    })?;
+                    use std::io::Write;
+                    outfile.flush().map_err(|e| {
+                        format!("Error finalizando archivo extraído {:?}: {}", outpath, e)
+                    })?;
+                    drop(outfile);
+                }
+                drop(file_entry);
 
                 chunk_paths.push(outpath);
 
@@ -202,6 +209,7 @@ pub fn extract_zip_with_dest(
                 }
             }
 
+            drop(archive);
             Ok(chunk_paths)
         })
         .collect();

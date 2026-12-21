@@ -2,10 +2,10 @@
 //!
 //! - La primera vez que el perfil tiene su archivo de conexión, se crea la base SQLite cifrada y la bóveda, y se
 //!   llenan con los datos del servidor (D36). Después todo se lee de este equipo.
-//! - Cada `intervalo` minutos (60 por defecto; `--intervalo-sync <min>` o `DOCU_SYNC_INTERVALO_MIN`) se suben los
-//!   cambios locales y se bajan los del servidor. Es lo único que sale a la red.
-//! - El ciclo corre en un hilo de la app mientras está abierta. Con la app cerrada y sin sesión iniciada lo lanza
-//!   cada hora el servicio del sistema (`--sync-once --todos-los-perfiles`, como root o SYSTEM), que recorre los
+//! - Con la app abierta, cada alta, edición o borrado se sube al servidor en cuanto se guarda en este equipo, y los
+//!   cambios del servidor se bajan cada minuto. Si el servidor no responde se reintenta cada 30 segundos.
+//! - Con la app cerrada lo lanza cada 5 minutos el servicio del sistema (`--sync-once --todos-los-perfiles`, como
+//!   root o SYSTEM; intervalo con `--intervalo-sync <min>` o `DOCU_SYNC_INTERVALO_MIN`), que recorre los
 //!   perfiles registrados en la carpeta de máquina (`docu_local::maquina`). Solo sincroniza si ya pasó el
 //!   intervalo, con un margen de [`docu_local::motor::MARGEN_SERVICIO_MIN`] minutos.
 //! - Si lleva [`docu_local::motor::DIAS_AVISO`] días sin sincronizar, se avisa al abrir (D17).
@@ -15,10 +15,28 @@
 //!   [`actualizar_contrasena_local`] (ya cambiada en otro equipo; solo guarda la nueva si el servidor la acepta).
 
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use docu_local::motor;
 use docu_local::perfil::RutasPerfil;
+
+/// Disparador global para despertar al hilo de sincronización inmediatamente tras cambios locales.
+static DISPARADOR_SYNC: OnceLock<Arc<(Mutex<bool>, Condvar)>> = OnceLock::new();
+
+fn disparador_sync() -> &'static Arc<(Mutex<bool>, Condvar)> {
+    DISPARADOR_SYNC.get_or_init(|| Arc::new((Mutex::new(false), Condvar::new())))
+}
+
+/// Avisa al hilo de sincronización en segundo plano que existen cambios locales listos para subir.
+/// Nunca bloquea: es seguro llamarla desde la interfaz o cualquier hilo de trabajo.
+pub fn notificar_cambios_locales() {
+    let par = disparador_sync();
+    if let Ok(mut pendiente) = par.0.lock() {
+        *pendiente = true;
+        par.1.notify_one();
+    }
+}
 
 /// Sincroniza una vez y termina (lo usan los temporizadores del sistema).
 pub const ARG_SYNC_ONCE: &str = "--sync-once";
@@ -36,8 +54,6 @@ pub const ARG_REHIDRATAR: &str = "--rehidratar";
 pub const ARG_PREPARAR_MAQUINA: &str = "--preparar-maquina";
 /// Fija los minutos entre sincronizaciones: `--intervalo-sync <min>`.
 pub const ARG_INTERVALO: &str = "--intervalo-sync";
-/// Cada cuánto revisa el hilo de la app si ya toca sincronizar.
-const REVISION: Duration = Duration::from_secs(60);
 
 fn rutas() -> RutasPerfil {
     RutasPerfil::predeterminada()
@@ -144,8 +160,6 @@ fn recalcular_reportes_pendientes() {
     }
 }
 
-/// Herramienta de reparación de cédulas (sección 9.6, candado en el servidor).
-pub const HERRAMIENTA_REPARACION: &str = "reparacion_cedulas";
 /// Herramienta de fusión de empleados duplicados (sección 9.6, candado en el servidor).
 pub const HERRAMIENTA_FUSION_DUPLICADOS: &str = "fusion_duplicados";
 
@@ -361,22 +375,98 @@ fn sincronizar_perfil_hijo(ruta: &Path, forzar: bool) -> i32 {
     }
 }
 
-/// Hilo de la app: revisa cada minuto si ya toca sincronizar (según el intervalo y la última sincronización,
-/// que comparte con el temporizador del sistema).
+/// Cada cuánto revisa el hilo de la app si hay cambios locales sin subir (filas o archivos).
+const REVISION_PENDIENTES: Duration = Duration::from_secs(3);
+/// Cada cuánto baja los cambios del servidor aunque este equipo no haya cambiado nada.
+const INTERVALO_BAJADA: Duration = Duration::from_secs(60);
+/// Pausa mínima para volver a intentar lo que quedó pendiente tras un ciclo que sí se completó.
+const MINIMO_ENTRE_REINTENTOS: Duration = Duration::from_secs(10);
+/// Espera antes de reintentar tras un fallo (sin conexión, VPN caída…).
+const REINTENTO_TRAS_FALLO: Duration = Duration::from_secs(30);
+
+/// Cambios locales que aún no llegan al servidor, contados con la base abierta de la app (sin abrir otra).
+fn hay_pendientes_locales() -> bool {
+    let Some(pool) = crate::db::client::get_global_pool() else { return false };
+    let Ok(mut c) = pool.get() else { return false };
+    c.query_one(
+        "SELECT (SELECT count(*) FROM sync_salida WHERE estado = 'PENDIENTE') \
+              + (SELECT count(*) FROM vault_objects WHERE sync_state IN ('PENDIENTE_SUBIDA','PENDIENTE_TRASH','PENDIENTE_BORRADO'))",
+        &[],
+    )
+    .map(|f| f.get::<_, i64>(0) > 0)
+    .unwrap_or(false)
+}
+
+/// Devuelve a la cola los cambios que el servidor rechazó varias veces (estado `ERROR`), para que se reintenten:
+/// un error del servidor ya corregido (como el de los borrados, `cannot delete from scalar`) no deja cambios
+/// atorados para siempre. Se hace una vez al abrir la app.
+fn reintentar_cambios_con_error() {
+    let Some(pool) = crate::db::client::get_global_pool() else { return };
+    let Ok(mut c) = pool.get() else { return };
+    match c.execute("UPDATE sync_salida SET estado = 'PENDIENTE', intentos = 0 WHERE estado = 'ERROR'", &[]) {
+        Ok(0) => {}
+        Ok(n) => log::info!("Sincronización: {n} cambios que el servidor había rechazado vuelven a la cola."),
+        Err(e) => log::warn!("Sincronización: no se pudieron reintentar los cambios con error: {e}"),
+    }
+}
+
+/// Hilo de la app: sube los cambios locales en cuanto existen (aviso de [`notificar_cambios_locales`] o revisión
+/// de la cola cada [`REVISION_PENDIENTES`]), baja los del servidor cada [`INTERVALO_BAJADA`] y, si falla, reintenta
+/// a los [`REINTENTO_TRAS_FALLO`]. El avance solo queda en el registro: la interfaz no lo muestra.
 pub fn iniciar_en_segundo_plano() {
-    let r = std::thread::Builder::new().name("docu-sync".into()).spawn(|| loop {
-        let rutas = rutas();
-        if motor::configurado(&rutas) && motor::toca_sincronizar(&rutas) {
-            let _ = sincronizar_ahora();
-            // Tras un fallo no se reintenta en cada revisión: se espera el intervalo completo o 5 minutos.
-            if !motor::toca_sincronizar(&rutas) {
-                std::thread::sleep(REVISION);
+    let par = Arc::clone(disparador_sync());
+    let r = std::thread::Builder::new().name("docu-sync".into()).spawn(move || {
+        let mut preparado = false;
+        let mut ultimo_intento: Option<std::time::Instant> = None;
+        let mut ultimo_fallo = false;
+
+        loop {
+            // Al abrir la base: reintentar lo rechazado, borrar los archivos sin cliente ni registro patronal y
+            // recalcular lo que dejó pendiente la última bajada.
+            if !preparado && crate::db::client::get_global_pool().is_some() {
+                reintentar_cambios_con_error();
+                if let Err(e) = crate::rustfs::limpiar_archivos_sin_contexto() {
+                    log::warn!("No se pudieron borrar los archivos sin cliente ni registro patronal: {e}");
+                }
+                recalcular_reportes_pendientes();
+                preparado = true;
+            }
+
+            let notificado = {
+                let mut pendiente = par.0.lock().unwrap_or_else(|e| e.into_inner());
+                if !*pendiente {
+                    let (guardia, _) =
+                        par.1.wait_timeout(pendiente, REVISION_PENDIENTES).unwrap_or_else(|e| e.into_inner());
+                    pendiente = guardia;
+                }
+                std::mem::take(&mut *pendiente)
+            };
+            if notificado {
+                // Agrupa una ráfaga de escrituras locales en un solo ciclo.
+                std::thread::sleep(Duration::from_millis(600));
+                *par.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            }
+
+            let rutas = rutas();
+            if !motor::configurado(&rutas) {
                 continue;
             }
-            std::thread::sleep(Duration::from_secs(5 * 60));
-            continue;
+            let desde_ultimo = ultimo_intento.map(|t| t.elapsed());
+            let toca = if ultimo_fallo {
+                desde_ultimo.is_none_or(|d| d >= REINTENTO_TRAS_FALLO)
+            } else {
+                notificado
+                    || desde_ultimo.is_none_or(|d| d >= INTERVALO_BAJADA)
+                    // Lo que quedó en la cola tras el último ciclo (un archivo que no subió, un cambio que el
+                    // servidor rechazó) se reintenta con una pausa, no cada 3 segundos.
+                    || (desde_ultimo.is_none_or(|d| d >= MINIMO_ENTRE_REINTENTOS) && hay_pendientes_locales())
+            };
+            if !toca {
+                continue;
+            }
+            ultimo_intento = Some(std::time::Instant::now());
+            ultimo_fallo = sincronizar_ahora().is_err();
         }
-        std::thread::sleep(REVISION);
     });
     if let Err(e) = r {
         log::warn!("No se pudo iniciar la sincronización en segundo plano: {e}");

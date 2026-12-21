@@ -368,7 +368,9 @@ BEGIN
                 v_id := v_srv;
                 v_fusion := true;
             END IF;
-            v_campos := public.sync_remapear(c -> 'campos');
+            -- Un borrado llega sin campos, con {} o con el JSON null (equipos anteriores a 0.6.15): el JSON null no es
+            -- un objeto y `v_campos - 'id'` fallaba con «cannot delete from scalar», así que ningún borrado se aplicaba.
+            v_campos := public.sync_remapear(NULLIF(c -> 'campos', 'null'::jsonb));
             IF v_campos IS NOT NULL THEN
                 v_campos := v_campos - 'id';
             END IF;

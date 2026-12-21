@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # DocUpload (macOS): instalador .pkg (D18). Además de copiar DocUpload.app a /Applications, el .pkg crea las
-# carpetas de máquina, registra la sincronización cada hora (LaunchDaemon) e instala NordVPN si falta.
+# carpetas de máquina, registra la sincronización cada 5 minutos (LaunchDaemon) e instala NordVPN si falta.
 # El .dmg sigue existiendo para el actualizador (solo reemplaza la app).
 #
 # Requiere el bundle que arma build_dmg.sh (target/macos_bundle/DocUpload.app, ya firmado).

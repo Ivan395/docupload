@@ -224,21 +224,24 @@ pub fn wire_empleados_callbacks(main_window: &MainWindow, db_pool: Option<Arc<Db
         let pool = db_pool.clone();
         app_logic.on_equivalencia_nss_agregar(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let app = ui.global::<AppData>();
-            if app.get_emp_equiv_ocupado() || app.get_emp_equiv_nuevo_nss().trim().is_empty() {
-                return;
-            }
-            let (Some(pool), Ok(id_empleado)) = (pool.as_ref(), Uuid::parse_str(app.get_emp_edit_id().trim())) else {
-                app.set_emp_equiv_msg("Sin conexión a la base de datos.".into());
-                app.set_emp_equiv_msg_error(true);
-                return;
-            };
-            let nss = app.get_emp_equiv_nuevo_nss().to_string();
-            let motivo = app.get_emp_equiv_nuevo_motivo().to_string();
-            ejecutar_equivalencias(&ui, pool, id_empleado, move |client| {
-                let nss = agregar_equivalencia(&mut **client, id_empleado, &nss, &motivo)?;
-                log::info!("Equivalencia de NSS registrada: {} -> empleado {}", nss, id_empleado);
-                Ok(format!("NSS {} registrado como alterno.", nss))
+            let pool = pool.clone();
+            crate::operacion_ui::guardar_con_capa(&ui, "Guardando equivalencia de NSS", "Actualizando el catálogo de empleados…", move |ui| {
+                let app = ui.global::<AppData>();
+                if app.get_emp_equiv_ocupado() || app.get_emp_equiv_nuevo_nss().trim().is_empty() {
+                    return;
+                }
+                let (Some(pool), Ok(id_empleado)) = (pool.as_ref(), Uuid::parse_str(app.get_emp_edit_id().trim())) else {
+                    app.set_emp_equiv_msg("Sin conexión a la base de datos.".into());
+                    app.set_emp_equiv_msg_error(true);
+                    return;
+                };
+                let nss = app.get_emp_equiv_nuevo_nss().to_string();
+                let motivo = app.get_emp_equiv_nuevo_motivo().to_string();
+                ejecutar_equivalencias(&ui, pool, id_empleado, move |client| {
+                    let nss = agregar_equivalencia(&mut **client, id_empleado, &nss, &motivo)?;
+                    log::info!("Equivalencia de NSS registrada: {} -> empleado {}", nss, id_empleado);
+                    Ok(format!("NSS {} registrado como alterno.", nss))
+                });
             });
         });
     }
@@ -249,21 +252,24 @@ pub fn wire_empleados_callbacks(main_window: &MainWindow, db_pool: Option<Arc<Db
         let pool = db_pool.clone();
         app_logic.on_equivalencia_nss_eliminar(move |id| {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let app = ui.global::<AppData>();
-            if app.get_emp_equiv_ocupado() {
-                return;
-            }
-            let (Some(pool), Ok(id_empleado), Ok(id_eq)) = (
-                pool.as_ref(),
-                Uuid::parse_str(app.get_emp_edit_id().trim()),
-                Uuid::parse_str(id.trim()),
-            ) else {
-                return;
-            };
-            ejecutar_equivalencias(&ui, pool, id_empleado, move |client| {
-                eliminar_equivalencia(&mut **client, id_eq)?;
-                log::info!("Equivalencia de NSS {} quitada del empleado {}", id_eq, id_empleado);
-                Ok("NSS alterno quitado.".to_string())
+            let pool = pool.clone();
+            crate::operacion_ui::guardar_con_capa(&ui, "Eliminando equivalencia de NSS", "Actualizando el catálogo de empleados…", move |ui| {
+                let app = ui.global::<AppData>();
+                if app.get_emp_equiv_ocupado() {
+                    return;
+                }
+                let (Some(pool), Ok(id_empleado), Ok(id_eq)) = (
+                    pool.as_ref(),
+                    Uuid::parse_str(app.get_emp_edit_id().trim()),
+                    Uuid::parse_str(id.trim()),
+                ) else {
+                    return;
+                };
+                ejecutar_equivalencias(&ui, pool, id_empleado, move |client| {
+                    eliminar_equivalencia(&mut **client, id_eq)?;
+                    log::info!("Equivalencia de NSS {} quitada del empleado {}", id_eq, id_empleado);
+                    Ok("NSS alterno quitado.".to_string())
+                });
             });
         });
     }

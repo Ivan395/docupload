@@ -2,7 +2,7 @@
 //!
 //! - La llave es cruda (32 bytes derivados de la DEK con HKDF): `PRAGMA key = "x'…'"`, sin KDF de SQLCipher.
 //! - Dos pools: **escritura con 1 conexión** (evita `SQLITE_BUSY` entre escritores) y lectura con varias.
-//! - Pragmas: `journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=15000; temp_store=MEMORY`.
+//! - Pragmas: `journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=60000; temp_store=MEMORY`.
 //! - [`verificar_cifrado`] comprueba que el archivo **no** empiece con `SQLite format 3\0`: protege contra
 //!   enlazar por error un SQLite sin cifrado (riesgo 1).
 
@@ -65,7 +65,7 @@ fn opciones(ruta: &Path, llave: &LlaveBase, crear: bool, solo_lectura: bool) -> 
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
-        .busy_timeout(Duration::from_millis(15_000))
+        .busy_timeout(Duration::from_secs(60))
         .pragma("temp_store", "MEMORY")
         // `REGEXP` (sintaxis del crate `regex`): reemplaza a `~*` de PostgreSQL.
         .with_regexp();
@@ -213,6 +213,33 @@ mod tests {
 
     fn llave(b: u8) -> LlaveBase {
         LlaveBase::new([b; 32])
+    }
+
+    /// Genera `compat_0614/base_sqlcipher.db` con el SQLCipher de v0.6.14 (OpenSSL 3). Se corrió una vez antes de
+    /// actualizar OpenSSL; no hace falta volver a correrla.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "genera el archivo de compatibilidad; solo se usó con v0.6.14"]
+    async fn generar_base_de_compatibilidad() {
+        let ruta = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/compat_0614/base_sqlcipher.db");
+        let _ = std::fs::remove_file(&ruta);
+        let b = BaseLocal::abrir(&ruta, &llave(7), true).await.unwrap();
+        sqlx::query("CREATE TABLE t (x TEXT)").execute(&b.escritura).await.unwrap();
+        sqlx::query("INSERT INTO t VALUES ('hola-0614')").execute(&b.escritura).await.unwrap();
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&b.escritura).await.unwrap();
+        b.cerrar().await;
+    }
+
+    /// Una base cifrada por v0.6.14 (SQLCipher con OpenSSL 3) se abre con las librerías actuales.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn abre_la_base_de_la_version_0_6_14() {
+        let dir = tempfile::tempdir().unwrap();
+        let ruta = dir.path().join("docupload.db");
+        std::fs::write(&ruta, include_bytes!("compat_0614/base_sqlcipher.db")).unwrap();
+        let b = BaseLocal::abrir(&ruta, &llave(7), false).await.unwrap();
+        let x: String = sqlx::query_scalar("SELECT x FROM t").fetch_one(&b.lectura).await.unwrap();
+        assert_eq!(x, "hola-0614");
+        b.cerrar().await;
+        assert!(BaseLocal::abrir(&ruta, &llave(8), false).await.is_err(), "con otra llave no abre");
     }
 
     /// Una ruta con `?`, `#` o `%` (como `\\?\C:\…` en Windows) se abre como archivo, no como URL.

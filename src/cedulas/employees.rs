@@ -534,7 +534,7 @@ impl Employee {
         &mut self,
         data: &str,
         columns: &[&str],
-        date_period: Option<&Captures>,
+        date_period: Option<&Captures<str>>,
         patterns: &OCRPatterns,
     ) {
         if let Some(dp) = date_period {

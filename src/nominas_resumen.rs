@@ -33,6 +33,22 @@ pub struct Totales {
     pub sdi_max: f64,
     pub primer_periodo: Option<NaiveDate>,
     pub ultimo_periodo: Option<NaiveDate>,
+    /// Trabajadores únicos con días de cédula (> 0).
+    pub trabajadores_en_cedulas: usize,
+    /// Trabajadores únicos presentes tanto en nóminas como en cédulas (`dias_cedula > 0`).
+    pub trabajadores_en_ambos: usize,
+    /// Trabajadores únicos con nóminas que NO están en cédulas (`dias_cedula <= 0`).
+    pub trabajadores_solo_nomina: usize,
+    /// Trabajadores únicos con días de cédula (> 0) y sin nóminas.
+    pub trabajadores_solo_cedula: usize,
+    /// Días pagados en nómina correspondientes a trabajadores que coinciden en cédulas.
+    pub dias_pagados_en_ambos: f64,
+    /// Días pagados en nómina correspondientes a trabajadores que NO están en cédulas.
+    pub dias_pagados_solo_nomina: f64,
+    /// Percepciones en nómina correspondientes a trabajadores que coinciden en cédulas.
+    pub percepciones_en_ambos: f64,
+    /// Percepciones en nómina correspondientes a trabajadores que NO están en cédulas.
+    pub percepciones_solo_nomina: f64,
 }
 
 /// Fila del desglose mensual.
@@ -76,6 +92,8 @@ pub struct FilaTrabajador {
     pub diferencia_dias: f64,
     /// No tiene nóminas pero sí días de cédula.
     pub solo_en_cedula: bool,
+    /// Tiene nóminas pero no figura en cédulas (`dias_cedula <= 0.0`).
+    pub solo_en_nomina: bool,
 }
 
 /// Conteo de nóminas por una etiqueta (tipo o periodicidad).
@@ -159,6 +177,40 @@ fn mes_de(fecha: NaiveDate) -> (i32, u32) {
 /// Totales de un conjunto de nóminas y de días de cédula ya filtrado.
 fn totales(nominas: &[&NominaReporteRowDb], cedula: &[&DiasCedulaMes]) -> Totales {
     let trabajadores: HashSet<Uuid> = nominas.iter().map(|n| n.id_empleado).collect();
+    let mut cedula_por_empleado: HashMap<Uuid, f64> = HashMap::new();
+    for c in cedula {
+        *cedula_por_empleado.entry(c.id_empleado).or_insert(0.0) += c.dias;
+    }
+    let trabajadores_con_cedula: HashSet<Uuid> = cedula_por_empleado
+        .into_iter()
+        .filter_map(|(id, dias)| if dias > 0.0 { Some(id) } else { None })
+        .collect();
+
+    let trabajadores_en_cedulas = trabajadores_con_cedula.len();
+    let trabajadores_en_ambos = trabajadores
+        .iter()
+        .filter(|id| trabajadores_con_cedula.contains(id))
+        .count();
+    let trabajadores_solo_nomina = trabajadores.len().saturating_sub(trabajadores_en_ambos);
+    let trabajadores_solo_cedula = trabajadores_con_cedula
+        .iter()
+        .filter(|id| !trabajadores.contains(id))
+        .count();
+
+    let mut dias_pagados_en_ambos = 0.0;
+    let mut dias_pagados_solo_nomina = 0.0;
+    let mut percepciones_en_ambos = 0.0;
+    let mut percepciones_solo_nomina = 0.0;
+    for n in nominas {
+        if trabajadores_con_cedula.contains(&n.id_empleado) {
+            dias_pagados_en_ambos += n.num_dias_pagados;
+            percepciones_en_ambos += n.total_percepciones;
+        } else {
+            dias_pagados_solo_nomina += n.num_dias_pagados;
+            percepciones_solo_nomina += n.total_percepciones;
+        }
+    }
+
     let meses: HashSet<(i32, u32)> = nominas
         .iter()
         .filter_map(|n| n.fecha_periodo.map(mes_de))
@@ -198,6 +250,14 @@ fn totales(nominas: &[&NominaReporteRowDb], cedula: &[&DiasCedulaMes]) -> Totale
         sdi_max,
         primer_periodo: nominas.iter().filter_map(|n| n.fecha_periodo).min(),
         ultimo_periodo: nominas.iter().filter_map(|n| n.fecha_periodo).max(),
+        trabajadores_en_cedulas,
+        trabajadores_en_ambos,
+        trabajadores_solo_nomina,
+        trabajadores_solo_cedula,
+        dias_pagados_en_ambos,
+        dias_pagados_solo_nomina,
+        percepciones_en_ambos,
+        percepciones_solo_nomina,
     }
 }
 
@@ -348,6 +408,7 @@ fn filas_por_trabajador(
             dias_cedula: a.dias_cedula,
             diferencia_dias: a.dias_pagados - a.dias_cedula,
             solo_en_cedula: a.nominas == 0 && a.dias_cedula > 0.0,
+            solo_en_nomina: a.nominas > 0 && a.dias_cedula <= 0.0,
         })
         .collect();
     lista.sort_by(|a, b| a.nombre.cmp(&b.nombre).then_with(|| a.nss.cmp(&b.nss)));
@@ -740,5 +801,122 @@ pub(crate) mod tests {
         assert_eq!(etiqueta_periodicidad("02"), "Semanal");
         assert_eq!(etiqueta_periodicidad("04"), "Quincenal");
         assert_eq!(etiqueta_periodicidad(""), "Sin dato");
+    }
+
+    #[test]
+    fn comparativa_cero_cedulas_con_nominas() {
+        let ana = Uuid::from_u128(10);
+        let bea = Uuid::from_u128(11);
+        let filas = vec![
+            nomina(ana, "ANA", "A1", Some(d(2026, 4, 15)), 15.0, 1200.0, 300.0, "O", "04"),
+            nomina(bea, "BEA", "B2", Some(d(2026, 4, 30)), 15.0, 1800.0, 400.0, "O", "04"),
+        ];
+        let r = resumir(&filas, &[], periodo_abr_jun());
+        let g = r.general;
+        assert_eq!(g.trabajadores, 2);
+        assert_eq!(g.trabajadores_en_cedulas, 0);
+        assert_eq!(g.trabajadores_en_ambos, 0);
+        assert_eq!(g.trabajadores_solo_nomina, 2);
+        assert_eq!(g.trabajadores_solo_cedula, 0);
+        assert!(cerca(g.dias_pagados_en_ambos, 0.0));
+        assert!(cerca(g.dias_pagados_solo_nomina, 30.0));
+        assert!(cerca(g.percepciones_en_ambos, 0.0));
+        assert!(cerca(g.percepciones_solo_nomina, 3000.0));
+        assert!(r.por_trabajador.iter().all(|t| t.solo_en_nomina && !t.solo_en_cedula));
+    }
+
+    #[test]
+    fn comparativa_cero_nominas_con_cedulas() {
+        let ana = Uuid::from_u128(20);
+        let bea = Uuid::from_u128(21);
+        let cedulas = vec![
+            cedula(ana, "ANA", "A1", 2026, 4, 30.0),
+            cedula(bea, "BEA", "B2", 2026, 5, 15.0),
+        ];
+        let r = resumir(&[], &cedulas, periodo_abr_jun());
+        let g = r.general;
+        assert_eq!(g.trabajadores, 0);
+        assert_eq!(g.trabajadores_en_cedulas, 2);
+        assert_eq!(g.trabajadores_en_ambos, 0);
+        assert_eq!(g.trabajadores_solo_nomina, 0);
+        assert_eq!(g.trabajadores_solo_cedula, 2);
+        assert!(cerca(g.dias_pagados_en_ambos, 0.0));
+        assert!(cerca(g.dias_pagados_solo_nomina, 0.0));
+        assert!(cerca(g.percepciones_en_ambos, 0.0));
+        assert!(cerca(g.percepciones_solo_nomina, 0.0));
+        assert!(r.por_trabajador.iter().all(|t| t.solo_en_cedula && !t.solo_en_nomina));
+    }
+
+    #[test]
+    fn comparativa_traslape_parcial_general_y_revision() {
+        let ana = Uuid::from_u128(30); // en ambos (general y revisión)
+        let bea = Uuid::from_u128(31); // solo en nóminas (general y revisión)
+        let carlos = Uuid::from_u128(32); // solo en cédulas (general y revisión)
+        let diana = Uuid::from_u128(33); // en nómina fuera de revisión, cédula dentro de revisión
+
+        let filas = vec![
+            nomina(ana, "ANA", "A1", Some(d(2026, 4, 15)), 15.0, 1000.0, 300.0, "O", "04"),
+            nomina(bea, "BEA", "B2", Some(d(2026, 5, 15)), 20.0, 2500.0, 400.0, "O", "04"),
+            nomina(diana, "DIANA", "D4", Some(d(2026, 3, 15)), 10.0, 900.0, 300.0, "O", "04"),
+        ];
+        let cedulas = vec![
+            cedula(ana, "ANA", "A1", 2026, 4, 15.0),
+            cedula(carlos, "CARLOS", "C3", 2026, 5, 30.0),
+            cedula(diana, "DIANA", "D4", 2026, 4, 10.0),
+        ];
+
+        let r = resumir(&filas, &cedulas, periodo_abr_jun());
+
+        // General: Ana y Diana en ambos (2), Bea solo nómina (1), Carlos solo cédula (1)
+        let g = r.general;
+        assert_eq!(g.trabajadores, 3);
+        assert_eq!(g.trabajadores_en_cedulas, 3);
+        assert_eq!(g.trabajadores_en_ambos, 2);
+        assert_eq!(g.trabajadores_solo_nomina, 1);
+        assert_eq!(g.trabajadores_solo_cedula, 1);
+        assert!(cerca(g.dias_pagados_en_ambos, 25.0));
+        assert!(cerca(g.dias_pagados_solo_nomina, 20.0));
+        assert!(cerca(g.percepciones_en_ambos, 1900.0));
+        assert!(cerca(g.percepciones_solo_nomina, 2500.0));
+
+        // Revisión (Abr-Jun): nóminas = Ana, Bea; cédulas = Ana, Carlos, Diana
+        // => en_ambos = 1 (Ana), solo_nomina = 1 (Bea), solo_cedula = 2 (Carlos, Diana)
+        let v = r.revision;
+        assert_eq!(v.trabajadores, 2);
+        assert_eq!(v.trabajadores_en_cedulas, 3);
+        assert_eq!(v.trabajadores_en_ambos, 1);
+        assert_eq!(v.trabajadores_solo_nomina, 1);
+        assert_eq!(v.trabajadores_solo_cedula, 2);
+        assert!(cerca(v.dias_pagados_en_ambos, 15.0));
+        assert!(cerca(v.dias_pagados_solo_nomina, 20.0));
+        assert!(cerca(v.percepciones_en_ambos, 1000.0));
+        assert!(cerca(v.percepciones_solo_nomina, 2500.0));
+
+        let f_ana = fila_trabajador(&r, "A1");
+        assert!(!f_ana.solo_en_nomina && !f_ana.solo_en_cedula);
+        let f_bea = fila_trabajador(&r, "B2");
+        assert!(f_bea.solo_en_nomina && !f_bea.solo_en_cedula);
+        let f_carlos = fila_trabajador(&r, "C3");
+        assert!(!f_carlos.solo_en_nomina && f_carlos.solo_en_cedula);
+    }
+
+    #[test]
+    fn comparativa_vacio_y_traslape_completo() {
+        let vacio = resumir(&[], &[], None);
+        assert_eq!(vacio.general, Totales::default());
+        assert_eq!(vacio.revision, Totales::default());
+        assert!(!vacio.general.prom_dias_trabajador.is_nan());
+        assert!(!vacio.general.prom_percepciones_trabajador.is_nan());
+
+        let ana = Uuid::from_u128(40);
+        let filas = vec![nomina(ana, "ANA", "A1", Some(d(2026, 4, 15)), 15.0, 1500.0, 300.0, "O", "04")];
+        let cedulas = vec![cedula(ana, "ANA", "A1", 2026, 4, 15.0)];
+        let r = resumir(&filas, &cedulas, periodo_abr_jun());
+        assert_eq!(r.general.trabajadores_en_ambos, 1);
+        assert_eq!(r.general.trabajadores_solo_nomina, 0);
+        assert_eq!(r.general.trabajadores_solo_cedula, 0);
+        assert_eq!(r.revision.trabajadores_en_ambos, 1);
+        assert_eq!(r.revision.trabajadores_solo_nomina, 0);
+        assert_eq!(r.revision.trabajadores_solo_cedula, 0);
     }
 }

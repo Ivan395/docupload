@@ -32,18 +32,20 @@ pub fn archivo_privado(p: &Path) {
 }
 
 /// Escribe un archivo nuevo con permisos `0600` desde el primer byte (Unix), de forma atómica:
-/// escribe `<ruta>.tmp`, sincroniza a disco y renombra.
+/// escribe un temporal único en la misma carpeta, sincroniza a disco, cierra el handle y renombra.
 pub fn escribir_privado_atomico(ruta: &Path, contenido: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(padre) = ruta.parent()
         && !padre.as_os_str().is_empty() {
             std::fs::create_dir_all(padre)?;
         }
-    let tmp = ruta.with_extension(format!(
-        "{}.tmp",
-        ruta.extension().and_then(|e| e.to_str()).unwrap_or("")
-    ));
-    {
+    let nombre_base = ruta.file_name().and_then(|n| n.to_str()).unwrap_or("archivo");
+    let nombre_tmp = format!(".{}.{}.tmp", nombre_base, uuid::Uuid::now_v7().simple());
+    let tmp = match ruta.parent() {
+        Some(padre) if !padre.as_os_str().is_empty() => padre.join(nombre_tmp),
+        _ => std::path::PathBuf::from(nombre_tmp),
+    };
+    let escritura = (|| -> std::io::Result<()> {
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create(true).truncate(true);
         #[cfg(unix)]
@@ -54,8 +56,14 @@ pub fn escribir_privado_atomico(ruta: &Path, contenido: &[u8]) -> std::io::Resul
         let mut f = o.open(&tmp)?;
         f.write_all(contenido)?;
         f.sync_all()?;
+        drop(f);
+        Ok(())
+    })();
+    if let Err(e) = escritura {
+        let _ = crate::fs_util::eliminar_archivo_seguro(&tmp);
+        return Err(e);
     }
-    std::fs::rename(&tmp, ruta)?;
+    crate::fs_util::renombrar_seguro(&tmp, ruta)?;
     archivo_privado(ruta);
     Ok(())
 }

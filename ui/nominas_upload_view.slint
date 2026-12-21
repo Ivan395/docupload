@@ -945,8 +945,8 @@ export component NominasUploadView inherits Rectangle {
         }
 
         Rectangle {
-            width: 480px;
-            height: 280px;
+            width: 500px;
+            height: 300px;
             border-radius: 12px;
             background: #ffffff;
             border-width: 1px;
@@ -979,15 +979,17 @@ export component NominasUploadView inherits Rectangle {
                     }
 
                     VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         spacing: 4px;
                         Text {
-                            text: "¿Borrar las nóminas de esta revisión?";
+                            text: "¿Borrar todas las nóminas?";
                             font-size: 16px;
                             font-weight: 800;
                             color: #991b1b;
                         }
                         Text {
-                            text: "Se eliminarán las nóminas de la revisión seleccionada y sus copias en el reporte de nóminas. Otras revisiones y clientes no se tocan.";
+                            text: "Se eliminarán todas las nóminas de este registro patronal, sus detalles, reportes y archivos locales. El borrado se sincronizará con PostgreSQL y RustFS en segundo plano.";
                             font-size: 12px;
                             color: #475569;
                             wrap: word-wrap;
