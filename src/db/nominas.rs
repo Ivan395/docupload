@@ -1,8 +1,6 @@
 use chrono::Utc;
 use crate::db::local::{Client, Transaction};
-use rayon::prelude::*;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use uuid::Uuid;
 
@@ -246,58 +244,75 @@ fn save_single_nomina_tx(
     }
 
     let mut empleado_id: Option<Uuid> = None;
-    if let Some(ref nss) = emp_nss {
-        if !nss.is_empty() {
-            // Un NSS alterno registrado en empleados_nss_equivalencias gana sobre el NSS propio
-            let row = tx.query_opt(
-                "SELECT id FROM ( \
-                     SELECT eq.id_empleado AS id, 0 AS prioridad FROM empleados_nss_equivalencias eq \
-                     WHERE eq.id_cliente = $1 AND eq.nss_alterno = $2 \
-                     UNION ALL \
-                     SELECT id, 1 FROM empleados WHERE id_cliente = $1 AND nss = $2 \
-                 ) t ORDER BY prioridad LIMIT 1",
-                &[&id_cliente, &truncate_str(Some(nss), 11)],
-            )?;
-            if let Some(r) = row {
-                empleado_id = Some(r.get(0));
-            }
+    let nss_busq = emp_nss
+        .as_deref()
+        .and_then(|s| truncate_str(Some(s), 11))
+        .filter(|s| !s.is_empty());
+    let curp_busq = emp_curp
+        .as_deref()
+        .filter(|s| !s.is_empty() && !crate::validation::is_generic_sat_identifier(s))
+        .and_then(|s| truncate_str(Some(s), 18));
+    let rfc_busq = emp_rfc
+        .as_deref()
+        .filter(|s| !s.is_empty() && !crate::validation::is_generic_sat_identifier(s))
+        .and_then(|s| truncate_str(Some(s), 13));
+    let nombre_busq = emp_nombre
+        .as_deref()
+        .and_then(|s| truncate_str(Some(s), 100))
+        .filter(|s| !s.is_empty());
+
+    if let Some(ref nss) = nss_busq {
+        // Un NSS alterno registrado en empleados_nss_equivalencias gana sobre el NSS propio
+        let row = tx.query_opt(
+            "SELECT id FROM ( \
+                 SELECT eq.id_empleado AS id, 0 AS prioridad FROM empleados_nss_equivalencias eq \
+                 WHERE eq.id_cliente = $1 AND BTRIM(eq.nss_alterno) = $2 \
+                 UNION ALL \
+                 SELECT id, 1 FROM empleados WHERE id_cliente = $1 AND BTRIM(nss) = $2 \
+             ) t ORDER BY prioridad LIMIT 1",
+            &[&id_cliente, nss],
+        )?;
+        if let Some(r) = row {
+            empleado_id = Some(r.get(0));
         }
     }
-    if empleado_id.is_none() {
-        if let Some(ref curp) = emp_curp {
-            if !curp.is_empty() && !crate::validation::is_generic_sat_identifier(curp) {
-                let row = tx.query_opt(
-                    "SELECT id FROM empleados WHERE id_cliente = $1 AND curp = $2 LIMIT 1",
-                    &[&id_cliente, &truncate_str(Some(curp), 18)],
-                )?;
-                if let Some(r) = row {
-                    empleado_id = Some(r.get(0));
-                }
-            }
+    if empleado_id.is_none()
+        && let Some(ref curp) = curp_busq
+    {
+        let row = tx.query_opt(
+            "SELECT id FROM empleados WHERE id_cliente = $1 AND BTRIM(curp) = $2 LIMIT 1",
+            &[&id_cliente, curp],
+        )?;
+        if let Some(r) = row {
+            empleado_id = Some(r.get(0));
         }
     }
-    if empleado_id.is_none() {
-        if let Some(ref rfc) = emp_rfc {
-            if !rfc.is_empty() && !crate::validation::is_generic_sat_identifier(rfc) {
-                let row = tx.query_opt(
-                    "SELECT id FROM empleados WHERE id_cliente = $1 AND rfc = $2 LIMIT 1",
-                    &[&id_cliente, &truncate_str(Some(rfc), 13)],
-                )?;
-                if let Some(r) = row {
-                    empleado_id = Some(r.get(0));
-                }
-            }
+    if empleado_id.is_none()
+        && let Some(ref rfc) = rfc_busq
+    {
+        let row = tx.query_opt(
+            "SELECT id FROM empleados WHERE id_cliente = $1 AND BTRIM(rfc) = $2 LIMIT 1",
+            &[&id_cliente, rfc],
+        )?;
+        if let Some(r) = row {
+            empleado_id = Some(r.get(0));
         }
     }
-    if empleado_id.is_none() {
-        if let Some(ref nom) = emp_nombre {
-            let row = tx.query_opt(
-                "SELECT id FROM empleados WHERE id_cliente = $1 AND nombre = $2 LIMIT 1",
-                &[&id_cliente, &truncate_str(Some(nom), 100)],
-            )?;
-            if let Some(r) = row {
-                empleado_id = Some(r.get(0));
-            }
+    if empleado_id.is_none()
+        && let Some(ref nom) = nombre_busq
+    {
+        // Por nombre solo si ningún identificador del existente contradice al de la nómina
+        let row = tx.query_opt(
+            "SELECT id FROM empleados \
+              WHERE id_cliente = $1 AND BTRIM(nombre) = $2 \
+                AND ($3 IS NULL OR nss IS NULL OR BTRIM(nss) = '' OR BTRIM(nss) = $3) \
+                AND ($4 IS NULL OR curp IS NULL OR BTRIM(curp) = '' OR BTRIM(curp) = $4) \
+                AND ($5 IS NULL OR rfc IS NULL OR BTRIM(rfc) = '' OR BTRIM(rfc) IN ('XAXX010101000', 'XEXX010101000') OR BTRIM(rfc) = $5) \
+              LIMIT 1",
+            &[&id_cliente, nom, &nss_busq, &curp_busq, &rfc_busq],
+        )?;
+        if let Some(r) = row {
+            empleado_id = Some(r.get(0));
         }
     }
 
@@ -833,18 +848,12 @@ pub fn save_nominas_concurrent(
             .map_err(|e| format!("Error confirmando precálculo de empresas: {}", e))?;
     }
 
-    // Concurrently process all employees in parallel
+    // Escritura secuencial sobre SQLite en WAL: evita contención de `BEGIN IMMEDIATE` entre hilos
+    // y errores `SQLITE_BUSY` en Windows, Linux y macOS manteniendo cada nómina en su propia transacción.
     let total = employees.len();
-    let done_counter = AtomicUsize::new(0);
-    let nominas_count = AtomicUsize::new(0);
-    let cfdis_count = AtomicUsize::new(0);
-    let contratos_count = AtomicUsize::new(0);
-    let detalles_count = AtomicUsize::new(0);
-    let empleados_count = AtomicUsize::new(0);
-    let ya_registradas_count = AtomicUsize::new(0);
-    let errores = Mutex::new(Vec::new());
+    let mut stats = NominasDbStats::default();
 
-    employees.par_iter().for_each(|emp| {
+    for (idx, emp) in employees.iter().enumerate() {
         let rfc_emisor = emp
             .rfc_emisor
             .as_deref()
@@ -877,27 +886,31 @@ pub fn save_nominas_concurrent(
         let &(id_cliente, id_registro_patronal, id_revision) = match company_map.get(&key) {
             Some(ctx) => ctx,
             None => {
-                errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
+                stats.errores.push(format!(
                     "Contexto de empresa no encontrado para nómina: {}",
                     emp.nombrearchivo
                 ));
-                return;
+                let done = idx + 1;
+                if let Some(cb) = progress_cb
+                    && (done % 10 == 0 || done == total)
+                {
+                    cb(done, total);
+                }
+                continue;
             }
         };
 
-        let mut client = match pool.get() {
-            Ok(c) => c,
-            Err(e) => {
-                errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!("Error obteniendo conexión del pool: {}", e));
-                return;
-            }
-        };
-
-        let mut tx = match client.transaction() {
+        let mut tx = match init_client.transaction() {
             Ok(t) => t,
             Err(e) => {
-                errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!("Error iniciando transacción: {}", e));
-                return;
+                stats.errores.push(format!("Error iniciando transacción: {}", e));
+                let done = idx + 1;
+                if let Some(cb) = progress_cb
+                    && (done % 10 == 0 || done == total)
+                {
+                    cb(done, total);
+                }
+                continue;
             }
         };
 
@@ -913,47 +926,41 @@ pub fn save_nominas_concurrent(
         ) {
             Ok((e_c, c_c, ct_c, n_c, d_c, ya_existe)) => {
                 if let Err(e) = tx.commit() {
-                    errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
+                    stats.errores.push(format!(
                         "Error haciendo commit para {}: {}",
                         emp.nombrearchivo, e
                     ));
                 } else {
-                    empleados_count.fetch_add(e_c, Ordering::Relaxed);
-                    cfdis_count.fetch_add(c_c, Ordering::Relaxed);
-                    contratos_count.fetch_add(ct_c, Ordering::Relaxed);
-                    nominas_count.fetch_add(n_c, Ordering::Relaxed);
-                    detalles_count.fetch_add(d_c, Ordering::Relaxed);
+                    stats.empleados_guardados += e_c;
+                    stats.cfdis_guardados += c_c;
+                    stats.contratos_guardados += ct_c;
+                    stats.nominas_guardadas += n_c;
+                    stats.detalles_guardados += d_c;
                     if ya_existe {
-                        ya_registradas_count.fetch_add(1, Ordering::Relaxed);
+                        stats.nominas_ya_registradas += 1;
                     }
                 }
             }
             Err(e) => {
                 let _ = tx.rollback();
-                errores.lock().unwrap_or_else(|e| e.into_inner()).push(format!(
+                stats.errores.push(format!(
                     "Error guardando nómina ({}): {:#?}",
                     emp.nombrearchivo, e
                 ));
             }
         }
 
-        let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
-        if let Some(cb) = progress_cb {
-            if done % 10 == 0 || done == total {
-                cb(done, total);
-            }
+        let done = idx + 1;
+        if let Some(cb) = progress_cb
+            && (done % 10 == 0 || done == total)
+        {
+            cb(done, total);
         }
-    });
+    }
 
-    let stats = NominasDbStats {
-        nominas_guardadas: nominas_count.load(Ordering::Relaxed),
-        cfdis_guardados: cfdis_count.load(Ordering::Relaxed),
-        contratos_guardados: contratos_count.load(Ordering::Relaxed),
-        detalles_guardados: detalles_count.load(Ordering::Relaxed),
-        empleados_guardados: empleados_count.load(Ordering::Relaxed),
-        nominas_ya_registradas: ya_registradas_count.load(Ordering::Relaxed),
-        errores: errores.into_inner().unwrap(),
-    };
+    if stats.nominas_guardadas > 0 {
+        crate::sync_local::notificar_cambios_locales();
+    }
 
     Ok(stats)
 }
@@ -1238,4 +1245,217 @@ pub fn delete_nominas_de_revision_tx(
         id_revision, rd, rn, dn, n, lc, cc, ct, cf
     );
     Ok(rd + rn + dn + n + lc + cc + ct + cf)
+}
+
+/// Cuenta TODAS las nóminas y filas de `reportes_nominas` de un registro patronal
+/// (incluye nóminas a nivel RP con `id_revision IS NULL` y las de cualquiera de sus revisiones).
+pub fn contar_nominas_de_registro_patronal(
+    client: &mut Client,
+    id_rp: Uuid,
+) -> Result<ConteoNominasRevision, crate::db::local::Error> {
+    let nominas: i64 = client
+        .query_one(
+            r#"
+            SELECT COUNT(*) FROM nominas
+            WHERE id_registro_patronal = $1
+               OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+            "#,
+            &[&id_rp],
+        )?
+        .get(0);
+    let reportes: i64 = client
+        .query_one(
+            r#"
+            SELECT COUNT(*) FROM reportes_nominas
+            WHERE id_registro_patronal = $1
+               OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+               OR id_nomina IN (
+                   SELECT id FROM nominas
+                   WHERE id_registro_patronal = $1
+                      OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+               )
+            "#,
+            &[&id_rp],
+        )?
+        .get(0);
+    Ok(ConteoNominasRevision { nominas, reportes })
+}
+
+/// Elimina TODAS las nóminas de un registro patronal (a nivel RP y de todas sus revisiones) junto con
+/// sus reportes, detalles y CFDI/contratos/conceptos huérfanos en una sola transacción atómica.
+/// Si algún reporte pertenece a una revisión bloqueada (`revisiones_bloqueadas`), aborta con error
+/// `SOLO_LECTURA` sin borrar nada.
+pub fn delete_nominas_de_registro_patronal(
+    client: &mut Client,
+    id_rp: Uuid,
+) -> Result<ConteoNominasRevision, crate::db::local::Error> {
+    let mut tx = client.transaction()?;
+
+    // 1. Verificar que ningún reporte afectado pertenezca a una revisión de solo lectura.
+    let bloqueados: i64 = tx
+        .query_one(
+            r#"
+            SELECT COUNT(*) FROM reportes_nominas
+            WHERE (
+                id_registro_patronal = $1
+                OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+                OR id_nomina IN (
+                    SELECT id FROM nominas
+                    WHERE id_registro_patronal = $1
+                       OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+                )
+            )
+            AND id_revision IN (SELECT id FROM revisiones_bloqueadas)
+            "#,
+            &[&id_rp],
+        )?
+        .get(0);
+    if bloqueados > 0 {
+        return Err(crate::db::local::Error::nuevo(
+            "SOLO_LECTURA: No se pueden eliminar las nóminas porque existen reportes en una revisión de otro analista sin permiso de edición.",
+        ));
+    }
+
+    // 2. Recolectar IDs afectados de nóminas, CFDI y conceptos de CFDI.
+    let nomina_ids: Vec<Uuid> = tx
+        .query(
+            r#"
+            SELECT id FROM nominas
+            WHERE id_registro_patronal = $1
+               OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+            "#,
+            &[&id_rp],
+        )?
+        .iter()
+        .map(|r| r.get::<_, Uuid>(0))
+        .collect();
+
+    let cfdi_ids: Vec<Uuid> = tx
+        .query(
+            r#"
+            SELECT DISTINCT id_cfdi FROM nominas
+            WHERE (
+                id_registro_patronal = $1
+                OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+            )
+            AND id_cfdi IS NOT NULL
+            "#,
+            &[&id_rp],
+        )?
+        .iter()
+        .map(|r| r.get::<_, Uuid>(0))
+        .collect();
+
+    let concepto_ids: Vec<Uuid> = if cfdi_ids.is_empty() {
+        Vec::new()
+    } else {
+        tx.query(
+            "SELECT DISTINCT id_concepto_cfdi FROM lista_conceptos_cfdis WHERE id_cfdi IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
+            &[&cfdi_ids],
+        )?
+        .iter()
+        .map(|r| r.get::<_, Uuid>(0))
+        .collect()
+    };
+
+    // 3. Eliminar en orden estricto de llaves foráneas.
+    let rd = tx.execute(
+        r#"
+        DELETE FROM reportes_detalles_nominas
+        WHERE id_reporte_nomina IN (
+            SELECT id FROM reportes_nominas
+            WHERE id_registro_patronal = $1
+               OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+               OR id_nomina IN (
+                   SELECT id FROM nominas
+                   WHERE id_registro_patronal = $1
+                      OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+               )
+        )
+        "#,
+        &[&id_rp],
+    )?;
+    let rn = tx.execute(
+        r#"
+        DELETE FROM reportes_nominas
+        WHERE id_registro_patronal = $1
+           OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+           OR id_nomina IN (
+               SELECT id FROM nominas
+               WHERE id_registro_patronal = $1
+                  OR id_revision IN (SELECT id FROM revisiones WHERE id_registro_patronal = $1)
+           )
+        "#,
+        &[&id_rp],
+    )?;
+
+    let (dn, n) = if nomina_ids.is_empty() {
+        (0u64, 0u64)
+    } else {
+        let dn = tx.execute(
+            "DELETE FROM detalles_nominas WHERE id_nomina IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
+            &[&nomina_ids],
+        )?;
+        let n = tx.execute(
+            "DELETE FROM nominas WHERE id IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))",
+            &[&nomina_ids],
+        )?;
+        (dn, n)
+    };
+
+    let (lc, cc, ct, cf) = if cfdi_ids.is_empty() {
+        (0u64, 0u64, 0u64, 0u64)
+    } else {
+        let lc = tx.execute(
+            r#"
+            DELETE FROM lista_conceptos_cfdis AS lc
+            WHERE lc.id_cfdi IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+              AND NOT EXISTS (SELECT 1 FROM nominas n2 WHERE n2.id_cfdi = lc.id_cfdi)
+            "#,
+            &[&cfdi_ids],
+        )?;
+        let cc = if concepto_ids.is_empty() {
+            0
+        } else {
+            tx.execute(
+                r#"
+                DELETE FROM conceptos_cfdis AS cc
+                WHERE cc.id IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                  AND NOT EXISTS (SELECT 1 FROM lista_conceptos_cfdis lc WHERE lc.id_concepto_cfdi = cc.id)
+                "#,
+                &[&concepto_ids],
+            )?
+        };
+        let ct = tx.execute(
+            r#"
+            DELETE FROM contratos AS ct
+            WHERE ct.id_cfdi IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+              AND NOT EXISTS (SELECT 1 FROM nominas n WHERE n.id_cfdi = ct.id_cfdi)
+            "#,
+            &[&cfdi_ids],
+        )?;
+        let cf = tx.execute(
+            r#"
+            DELETE FROM cfdis AS cf
+            WHERE cf.id IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+              AND NOT EXISTS (SELECT 1 FROM nominas n3 WHERE n3.id_cfdi = cf.id)
+            "#,
+            &[&cfdi_ids],
+        )?;
+        (lc, cc, ct, cf)
+    };
+
+    tx.commit()?;
+
+    log::info!(
+        "Borrado total de nóminas del registro patronal {}: {} reportes_detalles, {} reportes, \
+         {} detalles, {} nominas, {} lista_cfdi, {} conceptos_cfdi, {} contratos, {} cfdi",
+        id_rp, rd, rn, dn, n, lc, cc, ct, cf
+    );
+    crate::sync_local::notificar_cambios_locales();
+
+    Ok(ConteoNominasRevision {
+        nominas: n as i64,
+        reportes: rn as i64,
+    })
 }

@@ -631,11 +631,15 @@ pub fn sync_and_load_nominas_data(
     };
 
     // Motivo por el que el reporte de nóminas de la revisión podría quedar vacío
-    // (obras o días asignados que faltan). Vacío si no aplica.
+    // (obras de usuario faltantes, sin fecha de inicio o fechas fuera del periodo de obras). Vacío si no aplica.
     let mut motivo_vacio = String::new();
     if let AlcanceNominas::Revision(id_rev) = alcance {
         if let Err(e) = crate::db::nominas_reporte::sync_reportes_nominas_revision(&mut client, id_rev) {
-            log::warn!("No se pudo sincronizar el reporte de nóminas: {}", e);
+            if e.contains("SOLO_LECTURA") {
+                log::warn!("Revisión en solo lectura; se omite sincronización de nóminas: {}", e);
+            } else {
+                log::error!("No se pudo sincronizar el reporte de nóminas: {}", e);
+            }
         }
         motivo_vacio = crate::db::nominas_reporte::diagnosticar_alcance_nominas(&mut client, id_rev)
             .ok()
@@ -1076,61 +1080,65 @@ pub fn wire_nominas_callbacks(
     let ui_weak_save_edit = main_window.as_weak();
     app_logic.on_nominas_save_edit(move || {
         let Some(win) = ui_weak_save_edit.upgrade() else { return };
-        let Some(ref pool) = pool_save_edit else {
-            crate::form_errors::mostrar_error_general(&win, "Sin conexión con la base de datos", "No hay conexión con la base de datos.");
-            return;
-        };
-        let mut client = match pool.get() {
-            Ok(c) => c,
-            Err(e) => {
-                crate::form_errors::mostrar_error_general(&win, "Sin conexión con la base de datos", &format!("Error de conexión: {}", e));
+        let pool_save_edit = pool_save_edit.clone();
+        let s_save_edit = s_save_edit.clone();
+        crate::operacion_ui::guardar_con_capa(&win, "Guardando nómina", "Guardando los cambios de la nómina…", move |win| {
+            let Some(ref pool) = pool_save_edit else {
+                crate::form_errors::mostrar_error_general(&win, "Sin conexión con la base de datos", "No hay conexión con la base de datos.");
                 return;
-            }
-        };
-
-        let (id_nom, nuevos_dias, id_y_montos) = {
-            let st = match s_save_edit.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
             };
-            let Some(id) = st.edit_id_nomina else { return };
-            let dias_txt = st.edit_dias_input.trim().replace(',', ".");
-            let dias = if dias_txt.is_empty() {
-                st.edit_dias_original
-            } else {
-                match dias_txt.parse::<f64>() {
-                    Ok(d) if d.is_finite() && d >= 0.0 => d,
-                    Ok(_) => {
-                        let mut errores = crate::form_errors::ErroresFormulario::new();
-                        errores.agregar("dias", "Los días no pueden ser negativos.");
-                        crate::form_errors::mostrar_errores(&win, &errores);
-                        return;
-                    }
-                    Err(_) => {
-                        let mut errores = crate::form_errors::ErroresFormulario::new();
-                        errores.agregar("dias", "Formato inválido: escribe un número, por ejemplo 15 o 7.5");
-                        crate::form_errors::mostrar_errores(&win, &errores);
-                        return;
-                    }
+            let mut client = match pool.get() {
+                Ok(c) => c,
+                Err(e) => {
+                    crate::form_errors::mostrar_error_general(&win, "Sin conexión con la base de datos", &format!("Error de conexión: {}", e));
+                    return;
                 }
             };
-            let montos: Vec<(Uuid, f64)> = st
-                .edit_conceptos
-                .iter()
-                .map(|c| (c.id_detalle, c.importe))
-                .collect();
-            (id, dias, montos)
-        };
 
-        match update_dias_y_conceptos_nomina(&mut client, id_nom, nuevos_dias, &id_y_montos) {
-            Ok(_) => {
-                win.global::<AppData>().set_nominas_show_edit_modal(false);
-                let _ = sync_and_load_nominas_data(&win, pool, &s_save_edit, None);
+            let (id_nom, nuevos_dias, id_y_montos) = {
+                let st = match s_save_edit.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+                let Some(id) = st.edit_id_nomina else { return };
+                let dias_txt = st.edit_dias_input.trim().replace(',', ".");
+                let dias = if dias_txt.is_empty() {
+                    st.edit_dias_original
+                } else {
+                    match dias_txt.parse::<f64>() {
+                        Ok(d) if d.is_finite() && d >= 0.0 => d,
+                        Ok(_) => {
+                            let mut errores = crate::form_errors::ErroresFormulario::new();
+                            errores.agregar("dias", "Los días no pueden ser negativos.");
+                            crate::form_errors::mostrar_errores(&win, &errores);
+                            return;
+                        }
+                        Err(_) => {
+                            let mut errores = crate::form_errors::ErroresFormulario::new();
+                            errores.agregar("dias", "Formato inválido: escribe un número, por ejemplo 15 o 7.5");
+                            crate::form_errors::mostrar_errores(&win, &errores);
+                            return;
+                        }
+                    }
+                };
+                let montos: Vec<(Uuid, f64)> = st
+                    .edit_conceptos
+                    .iter()
+                    .map(|c| (c.id_detalle, c.importe))
+                    .collect();
+                (id, dias, montos)
+            };
+
+            match update_dias_y_conceptos_nomina(&mut client, id_nom, nuevos_dias, &id_y_montos) {
+                Ok(_) => {
+                    win.global::<AppData>().set_nominas_show_edit_modal(false);
+                    let _ = sync_and_load_nominas_data(&win, pool, &s_save_edit, None);
+                }
+                Err(e) => {
+                    crate::form_errors::mostrar_error_general(&win, "No se pudo guardar la nómina", &e.to_string());
+                }
             }
-            Err(e) => {
-                crate::form_errors::mostrar_error_general(&win, "No se pudo guardar la nómina", &e.to_string());
-            }
-        }
+        });
     });
 
     // ─── Callbacks de Copia con Plantilla ───
@@ -1336,95 +1344,99 @@ pub fn wire_nominas_callbacks(
     let ui_weak_submit_copy = main_window.as_weak();
     app_logic.on_nominas_submit_create_nomina(move || {
         let Some(win) = ui_weak_submit_copy.upgrade() else { return };
-        let Some(ref pool) = pool_submit_copy else {
-            crate::form_errors::mostrar_error_general(&win, "Sin conexión con la base de datos", "No hay conexión con la base de datos.");
-            return;
-        };
-        let mut client = match pool.get() {
-            Ok(c) => c,
-            Err(e) => {
-                crate::form_errors::mostrar_error_general(&win, "Sin conexión con la base de datos", &format!("Error de conexión: {}", e));
+        let pool_submit_copy = pool_submit_copy.clone();
+        let s_submit_copy = s_submit_copy.clone();
+        crate::operacion_ui::guardar_con_capa(&win, "Guardando nómina", "Creando la nómina…", move |win| {
+            let Some(ref pool) = pool_submit_copy else {
+                crate::form_errors::mostrar_error_general(&win, "Sin conexión con la base de datos", "No hay conexión con la base de datos.");
                 return;
-            }
-        };
-
-        let meses = [
-            "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO",
-            "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE",
-        ];
-
-        let (id_template, id_emp, anio_destino, mes_destino, dias_modificados, conceptos) = {
-            let st = match s_submit_copy.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
             };
-            let Some(id_emp) = st.copy_id_empleado else { return };
-            if st.copy_templates.is_empty() {
-                crate::form_errors::mostrar_error_general(&win, "No hay nómina plantilla", "El empleado no tiene nóminas que puedan usarse como plantilla.");
-                return;
-            }
-            let id_template = st.copy_templates[st.copy_selected_template_idx.min(st.copy_templates.len() - 1)].id_nomina;
-
-            let mut errores = crate::form_errors::ErroresFormulario::new();
-            let anio_txt = st.copy_target_anio.trim().to_string();
-            let anio = if errores.requerido("anio", &anio_txt, "El año destino") {
-                match anio_txt.parse::<i32>() {
-                    Ok(a) if (2000..=2100).contains(&a) => a,
-                    _ => {
-                        errores.agregar("anio", "Formato inválido: escribe un año de 4 dígitos, por ejemplo 2025.");
-                        0
-                    }
-                }
-            } else {
-                0
-            };
-            let mes_idx = st.copy_target_mes_idx.min(11);
-            let mes = meses[mes_idx];
-            let dias_txt = st.copy_dias_input.trim().replace(',', ".");
-            let dias = if dias_txt.is_empty() {
-                st.copy_dias_original
-            } else {
-                match dias_txt.parse::<f64>() {
-                    Ok(d) if d.is_finite() && d > 0.0 => d,
-                    Ok(_) => {
-                        errores.agregar("dias", "Los días deben ser mayores a 0.");
-                        0.0
-                    }
-                    Err(_) => {
-                        errores.agregar("dias", "Formato inválido: escribe un número, por ejemplo 15 o 7.5");
-                        0.0
-                    }
+            let mut client = match pool.get() {
+                Ok(c) => c,
+                Err(e) => {
+                    crate::form_errors::mostrar_error_general(&win, "Sin conexión con la base de datos", &format!("Error de conexión: {}", e));
+                    return;
                 }
             };
-            if !errores.is_empty() {
-                crate::form_errors::mostrar_errores(&win, &errores);
-                return;
-            }
-            (id_template, id_emp, anio, mes, dias, st.copy_conceptos.clone())
-        };
 
-        let custom_pairs: Vec<(Uuid, f64)> = conceptos
-            .iter()
-            .map(|c| (c.id_concepto, c.importe))
-            .collect();
+            let meses = [
+                "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO",
+                "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE",
+            ];
 
-        match create_nomina_from_template(
-            &mut client,
-            id_emp,
-            id_template,
-            mes_destino,
-            anio_destino,
-            dias_modificados,
-            Some(&custom_pairs),
-        ) {
-            Ok(_) => {
-                win.global::<AppData>().set_nominas_show_copy_modal(false);
-                let _ = sync_and_load_nominas_data(&win, pool, &s_submit_copy, None);
+            let (id_template, id_emp, anio_destino, mes_destino, dias_modificados, conceptos) = {
+                let st = match s_submit_copy.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+                let Some(id_emp) = st.copy_id_empleado else { return };
+                if st.copy_templates.is_empty() {
+                    crate::form_errors::mostrar_error_general(&win, "No hay nómina plantilla", "El empleado no tiene nóminas que puedan usarse como plantilla.");
+                    return;
+                }
+                let id_template = st.copy_templates[st.copy_selected_template_idx.min(st.copy_templates.len() - 1)].id_nomina;
+
+                let mut errores = crate::form_errors::ErroresFormulario::new();
+                let anio_txt = st.copy_target_anio.trim().to_string();
+                let anio = if errores.requerido("anio", &anio_txt, "El año destino") {
+                    match anio_txt.parse::<i32>() {
+                        Ok(a) if (2000..=2100).contains(&a) => a,
+                        _ => {
+                            errores.agregar("anio", "Formato inválido: escribe un año de 4 dígitos, por ejemplo 2025.");
+                            0
+                        }
+                    }
+                } else {
+                    0
+                };
+                let mes_idx = st.copy_target_mes_idx.min(11);
+                let mes = meses[mes_idx];
+                let dias_txt = st.copy_dias_input.trim().replace(',', ".");
+                let dias = if dias_txt.is_empty() {
+                    st.copy_dias_original
+                } else {
+                    match dias_txt.parse::<f64>() {
+                        Ok(d) if d.is_finite() && d > 0.0 => d,
+                        Ok(_) => {
+                            errores.agregar("dias", "Los días deben ser mayores a 0.");
+                            0.0
+                        }
+                        Err(_) => {
+                            errores.agregar("dias", "Formato inválido: escribe un número, por ejemplo 15 o 7.5");
+                            0.0
+                        }
+                    }
+                };
+                if !errores.is_empty() {
+                    crate::form_errors::mostrar_errores(&win, &errores);
+                    return;
+                }
+                (id_template, id_emp, anio, mes, dias, st.copy_conceptos.clone())
+            };
+
+            let custom_pairs: Vec<(Uuid, f64)> = conceptos
+                .iter()
+                .map(|c| (c.id_concepto, c.importe))
+                .collect();
+
+            match create_nomina_from_template(
+                &mut client,
+                id_emp,
+                id_template,
+                mes_destino,
+                anio_destino,
+                dias_modificados,
+                Some(&custom_pairs),
+            ) {
+                Ok(_) => {
+                    win.global::<AppData>().set_nominas_show_copy_modal(false);
+                    let _ = sync_and_load_nominas_data(&win, pool, &s_submit_copy, None);
+                }
+                Err(e) => {
+                    crate::form_errors::mostrar_error_general(&win, "No se pudo crear la nómina", &e.to_string());
+                }
             }
-            Err(e) => {
-                crate::form_errors::mostrar_error_general(&win, "No se pudo crear la nómina", &e.to_string());
-            }
-        }
+        });
     });
 
     // ─── Callbacks del Detector de Nóminas Faltantes y Creación Masiva ───
@@ -1492,45 +1504,49 @@ pub fn wire_nominas_callbacks(
     let ui_weak_crear_ind = main_window.as_weak();
     app_logic.on_nominas_faltantes_crear_individual(move |idx| {
         let Some(win) = ui_weak_crear_ind.upgrade() else { return };
-        let Some(ref pool) = pool_crear_ind else { return };
-        let Ok(mut client) = pool.get() else { return };
+        let pool_crear_ind = pool_crear_ind.clone();
+        let s_crear_ind = s_crear_ind.clone();
+        crate::operacion_ui::guardar_con_capa(&win, "Creando nóminas", "Creando las nóminas faltantes…", move |win| {
+            let Some(ref pool) = pool_crear_ind else { return };
+            let Ok(mut client) = pool.get() else { return };
 
-        let item = {
-            let st = match s_crear_ind.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
+            let item = {
+                let st = match s_crear_ind.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+                let i = idx as usize;
+                if i >= st.faltantes.len() { return; }
+                st.faltantes[i].0.clone()
             };
-            let i = idx as usize;
-            if i >= st.faltantes.len() { return; }
-            st.faltantes[i].0.clone()
-        };
 
-        let req = if let Some(tpl) = item.id_template_sugerido {
-            NominaFaltanteCreateRequest {
-                id_empleado: item.id_empleado,
-                id_template: tpl,
-                target_mes: item.mes_periodo.clone(),
-                target_anio: item.anio_periodo,
-                target_dias: item.dias_faltantes,
-            }
-        } else {
-            return;
-        };
-
-        if let Ok(count) = create_bulk_missing_nominas(&mut client, &[req]) {
-            let mut st = match s_crear_ind.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
+            let req = if let Some(tpl) = item.id_template_sugerido {
+                NominaFaltanteCreateRequest {
+                    id_empleado: item.id_empleado,
+                    id_template: tpl,
+                    target_mes: item.mes_periodo.clone(),
+                    target_anio: item.anio_periodo,
+                    target_dias: item.dias_faltantes,
+                }
+            } else {
+                return;
             };
-            let i = idx as usize;
-            if i < st.faltantes.len() {
-                st.faltantes.remove(i);
+
+            if let Ok(count) = create_bulk_missing_nominas(&mut client, &[req]) {
+                let mut st = match s_crear_ind.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+                let i = idx as usize;
+                if i < st.faltantes.len() {
+                    st.faltantes.remove(i);
+                }
+                st.faltantes_status_msg = format!("¡Se creó exitosamente {} nómina faltante!", count);
+                let d = win.global::<AppData>();
+                render_faltantes_ui(&d, &st);
+                let _ = sync_and_load_nominas_data(&win, pool, &s_crear_ind, None);
             }
-            st.faltantes_status_msg = format!("¡Se creó exitosamente {} nómina faltante!", count);
-            let d = win.global::<AppData>();
-            render_faltantes_ui(&d, &st);
-            let _ = sync_and_load_nominas_data(&win, pool, &s_crear_ind, None);
-        }
+        });
     });
 
     let pool_crear_mas = db_pool.clone();
@@ -1538,49 +1554,53 @@ pub fn wire_nominas_callbacks(
     let ui_weak_crear_mas = main_window.as_weak();
     app_logic.on_nominas_faltantes_crear_masivo(move || {
         let Some(win) = ui_weak_crear_mas.upgrade() else { return };
-        let Some(ref pool) = pool_crear_mas else { return };
-        let Ok(mut client) = pool.get() else { return };
+        let pool_crear_mas = pool_crear_mas.clone();
+        let s_crear_mas = s_crear_mas.clone();
+        crate::operacion_ui::guardar_con_capa(&win, "Creando nóminas", "Creando las nóminas faltantes…", move |win| {
+            let Some(ref pool) = pool_crear_mas else { return };
+            let Ok(mut client) = pool.get() else { return };
 
-        let items_to_create: Vec<NominaFaltanteDb> = {
-            let st = match s_crear_mas.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
+            let items_to_create: Vec<NominaFaltanteDb> = {
+                let st = match s_crear_mas.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+                st.faltantes
+                    .iter()
+                    .filter(|(_, sel)| *sel)
+                    .map(|(f, _)| f.clone())
+                    .collect()
             };
-            st.faltantes
-                .iter()
-                .filter(|(_, sel)| *sel)
-                .map(|(f, _)| f.clone())
-                .collect()
-        };
 
-        let requests: Vec<NominaFaltanteCreateRequest> = items_to_create
-            .into_iter()
-            .filter_map(|f| {
-                f.id_template_sugerido.map(|tpl| NominaFaltanteCreateRequest {
-                    id_empleado: f.id_empleado,
-                    id_template: tpl,
-                    target_mes: f.mes_periodo,
-                    target_anio: f.anio_periodo,
-                    target_dias: f.dias_faltantes,
+            let requests: Vec<NominaFaltanteCreateRequest> = items_to_create
+                .into_iter()
+                .filter_map(|f| {
+                    f.id_template_sugerido.map(|tpl| NominaFaltanteCreateRequest {
+                        id_empleado: f.id_empleado,
+                        id_template: tpl,
+                        target_mes: f.mes_periodo,
+                        target_anio: f.anio_periodo,
+                        target_dias: f.dias_faltantes,
+                    })
                 })
-            })
-            .collect();
+                .collect();
 
-        if requests.is_empty() {
-            return;
-        }
+            if requests.is_empty() {
+                return;
+            }
 
-        if let Ok(count) = create_bulk_missing_nominas(&mut client, &requests) {
-            let mut st = match s_crear_mas.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
-            };
-            st.faltantes.retain(|(_, sel)| !*sel);
-            st.faltantes_status_msg = format!("¡Se crearon exitosamente {} nóminas faltantes en lote!", count);
-            let d = win.global::<AppData>();
-            render_faltantes_ui(&d, &st);
-            let _ = sync_and_load_nominas_data(&win, pool, &s_crear_mas, None);
-        }
+            if let Ok(count) = create_bulk_missing_nominas(&mut client, &requests) {
+                let mut st = match s_crear_mas.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+                st.faltantes.retain(|(_, sel)| !*sel);
+                st.faltantes_status_msg = format!("¡Se crearon exitosamente {} nóminas faltantes en lote!", count);
+                let d = win.global::<AppData>();
+                render_faltantes_ui(&d, &st);
+                let _ = sync_and_load_nominas_data(&win, pool, &s_crear_mas, None);
+            }
+        });
     });
 }
 

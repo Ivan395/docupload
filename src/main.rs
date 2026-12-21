@@ -89,6 +89,7 @@ mod pruebas_golden_excel;
 #[cfg(test)] mod captura_vistas_ui;
 #[cfg(test)] mod captura_errores_ui;
 #[cfg(test)] mod pruebas_estres_carga;
+#[cfg(test)] mod pruebas_multiplataforma_qa;
 
 use crate::calendario_view_logic::*;
 use crate::db::{create_pool, ensure_schema, DbPool, CedulasDbStats};
@@ -999,12 +1000,8 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
             true
         })
         .map(|r| {
-            let id_short = if r.id.len() >= 8 {
-                format!("#{}", &r.id[..4])
-            } else {
-                format!("#{}", r.id)
-            };
             let aprobada_imss = r.estatus_imss.trim().eq_ignore_ascii_case("APROBADA POR IMSS");
+            let entrega_revision_vencida = entrega_vencida(r.fecha_maxima_entrega_revision, chrono::Local::now().date_naive());
             RevisionData {
                 id: r.id.into(),
                 id_registro_patronal: r.id_registro_patronal.into(),
@@ -1028,9 +1025,9 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
                 periodo_fin: r.periodo_fin.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
                 pidio_prorroga: r.pidio_prorroga,
                 aprobada_imss,
+                entrega_revision_vencida,
                 obras_count: r.obras_count,
                 created_at_str: r.created_at.into(),
-                id_db_label: id_short.into(),
             }
         })
         .collect();
@@ -1994,6 +1991,13 @@ fn reset_cedulas_ui_to_state_zero(ui: &MainWindow, session: &mut CedulasViewStat
     session.obra_options.clear();
     session.current_revision_id = None;
     session.current_rp_id = None;
+    session.pending_staging_batch_id = None;
+    session.pending_staged_local_paths.clear();
+    session.pending_overwrite_months.clear();
+    session.pending_overwrite_old_files.clear();
+    session.pending_overwrite_old_cards.clear();
+    session.pending_staging_ctx = None;
+    session.pending_archivos.clear();
 
     let app_data = ui.global::<AppData>();
     app_data.set_show_delete_all_cedulas_modal(false);
@@ -2367,7 +2371,7 @@ fn handle_cedulas_upload_and_inspect(
                     &batch_id,
                 );
                 for p in &staged_local_paths {
-                    let _ = std::fs::remove_file(p);
+                    let _ = docu_local::fs_util::eliminar_archivo_seguro(p);
                 }
                 drop(prog_tx);
                 let err_detail = format!("Error almacenando archivo '{}' en rustfs (staging): {}", structured_rel_path, e);
@@ -2388,11 +2392,40 @@ fn handle_cedulas_upload_and_inspect(
                 }
             };
 
-            let local_dest = cache_dir.join("cedulas_de_cuotas").join(&structured_rel_path);
+            let cedulas_cache_base = cache_dir.join("cedulas_de_cuotas");
+            let mut local_dest =
+                docu_local::fs_util::unir_ruta_relativa(&cedulas_cache_base, &structured_rel_path);
             if let Some(parent) = local_dest.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if std::fs::write(&local_dest, &data).is_ok() {
+            let write_ok = match std::fs::write(&local_dest, &data) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!(
+                        "No se pudo escribir PDF en caché local '{}' ({}); usando ruta corta de respaldo",
+                        local_dest.display(),
+                        e
+                    );
+                    let _ = std::fs::create_dir_all(&cedulas_cache_base);
+                    let short_name = format!("{}.pdf", &sha[..sha.len().min(16)]);
+                    let fallback_dest = cedulas_cache_base.join(&short_name);
+                    match std::fs::write(&fallback_dest, &data) {
+                        Ok(()) => {
+                            local_dest = fallback_dest;
+                            true
+                        }
+                        Err(e2) => {
+                            log::error!(
+                                "Error escribiendo PDF de respaldo '{}': {}",
+                                fallback_dest.display(),
+                                e2
+                            );
+                            false
+                        }
+                    }
+                }
+            };
+            if write_ok {
                 staged_local_paths.push(local_dest.clone());
                 // Clave definitiva con el mismo layout que usa commit_staging_files_in_rustfs
                 let clave_final = format!(
@@ -2941,8 +2974,11 @@ fn spawn_cedulas_view_worker(
                     } else {
                         log::info!("Archivo con error {} movido directamente a Trash en RustFS", bad_item.filename);
                     }
-                    let local_cached = cache_dir.join(&bad_item.filename);
-                    let _ = std::fs::remove_file(&local_cached);
+                    let local_cached = docu_local::fs_util::unir_ruta_relativa(
+                        &cache_dir.join("cedulas_de_cuotas"),
+                        &bad_item.filename,
+                    );
+                    let _ = docu_local::fs_util::eliminar_archivo_seguro(&local_cached);
                 }
 
                 let target_sync_id = if !revision_id.trim().is_empty() {
@@ -3047,8 +3083,11 @@ fn spawn_cedulas_view_worker(
                                         "Cedulas_de_cuotas",
                                         old_fname,
                                     );
-                                    let old_local = cache_dir_hook.join("cedulas_de_cuotas").join(old_fname);
-                                    let _ = std::fs::remove_file(&old_local);
+                                    let old_local = docu_local::fs_util::unir_ruta_relativa(
+                                        &cache_dir_hook.join("cedulas_de_cuotas"),
+                                        old_fname,
+                                    );
+                                    let _ = docu_local::fs_util::eliminar_archivo_seguro(&old_local);
                                 }
                                 let almacen = crate::cedulas::almacen::AlmacenBoveda;
                                 let mut fallos: Vec<String> = Vec::new();
@@ -3085,7 +3124,7 @@ fn spawn_cedulas_view_worker(
                                 );
                             }
                             for p in &staged_local_paths {
-                                let _ = std::fs::remove_file(p);
+                                let _ = docu_local::fs_util::eliminar_archivo_seguro(p);
                             }
                         } else {
                             match guardar_cedulas_lote(
@@ -3117,7 +3156,7 @@ fn spawn_cedulas_view_worker(
                                         );
                                     }
                                     for p in &staged_local_paths {
-                                        let _ = std::fs::remove_file(p);
+                                        let _ = docu_local::fs_util::eliminar_archivo_seguro(p);
                                     }
                                     atomic_save_err = Some(e);
                                 }
@@ -3136,7 +3175,7 @@ fn spawn_cedulas_view_worker(
                             );
                         }
                         for p in &staged_local_paths {
-                            let _ = std::fs::remove_file(p);
+                            let _ = docu_local::fs_util::eliminar_archivo_seguro(p);
                         }
                         atomic_save_err = Some(err_msg);
                     }
@@ -3446,7 +3485,7 @@ fn spawn_cedulas_view_worker(
                     );
                 }
                 for p in &staged_local_paths {
-                    let _ = std::fs::remove_file(p);
+                    let _ = docu_local::fs_util::eliminar_archivo_seguro(p);
                 }
                 // Mover a Trash en RustFS todos los archivos que no se pudieron procesar
                 for bad_item in &mismatch_report.items {
@@ -3461,8 +3500,11 @@ fn spawn_cedulas_view_worker(
                     } else {
                         log::info!("Archivo con error {} movido directamente a Trash en RustFS", bad_item.filename);
                     }
-                    let local_cached = cache_dir.join(&bad_item.filename);
-                    let _ = std::fs::remove_file(&local_cached);
+                    let local_cached = docu_local::fs_util::unir_ruta_relativa(
+                        &cache_dir.join("cedulas_de_cuotas"),
+                        &bad_item.filename,
+                    );
+                    let _ = docu_local::fs_util::eliminar_archivo_seguro(&local_cached);
                 }
 
                 let ui_err = ui_w.clone();
@@ -3723,108 +3765,132 @@ fn handle_confirmar_borrar_todas_cedulas(
     app_data.set_show_delete_all_cedulas_modal(false);
     let rp_id = app_data.get_selected_rp_id().to_string();
     let revision_id = app_data.get_selected_revision_id().to_string();
-    let target_id = if !revision_id.is_empty() { revision_id } else { rp_id };
+    let target_id = if !revision_id.is_empty() { revision_id } else { rp_id.clone() };
     let cliente_nombre = app_data.get_selected_cliente_nombre().to_string();
     let rp_registro = app_data.get_selected_rp_registro().to_string();
-    let revision_nombre = app_data.get_selected_revision_nombre().to_string();
-    show_toast_message(ui, "Eliminando liquidaciones y moviendo archivos a Trash...");
 
-    let ui_weak = ui.as_weak();
     let session_clone = session_arc.clone();
-    let pool_clone = pool_opt.clone();
+    let pool_to_use = pool_opt.clone().or_else(crate::db::get_global_pool);
+    let pool_for_ui = pool_to_use.clone();
 
-    thread::spawn(move || {
-        let mut deleted_count = 0;
-        let mut error_msg: Option<String> = None;
+    crate::operacion_ui::ejecutar_con_progreso(
+        ui,
+        "Eliminando cédulas de cuotas",
+        "Eliminando registros de la base local...",
+        move |progreso| -> Result<u64, String> {
+            progreso.avanzar(0.15, "Eliminando cédulas, detalles e historial en SQLite...");
+            let pool = pool_to_use
+                .ok_or_else(|| "La base local de este equipo no está disponible.".to_string())?;
+            let mut client = pool
+                .get()
+                .map_err(|e| format!("Sin conexión a la base local: {}", e))?;
 
-        let mut c_nom = cliente_nombre;
-        let mut r_reg = rp_registro;
-        let mut rev_nom = revision_nombre;
+            let mut c_nom = cliente_nombre;
+            let mut r_reg = rp_registro;
+            let mut resolved_rp_id = rp_id;
 
-        let pool_to_use = pool_clone.or_else(crate::db::get_global_pool);
-        if let Some(ref pool) = pool_to_use {
-            if let Ok(mut client) = pool.get() {
-                if let Ok(parsed_uuid) = uuid::Uuid::parse_str(&target_id) {
-                    if let Ok(Some(row)) = client.query_opt(
-                        "SELECT c.nombre, rp.registro, 'GENERAL'
-                         FROM registros_patronales rp
-                         JOIN clientes c ON rp.id_cliente = c.id
-                         WHERE rp.id = $1",
-                        &[&parsed_uuid],
-                    ) {
-                        c_nom = row.get(0);
-                        r_reg = row.get(1);
-                        rev_nom = row.get(2);
-                    } else if let Ok(Some(row)) = client.query_opt(
-                        "SELECT c.nombre, rp.registro, r.nombre
-                         FROM revisiones r
-                         JOIN registros_patronales rp ON r.id_registro_patronal = rp.id
-                         JOIN clientes c ON rp.id_cliente = c.id
-                         WHERE r.id = $1",
-                        &[&parsed_uuid],
-                    ) {
-                        c_nom = row.get(0);
-                        r_reg = row.get(1);
-                        rev_nom = row.get(2);
-                    }
-                }
-
-                match delete_all_cedulas_for_revision(&mut client, &target_id) {
-                    Ok(n) => {
-                        deleted_count = n;
-                        log::info!("Eliminadas {} liquidaciones de la BD", n);
-                    }
-                    Err(e) => {
-                        log::error!("Error al eliminar liquidaciones: {}", e);
-                        error_msg = Some(format!("Error al eliminar en base de datos: {}", e));
-                    }
+            if let Ok(parsed_uuid) = uuid::Uuid::parse_str(&target_id) {
+                if let Ok(Some(row)) = client.query_opt(
+                    "SELECT c.nombre, rp.registro, rp.id
+                     FROM registros_patronales rp
+                     JOIN clientes c ON rp.id_cliente = c.id
+                     WHERE rp.id = $1",
+                    &[&parsed_uuid],
+                ) {
+                    c_nom = row.get(0);
+                    r_reg = row.get(1);
+                    let rp_u: Uuid = row.get(2);
+                    resolved_rp_id = rp_u.to_string();
+                } else if let Ok(Some(row)) = client.query_opt(
+                    "SELECT c.nombre, rp.registro, rp.id
+                     FROM revisiones r
+                     JOIN registros_patronales rp ON r.id_registro_patronal = rp.id
+                     JOIN clientes c ON rp.id_cliente = c.id
+                     WHERE r.id = $1",
+                    &[&parsed_uuid],
+                ) {
+                    c_nom = row.get(0);
+                    r_reg = row.get(1);
+                    let rp_u: Uuid = row.get(2);
+                    resolved_rp_id = rp_u.to_string();
                 }
             }
-        }
 
-        // Mover archivos cargados a la carpeta Trash en RustFS
-        if !c_nom.is_empty() && !r_reg.is_empty() && !rev_nom.is_empty() {
-            if let Err(e) = crate::rustfs::move_all_files_to_trash(
-                &c_nom,
-                &r_reg,
-                &rev_nom,
-                "Cedulas_de_cuotas",
-            ) {
-                log::warn!("No se pudieron mover archivos a Trash en RustFS: {}", e);
-            }
-        }
+            // Borrado atómico en SQLite (6 tablas + archivos_cedulas + validación de solo lectura).
+            // Si devuelve Err (p. ej. SOLO_LECTURA), abortar inmediatamente sin limpiar bóveda ni caché.
+            let deleted_count = delete_all_cedulas_for_revision(&mut client, &target_id)?;
+            log::info!("Eliminadas {} liquidaciones de la BD", deleted_count);
 
-        // Limpiar caché local
-        let cache_dir = crate::temporales::subdir("cache_cedulas").join(&target_id);
-        let _ = std::fs::remove_dir_all(&cache_dir);
-
-        let pool_for_ui = pool_to_use.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                if let Some(err) = error_msg {
-                    form_errors::mostrar_error_sistema(&ui, "No se pudieron borrar las cédulas", &form_errors::describir_error(&err));
-                    return;
+            progreso.avanzar(0.50, "Limpiando bóveda local y programando borrado en RustFS...");
+            if !c_nom.is_empty() && !r_reg.is_empty() {
+                if let Err(e) =
+                    crate::rustfs::eliminar_objetos_rp_categoria(&c_nom, &r_reg, "Cedulas_de_cuotas")
+                {
+                    log::warn!("No se pudieron limpiar objetos de cédulas en bóveda/RustFS: {}", e);
                 }
+            }
 
-                // Reset session and UI state to State 0
+            progreso.avanzar(0.75, "Limpiando caché local de archivos...");
+            let cache_root = crate::temporales::subdir("cache_cedulas");
+            if !target_id.trim().is_empty() {
+                let cache_dir_target = cache_root.join(&target_id);
+                if let Err(e) = docu_local::fs_util::eliminar_dir_seguro(&cache_dir_target) {
+                    log::warn!(
+                        "No se pudo limpiar caché local '{}': {}",
+                        cache_dir_target.display(),
+                        e
+                    );
+                }
+            }
+            if !resolved_rp_id.trim().is_empty() && resolved_rp_id != target_id {
+                let cache_dir_rp = cache_root.join(&resolved_rp_id);
+                if let Err(e) = docu_local::fs_util::eliminar_dir_seguro(&cache_dir_rp) {
+                    log::warn!(
+                        "No se pudo limpiar caché local de RP '{}': {}",
+                        cache_dir_rp.display(),
+                        e
+                    );
+                }
+            }
+
+            progreso.avanzar(
+                0.92,
+                "Encolando sincronización en segundo plano (PostgreSQL y RustFS)...",
+            );
+            crate::sync_local::notificar_cambios_locales();
+            progreso.avanzar(1.0, "Limpieza completada.");
+            Ok(deleted_count)
+        },
+        move |ui, res| match res {
+            Ok(_deleted_count) => {
                 {
                     let mut session = session_clone.lock().unwrap_or_else(|e| e.into_inner());
-                    reset_cedulas_ui_to_state_zero(&ui, &mut session);
+                    reset_cedulas_ui_to_state_zero(ui, &mut session);
                 }
+                let app_data = ui.global::<AppData>();
+                app_data.set_rp_has_cedulas(false);
+                app_data.set_revision_has_cedulas(false);
+                app_data.set_revision_has_liquidaciones(false);
+                app_data.set_revision_has_all_data(false);
 
                 if let Some(ref pool) = pool_for_ui {
-                    update_global_stats(&ui, pool);
+                    update_global_stats(ui, pool);
                 }
 
-                let msg = if deleted_count > 0 {
-                    format!("Se eliminaron {} liquidaciones registradas y se restableció la vista.", deleted_count)
-                } else {
-                    "Todas las cédulas en memoria y base de datos han sido eliminadas.".to_string()
-                };
-                show_toast_message(&ui, &msg);
+                show_toast_message(
+                    ui,
+                    "Cédulas eliminadas de SQLite y local. Borrado en PostgreSQL y RustFS en curso en segundo plano.",
+                );
             }
-        });
-    });
+            Err(err) => {
+                form_errors::mostrar_error_sistema(
+                    ui,
+                    "No se pudieron borrar las cédulas",
+                    &form_errors::describir_error(&err),
+                );
+            }
+        },
+    );
 }
 
 fn handle_descargar_cedulas_excel(
@@ -5001,7 +5067,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     app_data.set_current_view(if !client_id.is_empty() { 2 } else { 1 });
                     return;
                 }
-                // View 4 (Registros de Obras) deshabilitada hasta acceder desde Revisiones ("Ver Registros de Obras")
+                // View 4 (Registros de Obras) deshabilitada hasta acceder desde Revisiones ("Ir a la Corrección")
                 if view_idx == 4 && rev_id.is_empty() {
                     crate::app_logger::log_ui_error(
                         "Navegación",
@@ -5238,7 +5304,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // 18c. Seleccionar Revisión -> Ver Registros de Obras
+    // 18c. Seleccionar Revisión -> Ir a la Corrección
     {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
@@ -5249,7 +5315,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 crate::app_logger::log_ui_event(
                     "Catálogo Revisiones",
                     "Tabla Revisiones",
-                    "Click Ver Registros de Obras",
+                    "Click Ir a la Corrección",
                     &format!("Revisión: '{}' (ID: {}, Folio: {})", rev_nombre, rev_id, rev_folio),
                 );
                 let app_data = ui.global::<AppData>();
@@ -5523,7 +5589,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let holidays_clone = imss_inhabiles.clone();
         app_logic.on_submit_revision(move |id, nombre, folio, concepto_val, estatus_val, estatus_imss_val, f_ent_rev, f_max_ent_rev, f_ent_imss, f_max_ent_imss, f_aprob_imss, pidio_pror, f_aprob_pror, f_ent_pror, per_ini, per_fin| {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            if let Some(ui) = ui_weak.upgrade() {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let holidays_clone = holidays_clone.clone();
+            crate::operacion_ui::guardar_con_capa(&ui, "Guardando revisión", "Guardando los datos de la revisión…", move |ui| {
                 let app_data = ui.global::<AppData>();
                 let rp_id = app_data.get_selected_rp_id().to_string();
                 let rp_reg = app_data.get_selected_rp_registro().to_string();
@@ -5666,32 +5734,35 @@ fn main() -> Result<(), slint::PlatformError> {
 
                     match res {
                         Ok(_) => {
+                            crate::sync_local::notificar_cambios_locales();
                             // Al editar, el universo de reportes depende de las fechas/periodo: resincronizar.
                             if is_edit {
                                 if let Ok(uuid_rev) = Uuid::parse_str(&item.id) {
-                                    let ui_weak2 = ui_weak.clone();
                                     let pool_bg = pool.clone();
-                                    thread::spawn(move || {
-                                        let res_sync = match pool_bg.get() {
-                                            Ok(mut client_bg) => crate::db::obras_ops::resincronizar_universo(&mut client_bg, uuid_rev),
-                                            Err(e) => Err(format!("Error de conexión: {}", e)),
-                                        };
-                                        let _ = slint::invoke_from_event_loop(move || {
-                                            if let Some(ui) = ui_weak2.upgrade() {
-                                                match res_sync {
-                                                    Ok(cambio) => {
-                                                        let texto = mensaje_cambio_universo(&cambio);
-                                                        if !texto.is_empty() {
-                                                            show_toast_message(&ui, &texto);
-                                                        }
-                                                    }
-                                                    Err(e) => {
-                                                        show_toast_message(&ui, &format!("No se pudo resincronizar el reporte: {}", e));
+                                    crate::operacion_ui::ejecutar_con_avance(
+                                        ui,
+                                        "Actualizando el reporte",
+                                        "Recalculando las cédulas y nóminas dentro del periodo de la revisión…",
+                                        move || {
+                                            match pool_bg.get() {
+                                                Ok(mut client_bg) => crate::db::obras_ops::resincronizar_universo(&mut client_bg, uuid_rev),
+                                                Err(e) => Err(format!("Error de conexión: {}", e)),
+                                            }
+                                        },
+                                        move |ui, res_sync| {
+                                            match res_sync {
+                                                Ok(cambio) => {
+                                                    let texto = mensaje_cambio_universo(&cambio);
+                                                    if !texto.is_empty() {
+                                                        show_toast_message(&ui, &texto);
                                                     }
                                                 }
+                                                Err(e) => {
+                                                    show_toast_message(&ui, &format!("No se pudo resincronizar el reporte: {}", e));
+                                                }
                                             }
-                                        });
-                                    });
+                                        },
+                                    );
                                 }
                             }
 
@@ -5710,7 +5781,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     }
                 }
-            }
+            });
         });
     }
 
@@ -5771,8 +5842,11 @@ fn main() -> Result<(), slint::PlatformError> {
                                     }
                                 }
                                 let del_res = delete_revision(&mut client, rev_id_str.as_str());
-                                if del_res.is_ok() && !cliente_nom.is_empty() && !rp_reg.is_empty() && !rev_nom.is_empty() {
-                                    let _ = crate::rustfs::move_revision_to_trash(&cliente_nom, &rp_reg, &rev_nom);
+                                if del_res.is_ok() {
+                                    if !cliente_nom.is_empty() && !rp_reg.is_empty() && !rev_nom.is_empty() {
+                                        let _ = crate::rustfs::move_revision_to_trash(&cliente_nom, &rp_reg, &rev_nom);
+                                    }
+                                    crate::sync_local::notificar_cambios_locales();
                                 }
                                 del_res
                             }
@@ -5937,8 +6011,11 @@ fn main() -> Result<(), slint::PlatformError> {
                                     }
                                 }
                                 let del_res = delete_cliente(&mut client, cliente_id_str.as_str());
-                                if del_res.is_ok() && !cliente_nom.is_empty() {
-                                    let _ = crate::rustfs::move_client_to_trash(&cliente_nom);
+                                if del_res.is_ok() {
+                                    if !cliente_nom.is_empty() {
+                                        let _ = crate::rustfs::move_client_to_trash(&cliente_nom);
+                                    }
+                                    crate::sync_local::notificar_cambios_locales();
                                 }
                                 del_res
                             }
@@ -6049,8 +6126,11 @@ fn main() -> Result<(), slint::PlatformError> {
                                     }
                                 }
                                 let del_res = delete_registro_patronal(&mut client, rp_id_str.as_str());
-                                if del_res.is_ok() && !cliente_nom.is_empty() && !rp_reg.is_empty() {
-                                    let _ = crate::rustfs::move_rp_to_trash(&cliente_nom, &rp_reg);
+                                if del_res.is_ok() {
+                                    if !cliente_nom.is_empty() && !rp_reg.is_empty() {
+                                        let _ = crate::rustfs::move_rp_to_trash(&cliente_nom, &rp_reg);
+                                    }
+                                    crate::sync_local::notificar_cambios_locales();
                                 }
                                 del_res
                             }
@@ -6234,7 +6314,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         app_logic.on_submit_obra(move |id, numero, clase, tipo_obra, f_ini, f_fin, ubicacion, sup_str, monto_str, delegacion, subdelegacion| {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            if let Some(ui) = ui_weak.upgrade() {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            crate::operacion_ui::guardar_con_capa(&ui, "Guardando obra", "Guardando el registro de obra…", move |ui| {
                 let app_data = ui.global::<AppData>();
                 let rev_id = app_data.get_selected_revision_id().to_string();
                 let rp_id = app_data.get_selected_rp_id().to_string();
@@ -6331,54 +6412,58 @@ fn main() -> Result<(), slint::PlatformError> {
                     };
 
                     let is_edit = !id.is_empty();
-                    show_toast_message(&ui, "Guardando registro de obra...");
 
-                    let ui_weak2 = ui_weak.clone();
                     let pool_bg = pool.clone();
+                    let pool_for_ui = pool.clone();
                     let rev_id_bg = rev_id.clone();
-                    thread::spawn(move || {
-                        let res = match pool_bg.get() {
-                            Ok(mut client) => crate::db::obras_ops::guardar_obra_y_resincronizar(&mut client, &item, is_edit),
-                            Err(e) => Err(format!("Error de conexión: {}", e)),
-                        };
-
-                        let pool_for_ui = pool_bg.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_weak2.upgrade() {
-                                match res {
-                                    Ok((_, cambio)) => {
-                                        let app_data = ui.global::<AppData>();
-                                        app_data.set_show_obra_modal(false);
-                                        app_data.set_obra_form_numero_status("".into());
-                                        app_data.set_obra_form_numero_msg("".into());
-                                        load_obras_ui(&ui, &pool_for_ui, &rev_id_bg);
-                                        update_global_stats(&ui, &pool_for_ui);
-                                        let msg_base = if monto.map_or(false, |m| m > 0.0) {
-                                            if is_edit { "Obra actualizada exitosamente." } else { "Registro de obra creado exitosamente." }
+                    crate::operacion_ui::ejecutar_con_avance(
+                        ui,
+                        "Guardando obra",
+                        "Guardando el registro de obra y recalculando los reportes de la revisión…",
+                        move || {
+                            let res = match pool_bg.get() {
+                                Ok(mut client) => crate::db::obras_ops::guardar_obra_y_resincronizar(&mut client, &item, is_edit),
+                                Err(e) => Err(format!("Error de conexión: {}", e)),
+                            };
+                            if res.is_ok() {
+                                crate::sync_local::notificar_cambios_locales();
+                            }
+                            res
+                        },
+                        move |ui, res| {
+                            match res {
+                                Ok((_, cambio)) => {
+                                    let app_data = ui.global::<AppData>();
+                                    app_data.set_show_obra_modal(false);
+                                    app_data.set_obra_form_numero_status("".into());
+                                    app_data.set_obra_form_numero_msg("".into());
+                                    load_obras_ui(&ui, &pool_for_ui, &rev_id_bg);
+                                    update_global_stats(&ui, &pool_for_ui);
+                                    let msg_base = if monto.map_or(false, |m| m > 0.0) {
+                                        if is_edit { "Obra actualizada exitosamente." } else { "Registro de obra creado exitosamente." }
+                                    } else {
+                                        if is_edit {
+                                            "Obra actualizada. Aviso: Sin monto capturado; recuerde capturarlo para poder calcular el límite del 18% en Reporte Liquidaciones."
                                         } else {
-                                            if is_edit {
-                                                "Obra actualizada. Aviso: Sin monto capturado; recuerde capturarlo para poder calcular el límite del 18% en Reporte Liquidaciones."
-                                            } else {
-                                                "Registro de obra creado. Aviso: Sin monto capturado; recuerde capturarlo para poder calcular el límite del 18% en Reporte Liquidaciones."
-                                            }
-                                        };
-                                        let extra = mensaje_cambio_universo(&cambio);
-                                        let msg = if extra.is_empty() {
-                                            msg_base.to_string()
-                                        } else {
-                                            format!("{} {}", msg_base, extra)
-                                        };
-                                        show_toast_message(&ui, &msg);
-                                    }
-                                    Err(e) => {
-                                        form_errors::mostrar_error_general(&ui, "No se pudo guardar el registro de obra", &e);
-                                    }
+                                            "Registro de obra creado. Aviso: Sin monto capturado; recuerde capturarlo para poder calcular el límite del 18% en Reporte Liquidaciones."
+                                        }
+                                    };
+                                    let extra = mensaje_cambio_universo(&cambio);
+                                    let msg = if extra.is_empty() {
+                                        msg_base.to_string()
+                                    } else {
+                                        format!("{} {}", msg_base, extra)
+                                    };
+                                    show_toast_message(&ui, &msg);
+                                }
+                                Err(e) => {
+                                    form_errors::mostrar_error_general(&ui, "No se pudo guardar el registro de obra", &e);
                                 }
                             }
-                        });
-                    });
+                        },
+                    );
                 }
-            }
+            });
         });
     }
 
@@ -6494,6 +6579,9 @@ fn main() -> Result<(), slint::PlatformError> {
                                 Err(e) => Err(format!("Error obteniendo conexión a la BD: {}", e)),
                             },
                         };
+                        if res.is_ok() {
+                            crate::sync_local::notificar_cambios_locales();
+                        }
 
                         let pool_for_ui = pool.clone();
                         let _ = slint::invoke_from_event_loop(move || {
@@ -6661,7 +6749,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         app_logic.on_submit_new_cliente(move |nombre, rfc, razon_social, curp, tp_val, reg_val, representante_legal| {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            if let Some(ui) = ui_weak.upgrade() {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            crate::operacion_ui::guardar_con_capa(&ui, "Guardando cliente", "Creando el cliente…", move |ui| {
                 let tp_opt = if tp_val.to_uppercase().contains("MORAL") {
                     Some("MORAL")
                 } else if tp_val.to_uppercase().contains("FISICA") || tp_val.to_uppercase().contains("FÍSICA") {
@@ -6742,7 +6831,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     );
                     form_errors::mostrar_error_general(&ui, "No se puede guardar", &format!("{}. {}", diag.status_text, diag.detail_text));
                 }
-            }
+            });
         });
     }
 
@@ -6876,7 +6965,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         app_logic.on_submit_edit_cliente(move |id, nombre, razon_social, rfc, curp, tp_val, reg_val, representante_legal| {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            if let Some(ui) = ui_weak.upgrade() {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            crate::operacion_ui::guardar_con_capa(&ui, "Guardando cliente", "Guardando los cambios del cliente…", move |ui| {
                 let tp_opt = if tp_val.to_uppercase().contains("MORAL") {
                     Some("MORAL")
                 } else if tp_val.to_uppercase().contains("FISICA") || tp_val.to_uppercase().contains("FÍSICA") {
@@ -6957,7 +7047,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     );
                     form_errors::mostrar_error_general(&ui, "No se puede guardar", &format!("{}. {}", diag.status_text, diag.detail_text));
                 }
-            }
+            });
         });
     }
 
@@ -7108,7 +7198,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         app_logic.on_submit_registro_patronal(move |id, id_cliente, reg, act, dom, cp, ent, area, del, subdel, prima_str, clase_str, fracc_str| {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            if let Some(ui) = ui_weak.upgrade() {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            crate::operacion_ui::guardar_con_capa(&ui, "Guardando registro patronal", "Guardando los datos del registro patronal…", move |ui| {
                 let errores = crate::validation::validar_campos_registro_patronal(
                     reg.as_str(),
                     act.as_str(),
@@ -7253,7 +7344,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     );
                     form_errors::mostrar_error_general(&ui, "No se puede guardar", &format!("{}. {}", diag.status_text, diag.detail_text));
                 }
-            }
+            });
         });
     }
 
@@ -7624,57 +7715,74 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // 40. Remover archivo individual de la lista de cédulas cargadas y moverlo a Trash en RustFS
+    // 40. Remover archivo individual de la lista de cédulas cargadas (caché local, bóveda/RustFS y archivos_cedulas)
     {
         let ui_weak = main_window.as_weak();
         let session_clone = cedulas_session.clone();
         let pool_clone = db_pool.clone();
         app_logic.on_remove_cedula_view_file(move |file_id| {
-            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            let id_str = file_id.as_str();
-            let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
-            let target_file = sess.files.iter().find(|f| f.id == id_str).cloned();
-            sess.files.retain(|f| f.id != id_str);
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let pool_to_use = crate::db::get_global_pool().or_else(|| pool_clone.clone());
+            let id_str = file_id.to_string();
 
-            let (cliente_nombre, rp_registro, revision_nombre) = if let Some(ui) = ui_weak.upgrade() {
-                update_cedulas_view_file_list_ui(&ui, &sess);
-                if sess.files.is_empty() && sess.audit_res.is_none() {
-                    ui.global::<AppData>().set_cedulas_view_state(0);
-                }
-                let app_data = ui.global::<AppData>();
-                (
-                    app_data.get_selected_cliente_nombre().to_string(),
-                    app_data.get_selected_rp_registro().to_string(),
-                    app_data.get_selected_revision_nombre().to_string(),
-                )
-            } else {
-                ("".to_string(), "".to_string(), "".to_string())
+            let (target_file, pending_match, rev_id_opt, rp_id_opt) = {
+                let sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
+                let target = sess.files.iter().find(|f| f.id == id_str).cloned();
+                let pend = target.as_ref().and_then(|tf| {
+                    let tf_norm = docu_local::fs_util::normalizar_clave_remota(&tf.filename).to_lowercase();
+                    let tf_base = tf_norm.rsplit('/').next().unwrap_or(&tf_norm);
+                    sess.pending_archivos.iter().find(|p| {
+                        let p_nom = docu_local::fs_util::normalizar_nombre_busqueda(&p.nombre_archivo);
+                        let p_key = docu_local::fs_util::normalizar_clave_remota(&p.clave_final).to_lowercase();
+                        p_nom == tf_base || p_key.ends_with(&tf_norm)
+                    }).cloned()
+                });
+                (target, pend, sess.current_revision_id.clone(), sess.current_rp_id.clone())
             };
 
-            let rev_id_opt = sess.current_revision_id.clone();
-            drop(sess);
+            let Some(file_info) = target_file else {
+                return;
+            };
 
-            if let Some(file_info) = target_file {
-                // Eliminar archivo local de caché si existe
-                if file_info.path.exists() {
-                    let _ = std::fs::remove_file(&file_info.path);
-                }
+            let app_data = ui.global::<AppData>();
+            let cliente_nombre = app_data.get_selected_cliente_nombre().to_string();
+            let rp_registro = app_data.get_selected_rp_registro().to_string();
+            let revision_nombre = {
+                let r = app_data.get_selected_revision_nombre().to_string();
+                if r.trim().is_empty() { "GENERAL".to_string() } else { r }
+            };
+            let selected_rp_id = app_data.get_selected_rp_id().to_string();
 
-                let pool_for_thread = pool_clone.clone();
-                let ui_weak_for_thread = ui_weak.clone();
-                let filename_clone = file_info.filename.clone();
+            let session_for_ui = session_clone.clone();
+            let filename_display = file_info.filename.clone();
+            let file_path = file_info.path.clone();
+            let file_path_ui = file_path.clone();
+            let pending_match_ui = pending_match.clone();
+            let file_id_owned = id_str.clone();
 
-                thread::spawn(move || {
+            crate::operacion_ui::ejecutar_con_progreso(
+                &ui,
+                "Eliminando archivo de cédula",
+                "Eliminando archivo de caché local...",
+                move |progreso| -> Result<String, String> {
+                    progreso.avanzar(0.20, "Eliminando archivo de caché local...");
+                    if let Err(e) = docu_local::fs_util::eliminar_archivo_seguro(&file_path) {
+                        log::warn!("No se pudo eliminar caché local '{}': {}", file_path.display(), e);
+                    }
+
                     let mut c_nom = cliente_nombre;
                     let mut r_reg = rp_registro;
                     let mut rev_nom = revision_nombre;
+                    let mut id_rp_uuid: Option<Uuid> = rp_id_opt
+                        .as_deref()
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                        .or_else(|| Uuid::parse_str(&selected_rp_id).ok());
 
-                    let pool_to_use = pool_for_thread.or_else(crate::db::get_global_pool);
-                    if let (Some(rev_id), Some(pool)) = (rev_id_opt, pool_to_use) {
+                    if let Some(ref pool) = pool_to_use {
                         if let Ok(mut client) = pool.get() {
-                            if let Ok(rev_uuid) = uuid::Uuid::parse_str(&rev_id) {
+                            if let Some(rev_uuid) = rev_id_opt.as_deref().and_then(|s| Uuid::parse_str(s).ok()) {
                                 if let Ok(Some(row)) = client.query_opt(
-                                    "SELECT c.nombre, rp.registro, r.nombre
+                                    "SELECT c.nombre, rp.registro, r.nombre, rp.id
                                      FROM revisiones r
                                      JOIN registros_patronales rp ON r.id_registro_patronal = rp.id
                                      JOIN clientes c ON rp.id_cliente = c.id
@@ -7684,37 +7792,139 @@ fn main() -> Result<(), slint::PlatformError> {
                                     c_nom = row.get(0);
                                     r_reg = row.get(1);
                                     rev_nom = row.get(2);
+                                    id_rp_uuid = Some(row.get(3));
+                                }
+                            } else if let Some(rp_uuid) = id_rp_uuid {
+                                if let Ok(Some(row)) = client.query_opt(
+                                    "SELECT c.nombre, rp.registro
+                                     FROM registros_patronales rp
+                                     JOIN clientes c ON rp.id_cliente = c.id
+                                     WHERE rp.id = $1",
+                                    &[&rp_uuid],
+                                ) {
+                                    c_nom = row.get(0);
+                                    r_reg = row.get(1);
+                                    rev_nom = "GENERAL".to_string();
                                 }
                             }
                         }
                     }
 
-                    if !c_nom.is_empty() && !r_reg.is_empty() && !rev_nom.is_empty() {
-                        match crate::rustfs::move_file_to_trash(
-                            &c_nom,
-                            &r_reg,
-                            &rev_nom,
-                            "Cedulas_de_cuotas",
-                            &filename_clone,
+                    progreso.avanzar(0.50, "Eliminando archivo de bóveda local y RustFS...");
+                    let mut clave_eliminada: Option<String> = None;
+                    if let Some(ref pend) = pending_match {
+                        // Archivo en staging aún no confirmado: descartarlo directamente
+                        let almacen = crate::cedulas::almacen::AlmacenBoveda;
+                        if let Err(e) = crate::cedulas::almacen::AlmacenArchivos::descartar(
+                            &almacen,
+                            &pend.clave_staging,
                         ) {
-                            Ok(trash_key) => {
-                                log::info!("Archivo movido a Trash en RustFS: {}", trash_key);
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(ui) = ui_weak_for_thread.upgrade() {
-                                        show_toast_message(
-                                            &ui,
-                                            &format!("Archivo '{}' movido a la papelera (Trash).", filename_clone),
-                                        );
+                            log::warn!("No se pudo descartar staging '{}': {}", pend.clave_staging, e);
+                        }
+                        clave_eliminada = Some(pend.clave_final.clone());
+                    } else if !c_nom.is_empty() && !r_reg.is_empty() {
+                        let rev_eff = if rev_nom.trim().is_empty() { "GENERAL" } else { rev_nom.as_str() };
+                        let clave_esperada = format!(
+                            "{}/{}/{}/Cedulas_de_cuotas/{}",
+                            crate::rustfs::sanitize_path_component(&c_nom),
+                            crate::rustfs::sanitize_path_component(&r_reg),
+                            crate::rustfs::sanitize_path_component(rev_eff),
+                            crate::rustfs::sanitize_relative_path(&filename_display),
+                        );
+                        match crate::rustfs::eliminar_objeto_definitivo(&clave_esperada) {
+                            Ok(true) => {
+                                clave_eliminada = Some(clave_esperada);
+                            }
+                            Ok(false) => {
+                                // Buscar por coincidencia normalizada en la revisión o en GENERAL
+                                let objetivo = docu_local::fs_util::normalizar_nombre_busqueda(&filename_display);
+                                let mut revis = vec![rev_eff];
+                                if !rev_eff.eq_ignore_ascii_case("GENERAL") {
+                                    revis.push("GENERAL");
+                                }
+                                'buscar: for r_cand in revis {
+                                    if let Ok(lista) = crate::rustfs::list_rustfs_files(&c_nom, &r_reg, r_cand, "Cedulas_de_cuotas") {
+                                        for item in lista {
+                                            let k_norm = docu_local::fs_util::normalizar_clave_remota(&item.key).to_lowercase();
+                                            let f_norm = docu_local::fs_util::normalizar_nombre_busqueda(&item.filename);
+                                            if f_norm == objetivo || k_norm.ends_with(&objetivo) {
+                                                if let Ok(true) = crate::rustfs::eliminar_objeto_definitivo(&item.key) {
+                                                    clave_eliminada = Some(item.key);
+                                                    break 'buscar;
+                                                }
+                                            }
+                                        }
                                     }
-                                });
+                                }
                             }
                             Err(e) => {
-                                log::warn!("No se pudo mover archivo {} a Trash en RustFS: {}", filename_clone, e);
+                                log::warn!("Error eliminando objeto '{}' de bóveda: {}", clave_esperada, e);
                             }
                         }
                     }
-                });
-            }
+
+                    progreso.avanzar(0.75, "Actualizando historial de archivos en SQLite...");
+                    if let (Some(pool), Some(id_rp)) = (&pool_to_use, id_rp_uuid) {
+                        if let Ok(mut client) = pool.get() {
+                            if let Ok(mut tx) = client.transaction() {
+                                let clave_o_nombre = clave_eliminada.as_deref().unwrap_or(&filename_display);
+                                let mut borrados = crate::db::ingesta::eliminar_archivo_cedula_por_nombre_o_clave_tx(
+                                    &mut tx,
+                                    id_rp,
+                                    clave_o_nombre,
+                                )
+                                .unwrap_or(0);
+                                if borrados == 0 && clave_eliminada.is_some() {
+                                    borrados = crate::db::ingesta::eliminar_archivo_cedula_por_nombre_o_clave_tx(
+                                        &mut tx,
+                                        id_rp,
+                                        &filename_display,
+                                    )
+                                    .unwrap_or(0);
+                                }
+                                if let Err(e) = tx.commit() {
+                                    log::warn!("Error confirmando eliminación en archivos_cedulas: {}", e);
+                                } else if borrados > 0 {
+                                    log::info!("Eliminado(s) {} registro(s) en archivos_cedulas para '{}'", borrados, filename_display);
+                                }
+                            }
+                        }
+                    }
+
+                    progreso.avanzar(0.92, "Encolando sincronización en segundo plano...");
+                    crate::sync_local::notificar_cambios_locales();
+                    progreso.avanzar(1.0, "Archivo eliminado.");
+                    Ok(filename_display)
+                },
+                move |ui, res| {
+                    {
+                        let mut sess = session_for_ui.lock().unwrap_or_else(|e| e.into_inner());
+                        sess.files.retain(|f| f.id != file_id_owned);
+                        if let Some(ref pend) = pending_match_ui {
+                            sess.pending_archivos.retain(|p| p.clave_staging != pend.clave_staging);
+                        }
+                        sess.pending_staged_local_paths.retain(|p| p != &file_path_ui);
+                        update_cedulas_view_file_list_ui(ui, &sess);
+                        if sess.files.is_empty() && sess.audit_res.is_none() {
+                            ui.global::<AppData>().set_cedulas_view_state(0);
+                        }
+                    }
+                    match res {
+                        Ok(fname) => {
+                            show_toast_message(
+                                ui,
+                                &format!(
+                                    "Archivo '{}' eliminado en local. Borrado en RustFS programado en segundo plano.",
+                                    fname
+                                ),
+                            );
+                        }
+                        Err(e) => {
+                            show_toast_message(ui, &format!("Error eliminando archivo: {}", e));
+                        }
+                    }
+                },
+            );
         });
     }
 
@@ -8209,115 +8419,6 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
-            }
-        });
-    }
-
-    // ==========================================
-    // REPARACIÓN MANUAL DE CÉDULAS DESDE RUSTFS (no se ejecuta al arrancar)
-    // ==========================================
-    {
-        let ui_weak = main_window.as_weak();
-        app_logic.on_abrir_reparar_rustfs(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                let app_data = ui.global::<AppData>();
-                if !app_data.get_reparar_rustfs_en_curso() {
-                    app_data.set_show_reparar_rustfs_modal(true);
-                }
-            }
-        });
-    }
-
-    {
-        let ui_weak = main_window.as_weak();
-        app_logic.on_cancelar_reparar_rustfs(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                ui.global::<AppData>().set_show_reparar_rustfs_modal(false);
-            }
-        });
-    }
-
-    {
-        let ui_weak = main_window.as_weak();
-        let pool_rep = db_pool.clone();
-        app_logic.on_confirmar_reparar_rustfs(move || {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            let app_data = ui.global::<AppData>();
-            app_data.set_show_reparar_rustfs_modal(false);
-            if app_data.get_reparar_rustfs_en_curso() {
-                return;
-            }
-            app_data.set_reparar_rustfs_en_curso(true);
-            show_toast_message(&ui, "Reparación iniciada en segundo plano...");
-
-            let pool_hilo = pool_rep.clone();
-            let ui_hilo = ui_weak.clone();
-            let spawn_result = std::thread::Builder::new()
-                .name("rustfs_reparacion_manual".into())
-                .spawn(move || {
-                    // Fallo del paso 1 (limpieza): no aborta la reconciliación, pero se informa al usuario
-                    let mut aviso_limpieza: Option<String> = None;
-                    let resultado: Result<crate::rustfs::ReconcileStats, String> = crate::sync_local::con_candado_mantenimiento(
-                        crate::sync_local::HERRAMIENTA_REPARACION,
-                        || match pool_hilo {
-                        None => Err("No hay conexión a la base de datos disponible".to_string()),
-                        Some(pool) => match pool.get() {
-                            Err(e) => Err(format!("No se pudo obtener conexión: {}", e)),
-                            Ok(mut client) => {
-                                log::info!("Reparación manual: limpieza y normalización de claves en liquidaciones...");
-                                if let Err(e) = crate::rustfs::clean_and_repair_detalles_liquidaciones_database(&mut client) {
-                                    log::warn!("Limpieza de claves (reparación manual) falló: {}", e);
-                                    aviso_limpieza = Some(e);
-                                } else {
-                                    log::info!("Limpieza de claves completada");
-                                }
-                                // La limpieza automática de tramos duplicados (cleanup_all_duplicate_reportes_detalles)
-                                // ya no se ejecuta: reasignaba trabajo del analista sin respetar editado_usuario.
-                                // Las restricciones UNIQUE y las operaciones atómicas evitan esos duplicados.
-                                log::info!("Reparación manual: reconciliación de vinculaciones desde RustFS...");
-                                match crate::rustfs::reconcile_all_liquidaciones_vinculaciones_from_rustfs(&mut client) {
-                                    Ok(stats) => {
-                                        log::info!("Reconciliación manual completada: {:?}", stats);
-                                        Ok(stats)
-                                    }
-                                    Err(e) => {
-                                        log::warn!("Reconciliación manual falló: {}", e);
-                                        Err(e)
-                                    }
-                                }
-                            }
-                        },
-                    });
-
-                    let mensaje = match resultado {
-                        Ok(stats) => format!(
-                            "Reparación completada: {} PDF inspeccionados, {} vinculaciones actualizadas, {} vinculaciones inválidas eliminadas, {} revisiones sincronizadas.",
-                            stats.total_files_inspected,
-                            stats.vinculaciones_upserted,
-                            stats.fake_vinculaciones_removed,
-                            stats.revisions_synced
-                        ),
-                        Err(e) => format!("La reparación falló: {}", e),
-                    };
-                    let mensaje = match aviso_limpieza {
-                        Some(e) => format!("{} (Atención: la limpieza de claves falló: {})", mensaje, e),
-                        None => mensaje,
-                    };
-
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = ui_hilo.upgrade() {
-                            ui.global::<AppData>().set_reparar_rustfs_en_curso(false);
-                            show_toast_message(&ui, &mensaje);
-                            ui.global::<AppLogic>().invoke_recargar_cedulas_view();
-                        }
-                    });
-                });
-
-            if spawn_result.is_err() {
-                app_data.set_reparar_rustfs_en_curso(false);
-                show_toast_message(&ui, "Error: no se pudo iniciar el hilo de reparación");
             }
         });
     }

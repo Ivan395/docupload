@@ -72,6 +72,32 @@ pub fn get_employee_data(data: &str, patterns: &OCRPatterns) -> Vec<Employee> {
     employees
 }
 
+fn normalize_ascii_lower(s: &str) -> String {
+    s.chars()
+        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c) && *c != '\u{feff}')
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' | 'Á' | 'À' | 'Ä' | 'Â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'Ó' | 'Ò' | 'Ö' | 'Ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
+            'ñ' | 'Ñ' => 'n',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+fn canonical_mes_key(mes: &str) -> String {
+    let clean = normalize_ascii_lower(mes);
+    let trimmed = clean.trim();
+    let num = crate::cedulas::business::mes_to_periodo_int(trimmed);
+    if (1..=12).contains(&num) {
+        format!("{:02}", num)
+    } else {
+        trimmed.to_uppercase()
+    }
+}
+
 pub fn canonical_reg(reg: &str) -> String {
     reg.chars()
         .filter(|c| c.is_alphanumeric())
@@ -225,13 +251,14 @@ pub fn process_cedulas(
                 }
 
                 let text_lower = raw_text.to_lowercase();
+                let text_ascii = normalize_ascii_lower(&raw_text);
                 let is_bimestral = crate::cedulas::ema::is_bimestral_document(&raw_text);
                 let is_sua_cedula = !is_bimestral
                     && (text_lower.contains("cédula de determinación de cuotas")
-                        || text_lower.contains("cedula de determinacion de cuotas")
+                        || text_ascii.contains("cedula de determinacion de cuotas")
                         || text_lower.contains("sistema único de autodeterminación")
-                        || text_lower.contains("sistema unico de autodeterminacion")
-                        || (text_lower.contains("registro patronal") && text_lower.contains("delegación imss")));
+                        || text_ascii.contains("sistema unico de autodeterminacion")
+                        || (text_ascii.contains("registro patronal") && text_ascii.contains("delegacion imss")));
 
                 if !is_sua_cedula {
                     invalid_counter.fetch_add(1, Ordering::Relaxed);
@@ -423,9 +450,10 @@ pub fn process_cedulas(
                             .unwrap_or("UNKNOWN")
                             .trim()
                             .to_uppercase();
-                        let mes = emp.mes_periodo.as_deref().unwrap_or("");
-                        let anio = emp.anio_periodo.as_deref().unwrap_or("");
-                        let dedupe_key = format!("{}_{}_{}", worker_id, mes, anio);
+                        let mes_raw = emp.mes_periodo.as_deref().unwrap_or("").trim();
+                        let mes_key = canonical_mes_key(mes_raw);
+                        let anio = emp.anio_periodo.as_deref().unwrap_or("").trim();
+                        let dedupe_key = format!("{}_{}_{}", worker_id, mes_key, anio);
 
                         if seen_workers.contains(&(key.clone(), dedupe_key.clone())) {
                             duplicate_count += 1;
@@ -441,8 +469,8 @@ pub fn process_cedulas(
                                         .unwrap_or("UNKNOWN")
                                         .trim()
                                         .to_uppercase();
-                                    let m = e.mes_periodo.as_deref().unwrap_or("");
-                                    let a = e.anio_periodo.as_deref().unwrap_or("");
+                                    let m = canonical_mes_key(e.mes_periodo.as_deref().unwrap_or(""));
+                                    let a = e.anio_periodo.as_deref().unwrap_or("").trim();
                                     format!("{}_{}_{}", wid, m, a) == dedupe_key
                                 }) {
                                     if existing_emp.registro_obras.is_empty() && (!emp.registro_obras.is_empty() || existing_emp.rfc.is_none()) {
@@ -455,7 +483,7 @@ pub fn process_cedulas(
                                 registro_patronal: biz.registro_patronal.clone().unwrap_or_else(|| "N/D".to_string()),
                                 razon_social: biz.razon_social.clone().unwrap_or_else(|| "N/D".to_string()),
                                 identifier: worker_id,
-                                periodo: if mes.is_empty() && anio.is_empty() { "N/D".to_string() } else { format!("{}/{}", mes, anio) },
+                                periodo: if mes_raw.is_empty() && anio.is_empty() { "N/D".to_string() } else { format!("{}/{}", mes_raw, anio) },
                                 category: "TRABAJADOR DUPLICADO".to_string(),
                                 reason: "Registro de trabajador y periodo ya procesados previamente con el mismo NSS (descartado para evitar duplicados)".to_string(),
                             });
@@ -744,6 +772,21 @@ mod tests {
         let page_moral = "NOMBRE O RAZÓN SOCIAL: EMPRESA SA DE CV\nRFC: EMP900101XYZ\nDOMICILIO: AV JUAREZ 456\n";
         b_no_curp.extract_from_page(page_moral, &patterns);
         assert_eq!(b_no_curp.curp, None);
+    }
+
+    #[test]
+    fn test_normalize_ascii_lower_and_canonical_mes_key() {
+        // NFD (combining acute accent U+0301) y NFC deben producir exactamente la misma clave
+        let nfd = "Ce\u{0301}dula de Determinacio\u{0301}n de Cuotas";
+        let nfc = "Cédula de Determinación de Cuotas";
+        assert_eq!(normalize_ascii_lower(nfd), "cedula de determinacion de cuotas");
+        assert_eq!(normalize_ascii_lower(nfc), "cedula de determinacion de cuotas");
+
+        assert_eq!(canonical_mes_key("  Enero\r\n"), "01");
+        assert_eq!(canonical_mes_key("01"), "01");
+        assert_eq!(canonical_mes_key("1"), "01");
+        assert_eq!(canonical_mes_key("SEPTIEMBRE"), "09");
+        assert_eq!(canonical_mes_key("Setiembre "), "09");
     }
 }
 

@@ -14,32 +14,34 @@ sqlx = { version = "0.9.1", default-features = false, features = ["derive", "run
 libsqlite3-sys = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "fs"] }
 # Llaves: Argon2id (KEK) + HKDF (subllaves); cifrado XChaCha20-Poly1305 (bóveda, logs, configuración)
-argon2 = "0.5"
-hkdf = "0.12"
-sha2 = "0.10"
+argon2 = "0.6"
+hkdf = "0.13"
+sha2 = "0.11"
 # SCRAM-SHA-256 (verificador de contraseña de PostgreSQL, ver `scram`)
-hmac = "0.12"
-base64 = "0.22"
-chacha20poly1305 = { version = "0.10", features = ["stream"] }
+hmac = "0.13"
+base64 = "0.23"
+chacha20poly1305 = "0.11"
 zeroize = { version = "1", features = ["derive"] }
-rand = "0.8"
+rand = "0.10"
 hex = "0.4"
-uuid = { version = "1.10", features = ["v7", "serde"] }
+uuid = { version = "1.29", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-rust_decimal = "1.36"
+rust_decimal = "1.43"
 # `regexp_replace` y el `REGEXP` de las funciones SQL propias
 regex = "1"
 log = "0.4"
 thiserror = "2"
 # Llavero del sistema: Credential Manager (Windows), Keychain (macOS), Secret Service por zbus (Linux, Rust puro)
-keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+keyring = "4.2"
 # RustFS (S3): misma versión y features que la app (API síncrona; se llama desde spawn_blocking)
-rust-s3 = { version = "0.37.2", default-features = false, features = ["sync-rustls-tls"] }
+rust-s3 = { version = "0.39.0", default-features = false, features = ["sync-rustls-tls"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # Llave de máquina del servicio sin sesión (5.2): la app sella la DEK de su perfil con la llave pública del equipo.
-x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets", "zeroize", "getrandom"] }
+# Normalización Unicode NFC para rutas y claves consistentes entre Linux, Windows y macOS
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 # Servicio de sincronización: datos de la cuenta (getpwuid_r) y dueño de los archivos.
@@ -47,7 +49,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # DPAPI con alcance de máquina para la llave privada del equipo.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

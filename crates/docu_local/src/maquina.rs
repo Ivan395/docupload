@@ -306,7 +306,7 @@ fn llave_de_sello(compartido: &[u8; 32], efimera: &[u8; 32], destino: &[u8; 32])
 
 /// Sella una DEK para la llave pública del equipo: `versión ‖ pública efímera ‖ sobre`.
 pub fn sellar_dek(publica: &[u8; 32], dek: &Llave) -> Vec<u8> {
-    let efimera = StaticSecret::random_from_rng(rand::rngs::OsRng);
+    let efimera = StaticSecret::random();
     let efimera_pub = PublicKey::from(&efimera);
     let destino = PublicKey::from(*publica);
     let compartido = efimera.diffie_hellman(&destino);
@@ -368,7 +368,7 @@ pub fn preparar_maquina(dir: &DirMaquina, protecciones: &[Proteccion]) -> Result
         Err(_) => {
             std::fs::create_dir_all(dir.llaves())?;
             crate::permisos::carpeta_privada(&dir.llaves());
-            let secreta = StaticSecret::random_from_rng(rand::rngs::OsRng);
+            let secreta = StaticSecret::random();
             let bytes = Zeroizing::new(secreta.to_bytes());
             let mut ultimo_error = None;
             let mut guardada = false;
@@ -606,6 +606,14 @@ pub fn cuenta_unix(uid: u32) -> Option<CuentaUnix> {
 
 #[cfg(test)]
 mod tests {
+    /// Una DEK sellada para la llave de máquina con v0.6.14 (x25519-dalek 2) se abre con la versión actual.
+    #[test]
+    fn abre_la_dek_sellada_con_la_version_0_6_14() {
+        let secreta = super::StaticSecret::from([9u8; 32]);
+        let dek = super::abrir_sellado(&secreta, include_bytes!("compat_0614/dek_sellada_maquina.bin")).unwrap();
+        assert_eq!(dek.bytes(), &[7u8; 32]);
+    }
+
     #[test]
     fn quita_el_prefijo_verbatim_de_windows() {
         use super::sin_prefijo_verbatim as q;
@@ -626,14 +634,14 @@ mod tests {
 
     #[test]
     fn sello_ida_y_vuelta_y_alteraciones() {
-        let secreta = StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let secreta = StaticSecret::random();
         let publica = PublicKey::from(&secreta).to_bytes();
         let dek = Llave::aleatoria();
         let sobre = sellar_dek(&publica, &dek);
         assert_eq!(abrir_sellado(&secreta, &sobre).unwrap().bytes(), dek.bytes());
         assert_ne!(sellar_dek(&publica, &dek), sobre, "cada sello usa una llave efímera nueva");
 
-        let otra = StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let otra = StaticSecret::random();
         assert!(abrir_sellado(&otra, &sobre).is_err(), "otra llave de máquina no abre el sello");
         for i in [0, 5, 40, sobre.len() - 1] {
             let mut alterado = sobre.clone();

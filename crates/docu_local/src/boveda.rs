@@ -14,7 +14,7 @@
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-use rand::RngCore;
+use rand::TryRng;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -90,11 +90,11 @@ impl Boveda {
         std::fs::create_dir_all(&staging)?;
         std::fs::create_dir_all(destino.parent().unwrap())?;
         crate::permisos::carpeta_privada(&self.raiz);
-        let tmp = staging.join(format!("{}.enc.tmp", id.simple()));
+        let tmp = staging.join(format!("{}.{}.enc.tmp", id.simple(), Uuid::now_v7().simple()));
         let mut sal = [0u8; 16];
-        rand::rngs::OsRng.fill_bytes(&mut sal);
+        rand::rngs::SysRng.try_fill_bytes(&mut sal).expect("entropía del sistema");
         let mut lector = LectorConHash { r: entrada, h: Sha256::new(), n: 0 };
-        {
+        let res_escritura = (|| -> Resultado<()> {
             let mut o = std::fs::OpenOptions::new();
             o.write(true).create(true).truncate(true);
             #[cfg(unix)]
@@ -109,8 +109,14 @@ impl Boveda {
             crypto::cifrar_flujo(&self.llave_archivo(&sal, id), id.as_bytes(), &mut lector, &mut w)?;
             let f = w.into_inner().map_err(|e| Error::Io(e.into_error()))?;
             f.sync_all()?;
+            drop(f);
+            Ok(())
+        })();
+        if let Err(e) = res_escritura {
+            let _ = crate::fs_util::eliminar_archivo_seguro(&tmp);
+            return Err(e);
         }
-        std::fs::rename(&tmp, &destino)?;
+        crate::fs_util::renombrar_seguro(&tmp, &destino)?;
         Ok(ObjetoGuardado { id: *id, sha256: hex::encode(lector.h.finalize()), size_bytes: lector.n })
     }
 
@@ -162,24 +168,38 @@ impl Boveda {
 
     /// "Guardar como..." (D24): copia en claro donde elija el usuario, de forma atómica.
     pub fn exportar(&self, id: &Uuid, destino: &Path) -> Resultado<String> {
-        let tmp = destino.with_extension("docu-tmp");
-        let sha = {
+        let nombre_tmp = format!(
+            ".{}.{}.docu-tmp",
+            destino.file_name().and_then(|n| n.to_str()).unwrap_or("export"),
+            Uuid::now_v7().simple()
+        );
+        let tmp = match destino.parent() {
+            Some(padre) if !padre.as_os_str().is_empty() => padre.join(nombre_tmp),
+            _ => PathBuf::from(nombre_tmp),
+        };
+        let res_sha = (|| -> Resultado<String> {
             let f = std::fs::File::create(&tmp)?;
             let mut w = BufWriter::new(f);
             let sha = self.leer_hacia(id, &mut w)?;
-            w.flush()?;
-            sha
+            let f = w.into_inner().map_err(|e| Error::Io(e.into_error()))?;
+            f.sync_all()?;
+            drop(f);
+            Ok(sha)
+        })();
+        let sha = match res_sha {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = crate::fs_util::eliminar_archivo_seguro(&tmp);
+                return Err(e);
+            }
         };
-        std::fs::rename(&tmp, destino)?;
+        crate::fs_util::renombrar_seguro(&tmp, destino)?;
         Ok(sha)
     }
 
     pub fn eliminar(&self, id: &Uuid) -> Resultado<()> {
-        match std::fs::remove_file(self.ruta_objeto(id)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        crate::fs_util::eliminar_archivo_seguro(&self.ruta_objeto(id))?;
+        Ok(())
     }
 }
 
@@ -279,19 +299,24 @@ const SUBCARPETAS: [&str; 3] = [CATEGORIA_CEDULAS, CATEGORIA_NOMINAS, CATEGORIA_
 /// Ubicación en la papelera de un archivo suelto: `.../<Subcarpeta>/Trash/<resto>` (como la app de siempre) o, si
 /// la clave no tiene subcarpeta de categoría, `Trash/<clave>`.
 pub fn llave_papelera(s3_key: &str) -> String {
+    let normalizada = crate::fs_util::normalizar_clave_remota(s3_key);
     for sub in SUBCARPETAS {
         let aguja = format!("/{sub}/");
-        if let Some(pos) = s3_key.find(&aguja) {
-            let (antes, despues) = s3_key.split_at(pos + aguja.len());
+        if let Some(pos) = normalizada.find(&aguja) {
+            let (antes, despues) = normalizada.split_at(pos + aguja.len());
             return format!("{antes}Trash/{despues}");
         }
     }
-    format!("Trash/{s3_key}")
+    format!("Trash/{normalizada}")
 }
 
 /// Claves de RustFS que no son archivos de la app: carpetas, marcadores `.keep`, papelera y staging.
 pub fn llave_ignorada(s3_key: &str) -> bool {
-    let l = s3_key.to_lowercase();
+    let cruda = s3_key.replace('\\', "/");
+    if cruda.is_empty() || cruda.ends_with('/') {
+        return true;
+    }
+    let l = crate::fs_util::normalizar_clave_remota(s3_key).to_lowercase();
     l.is_empty()
         || l.ends_with('/')
         || l == ".keep"

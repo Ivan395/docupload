@@ -9,6 +9,7 @@ pub mod config;
 pub mod crypto;
 pub mod equipo;
 pub mod esquema;
+pub mod fs_util;
 pub mod funciones;
 pub mod hidratacion;
 pub mod inicio;

@@ -72,7 +72,7 @@ install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_256.png" "$BUILD_DIR/usr/share/
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_64.png" "$BUILD_DIR/usr/share/icons/hicolor/64x64/apps/docu_ffacd.png"
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon_32.png" "$BUILD_DIR/usr/share/icons/hicolor/32x32/apps/docu_ffacd.png"
 install -m 644 "$PROJECT_ROOT/ui/assets/app_icon.svg" "$BUILD_DIR/usr/share/icons/hicolor/scalable/apps/docu_ffacd.svg"
-# Ayudantes (/usr/lib/docu_ffacd) y unidades de systemd: sincronización cada hora e instalación de NordVPN.
+# Ayudantes (/usr/lib/docu_ffacd) y unidades de systemd: sincronización cada 5 minutos e instalación de NordVPN.
 "$PROJECT_ROOT/packaging/linux/copiar_archivos_sistema.sh" "$BUILD_DIR"
 
 # Compute installed size in KB

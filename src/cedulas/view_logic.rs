@@ -161,7 +161,7 @@ pub fn compute_sha256_short(path: &Path) -> String {
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
         let result = hasher.finalize();
-        let hex = format!("{:x}", result);
+        let hex: String = result.iter().map(|b| format!("{b:02x}")).collect();
         if hex.len() > 16 {
             format!("{}...{}", &hex[0..8], &hex[hex.len() - 4..])
         } else {
@@ -2086,6 +2086,7 @@ pub fn guardar_cedulas_lote(
                 "Los datos se guardaron, pero {} archivo(s) PDF quedaron pendientes de mover en RustFS; se reintentará automáticamente: {}",
                 pendientes, e
             ));
+            crate::sync_local::notificar_cambios_locales();
             return Ok(stats);
         }
 
@@ -2107,6 +2108,7 @@ pub fn guardar_cedulas_lote(
         }
     }
 
+    crate::sync_local::notificar_cambios_locales();
     Ok(stats)
 }
 
@@ -2114,84 +2116,91 @@ pub fn delete_all_cedulas_for_revision(
     client: &mut Client,
     id_revision: &str,
 ) -> Result<u64, String> {
-    if id_revision.is_empty() {
-        let _ = client.execute("DELETE FROM reportes_detalles_liquidaciones", &[]);
-        let _ = client.execute("DELETE FROM reportes_vinculaciones_obras_liquidaciones", &[]);
-        let _ = client.execute("DELETE FROM reportes_liquidaciones", &[]);
-        let _ = client.execute(
-            "DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion IN (SELECT id FROM liquidaciones)",
-            &[],
-        );
-        let _ = client.execute(
-            "DELETE FROM detalles_liquidaciones WHERE id_liquidacion IN (SELECT id FROM liquidaciones)",
-            &[],
-        );
-        let n = client
-            .execute("DELETE FROM liquidaciones", &[])
-            .map_err(|e| format!("Error al borrar todas las liquidaciones: {}", e))?;
-        crate::app_logger::log_db_op(
-            "DELETE",
-            &[
-                "reportes_detalles_liquidaciones",
-                "reportes_vinculaciones_obras_liquidaciones",
-                "reportes_liquidaciones",
-                "vinculaciones_obras_liquidaciones",
-                "detalles_liquidaciones",
-                "liquidaciones",
-            ],
-            "DELETE FROM liquidaciones... (todas las revisiones)",
-            "Eliminación total de liquidaciones",
-            Some(n as usize),
-        );
-        Ok(n)
-    } else {
-        let parsed_uuid = Uuid::parse_str(id_revision).map_err(|e| format!("UUID inválido: {}", e))?;
-        let rp_uuid: Uuid = if let Ok(Some(r)) = client.query_opt("SELECT id_registro_patronal FROM revisiones WHERE id = $1", &[&parsed_uuid]) {
-            r.get(0)
-        } else if let Ok(Some(r)) = client.query_opt("SELECT id FROM registros_patronales WHERE id = $1", &[&parsed_uuid]) {
-            r.get(0)
-        } else {
-            parsed_uuid
-        };
+    let mut tx = client
+        .transaction()
+        .map_err(|e| format!("Error iniciando transacción de borrado de cédulas: {}", crate::db::schema::format_pg_error(&e)))?;
 
-        let _ = client.execute(
-            "DELETE FROM reportes_detalles_liquidaciones WHERE id_reporte_liquidacion IN (SELECT id FROM reportes_liquidaciones WHERE id_registro_patronal = $1)",
-            &[&rp_uuid],
-        );
-        let _ = client.execute(
-            "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion IN (SELECT id FROM reportes_liquidaciones WHERE id_registro_patronal = $1)",
-            &[&rp_uuid],
-        );
-        let _ = client.execute("DELETE FROM reportes_liquidaciones WHERE id_registro_patronal = $1", &[&rp_uuid]);
-
-        let _ = client.execute(
-            "DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion IN (SELECT id FROM liquidaciones WHERE id_registro_patronal = $1)",
-            &[&rp_uuid],
-        );
-        let _ = client.execute(
-            "DELETE FROM detalles_liquidaciones WHERE id_liquidacion IN (SELECT id FROM liquidaciones WHERE id_registro_patronal = $1)",
-            &[&rp_uuid],
-        );
-        let n = client
-            .execute("DELETE FROM liquidaciones WHERE id_registro_patronal = $1", &[&rp_uuid])
-            .map_err(|e| format!("Error al borrar liquidaciones del registro patronal: {}", e))?;
-
-        crate::app_logger::log_db_op(
-            "DELETE",
-            &[
-                "reportes_detalles_liquidaciones",
-                "reportes_vinculaciones_obras_liquidaciones",
-                "reportes_liquidaciones",
-                "vinculaciones_obras_liquidaciones",
-                "detalles_liquidaciones",
-                "liquidaciones",
-            ],
-            "DELETE FROM liquidaciones... WHERE id_registro_patronal = $1",
-            &format!("id_registro_patronal={}", rp_uuid),
-            Some(n as usize),
-        );
-        Ok(n)
+    // Sin revisión ni registro patronal no hay nada que borrar: antes se borraban las cédulas de TODOS los
+    // clientes. El borrado siempre es del registro patronal completo.
+    if id_revision.trim().is_empty() {
+        return Err("Selecciona una revisión o un registro patronal antes de borrar sus cédulas.".to_string());
     }
+    let parsed_uuid = Uuid::parse_str(id_revision.trim()).map_err(|e| format!("UUID inválido: {}", e))?;
+    let rp_uuid: Uuid = if let Some(r) = tx
+        .query_opt("SELECT id_registro_patronal FROM revisiones WHERE id = $1", &[&parsed_uuid])
+        .map_err(|e| crate::db::schema::format_pg_error(&e))?
+    {
+        r.get(0)
+    } else if let Some(r) = tx
+        .query_opt("SELECT id FROM registros_patronales WHERE id = $1", &[&parsed_uuid])
+        .map_err(|e| crate::db::schema::format_pg_error(&e))?
+    {
+        r.get(0)
+    } else {
+        parsed_uuid
+    };
+
+    let bloqueados: i64 = tx
+        .query_one(
+            "SELECT COUNT(*) FROM reportes_liquidaciones
+              WHERE id_registro_patronal = $1
+                AND id_revision IN (SELECT id FROM revisiones_bloqueadas)",
+            &[&rp_uuid],
+        )
+        .map_err(|e| format!("Error verificando permisos de la revisión: {}", crate::db::schema::format_pg_error(&e)))?
+        .get(0);
+    if bloqueados > 0 {
+        return Err("SOLO_LECTURA: No se pueden eliminar las cédulas porque existen reportes en una revisión de otro analista sin permiso de edición.".to_string());
+    }
+
+    tx.execute(
+        "DELETE FROM reportes_detalles_liquidaciones WHERE id_reporte_liquidacion IN (SELECT id FROM reportes_liquidaciones WHERE id_registro_patronal = $1)",
+        &[&rp_uuid],
+    )
+    .map_err(|e| format!("Error al borrar reportes_detalles_liquidaciones: {}", crate::db::schema::format_pg_error(&e)))?;
+    tx.execute(
+        "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion IN (SELECT id FROM reportes_liquidaciones WHERE id_registro_patronal = $1)",
+        &[&rp_uuid],
+    )
+    .map_err(|e| format!("Error al borrar reportes_vinculaciones_obras_liquidaciones: {}", crate::db::schema::format_pg_error(&e)))?;
+    tx.execute("DELETE FROM reportes_liquidaciones WHERE id_registro_patronal = $1", &[&rp_uuid])
+        .map_err(|e| format!("Error al borrar reportes_liquidaciones: {}", crate::db::schema::format_pg_error(&e)))?;
+
+    tx.execute(
+        "DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion IN (SELECT id FROM liquidaciones WHERE id_registro_patronal = $1)",
+        &[&rp_uuid],
+    )
+    .map_err(|e| format!("Error al borrar vinculaciones_obras_liquidaciones: {}", crate::db::schema::format_pg_error(&e)))?;
+    tx.execute(
+        "DELETE FROM detalles_liquidaciones WHERE id_liquidacion IN (SELECT id FROM liquidaciones WHERE id_registro_patronal = $1)",
+        &[&rp_uuid],
+    )
+    .map_err(|e| format!("Error al borrar detalles_liquidaciones: {}", crate::db::schema::format_pg_error(&e)))?;
+    let n = tx
+        .execute("DELETE FROM liquidaciones WHERE id_registro_patronal = $1", &[&rp_uuid])
+        .map_err(|e| format!("Error al borrar liquidaciones del registro patronal: {}", crate::db::schema::format_pg_error(&e)))?;
+    let n_arch = crate::db::ingesta::eliminar_archivos_cedulas_rp_tx(&mut tx, rp_uuid)?;
+
+    tx.commit()
+        .map_err(|e| format!("Error confirmando eliminación de cédulas: {}", crate::db::schema::format_pg_error(&e)))?;
+
+    crate::app_logger::log_db_op(
+        "DELETE",
+        &[
+            "reportes_detalles_liquidaciones",
+            "reportes_vinculaciones_obras_liquidaciones",
+            "reportes_liquidaciones",
+            "vinculaciones_obras_liquidaciones",
+            "detalles_liquidaciones",
+            "liquidaciones",
+            "archivos_cedulas",
+        ],
+        "DELETE FROM liquidaciones, archivos_cedulas WHERE id_registro_patronal = $1",
+        &format!("id_registro_patronal={}, archivos_cedulas={}", rp_uuid, n_arch),
+        Some(n as usize),
+    );
+    crate::sync_local::notificar_cambios_locales();
+    Ok(n)
 }
 
 /// Elimina dentro de una transacción activa los registros en PostgreSQL de una cédula de cuotas
@@ -2271,7 +2280,16 @@ pub fn delete_cedula_for_month_tx(
         )
         .map_err(|e| format!("Error al borrar liquidación del periodo {}/{}: {}", mes_clean, anio_periodo, crate::db::schema::format_pg_error(&e)))?;
 
-    log::info!("Eliminadas {} liquidaciones en transacción del mes {}/{} para el registro patronal {}", n, mes_clean, anio_periodo, rp_uuid);
+    let n_arch = crate::db::ingesta::eliminar_archivos_cedulas_periodo_tx(tx, rp_uuid, anio_periodo, i32::from(mes_int))?;
+
+    log::info!(
+        "Eliminadas {} liquidaciones y {} archivo(s) en transacción del mes {}/{} para el registro patronal {}",
+        n,
+        n_arch,
+        mes_clean,
+        anio_periodo,
+        rp_uuid
+    );
     Ok(n)
 }
 
@@ -2283,61 +2301,13 @@ pub fn delete_cedula_for_month(
     mes_periodo: &str,
     anio_periodo: i32,
 ) -> Result<u64, String> {
-    let parsed_uuid = Uuid::parse_str(id_revision).map_err(|e| format!("UUID inválido: {}", e))?;
-    let rp_uuid: Uuid = if let Ok(Some(r)) = client.query_opt("SELECT id_registro_patronal FROM revisiones WHERE id = $1", &[&parsed_uuid]) {
-        r.get(0)
-    } else if let Ok(Some(r)) = client.query_opt("SELECT id FROM registros_patronales WHERE id = $1", &[&parsed_uuid]) {
-        r.get(0)
-    } else {
-        parsed_uuid
-    };
-    let mes_clean = mes_periodo.trim().to_uppercase();
-    let mes_int = crate::cedulas::business::mes_to_periodo_int(&mes_clean);
-    let anio_i16: i16 = anio_periodo as i16;
-
-    let _ = client.execute(
-        "DELETE FROM reportes_detalles_liquidaciones WHERE id_reporte_liquidacion IN (
-            SELECT id FROM reportes_liquidaciones 
-            WHERE id_registro_patronal = $1 AND (UPPER(TRIM(mes_periodo)) = $2 OR mes_periodo_int = $4) AND anio_periodo = $3
-        )",
-        &[&rp_uuid, &mes_clean, &anio_i16, &mes_int],
-    );
-    let _ = client.execute(
-        "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion IN (
-            SELECT id FROM reportes_liquidaciones 
-            WHERE id_registro_patronal = $1 AND (UPPER(TRIM(mes_periodo)) = $2 OR mes_periodo_int = $4) AND anio_periodo = $3
-        )",
-        &[&rp_uuid, &mes_clean, &anio_i16, &mes_int],
-    );
-    let _ = client.execute(
-        "DELETE FROM reportes_liquidaciones 
-         WHERE id_registro_patronal = $1 AND (UPPER(TRIM(mes_periodo)) = $2 OR mes_periodo_int = $4) AND anio_periodo = $3",
-        &[&rp_uuid, &mes_clean, &anio_i16, &mes_int],
-    );
-
-    let _ = client.execute(
-        "DELETE FROM vinculaciones_obras_liquidaciones WHERE id_liquidacion IN (
-            SELECT id FROM liquidaciones 
-            WHERE id_registro_patronal = $1 AND (UPPER(TRIM(mes_periodo)) = $2 OR mes_periodo_int = $4) AND anio_periodo = $3
-        )",
-        &[&rp_uuid, &mes_clean, &anio_i16, &mes_int],
-    );
-    let _ = client.execute(
-        "DELETE FROM detalles_liquidaciones WHERE id_liquidacion IN (
-            SELECT id FROM liquidaciones 
-            WHERE id_registro_patronal = $1 AND (UPPER(TRIM(mes_periodo)) = $2 OR mes_periodo_int = $4) AND anio_periodo = $3
-        )",
-        &[&rp_uuid, &mes_clean, &anio_i16, &mes_int],
-    );
-    let n = client
-        .execute(
-            "DELETE FROM liquidaciones 
-             WHERE id_registro_patronal = $1 AND (UPPER(TRIM(mes_periodo)) = $2 OR mes_periodo_int = $4) AND anio_periodo = $3",
-            &[&rp_uuid, &mes_clean, &anio_i16, &mes_int],
-        )
-        .map_err(|e| format!("Error al borrar liquidación del periodo {}/{}: {}", mes_clean, anio_periodo, e))?;
-
-    log::info!("Eliminadas {} liquidaciones del mes {}/{} para el registro patronal {}", n, mes_clean, anio_periodo, rp_uuid);
+    let mut tx = client
+        .transaction()
+        .map_err(|e| format!("Error iniciando transacción de borrado mensual: {}", crate::db::schema::format_pg_error(&e)))?;
+    let n = delete_cedula_for_month_tx(&mut tx, id_revision, mes_periodo, anio_periodo)?;
+    tx.commit()
+        .map_err(|e| format!("Error confirmando borrado mensual: {}", crate::db::schema::format_pg_error(&e)))?;
+    crate::sync_local::notificar_cambios_locales();
     Ok(n)
 }
 

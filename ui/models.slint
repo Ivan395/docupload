@@ -213,9 +213,10 @@ export struct RevisionData {
     pidio_prorroga: bool,
     // true si el estatus IMSS es "APROBADA POR IMSS" (calculado en Rust)
     aprobada_imss: bool,
+    // true si la fecha máxima de entrega de la revisión ya pasó (calculado en Rust)
+    entrega_revision_vencida: bool,
     obras_count: int,
     created_at_str: string,
-    id_db_label: string,
 }
 
 export struct RegistroObraData {
@@ -825,6 +826,7 @@ export global AppData {
     in-out property <bool> operacion_en_curso: false;
     in-out property <string> operacion_titulo: "";
     in-out property <string> operacion_detalle: "";
+    in-out property <float> operacion_progreso: -1.0;
     in-out property <string> asig_atajos_texto: "Ctrl+F buscar · Ctrl+Z deshacer · Ctrl+Shift+A asistente · Esc limpiar";
     in-out property <bool> show_reporte_confirmar_revertir: false;
     // Entregable IMSS: verificación previa y historial de versiones
@@ -1288,10 +1290,6 @@ export global AppData {
     in-out property <bool> show_cedulas_overwrite_confirm_modal: false;
     in-out property <string> cedulas_overwrite_confirm_msg: "";
 
-    // Modal de confirmación: reparación manual de cédulas desde RustFS
-    in-out property <bool> show_reparar_rustfs_modal: false;
-    in-out property <bool> reparar_rustfs_en_curso: false;
-
     // Control de acceso a Cédulas de Cuotas (deshabilitado hasta acceder desde Registros de Obras)
     in-out property <bool> cedulas_access_allowed: false;
     in-out property <bool> show_cargar_cedulas_modal: false;
@@ -1333,6 +1331,13 @@ export global AppData {
     // banner_tipo: 0 informativo (sin revisión), 1 revisión con periodo, 2 aviso (revisión sin periodo)
     in-out property <string> nominas_resumen_banner: "";
     in-out property <int> nominas_resumen_banner_tipo: 0;
+    // Métrica destacada: empleados en nóminas que NO figuran en cédulas + desglose comparativo
+    in-out property <int> nominas_resumen_sin_cedula_count: 0;
+    in-out property <string> nominas_resumen_sin_cedula_detalle: "";
+    in-out property <string> nominas_resumen_sin_cedula_revision: "";
+    in-out property <[TarjetaResumenNomina]> nominas_resumen_comparativa_tarjetas: [];
+    in-out property <[FilaResumen]> nominas_resumen_comparativa_filas: [];
+    in-out property <[FilaResumen]> nominas_resumen_solo_nomina_filas: [];
     in-out property <[TarjetaResumenNomina]> nominas_resumen_tarjetas: [];
     in-out property <[TarjetaResumenNomina]> nominas_resumen_tarjetas_2: [];
     // Pestaña: 0 por mes, 1 por trabajador, 2 nómina contra cédula, 3 composición
@@ -1873,9 +1878,6 @@ export global AppLogic {
     callback confirmar_sobrescribir_cedulas();
     callback cancelar_sobrescribir_cedulas();
     callback fusionar_cedulas_meses_existentes();
-    callback abrir_reparar_rustfs();
-    callback confirmar_reparar_rustfs();
-    callback cancelar_reparar_rustfs();
     callback close_system_error_modal();
     // Errores de formulario: búsqueda del error de un campo y limpieza al editarlo
     pure callback campo_error(errores: [CampoErrorUi], campo: string) -> string;

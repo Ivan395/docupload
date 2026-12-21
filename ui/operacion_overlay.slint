@@ -55,20 +55,47 @@ export component OperacionEnCursoOverlay inherits Rectangle {
                 wrap: word-wrap;
             }
 
-            // Barra de avance indeterminada: un segmento que recorre la pista continuamente
-            pista := Rectangle {
-                height: 8px;
-                border-radius: 4px;
-                background: #e2e8f0;
-                clip: true;
+            // Barra de avance: determinada si AppData.operacion_progreso >= 0.0, indeterminada si < 0.0
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: stretch;
 
-                Rectangle {
-                    property <float> fase: Math.mod(animation-tick() / 1400ms, 1.0);
-                    width: pista.width * 0.3;
-                    height: parent.height;
-                    x: (pista.width + self.width) * fase - self.width;
+                pista := Rectangle {
+                    horizontal-stretch: 1;
+                    height: 8px;
+                    cross-axis-self-alignment: center;
                     border-radius: 4px;
-                    background: #1d4ed8;
+                    background: #e2e8f0;
+                    clip: true;
+
+                    if AppData.operacion_progreso >= 0.0 : Rectangle {
+                        property <float> fraccion: Math.clamp(AppData.operacion_progreso, 0.0, 1.0);
+                        width: parent.width * self.fraccion;
+                        height: parent.height;
+                        x: 0px;
+                        border-radius: 4px;
+                        background: #1d4ed8;
+                        animate width { duration: 160ms; easing: ease-out; }
+                    }
+
+                    if AppData.operacion_progreso < 0.0 : Rectangle {
+                        property <float> fase: Math.mod(animation-tick() / 1400ms, 1.0);
+                        width: pista.width * 0.3;
+                        height: parent.height;
+                        x: (pista.width + self.width) * fase - self.width;
+                        border-radius: 4px;
+                        background: #1d4ed8;
+                    }
+                }
+
+                if AppData.operacion_progreso >= 0.0 : Text {
+                    text: Math.round(Math.clamp(AppData.operacion_progreso, 0.0, 1.0) * 100) + "%";
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #1d4ed8;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    min-width: 36px;
                 }
             }
 

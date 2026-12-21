@@ -84,6 +84,11 @@ pub fn parse_date_opt(s: &str) -> Option<NaiveDate> {
     None
 }
 
+/// ¿Ya pasó la fecha máxima de entrega? Vencida desde el día siguiente a la fecha; sin fecha, no.
+pub fn entrega_vencida(fecha_maxima: Option<NaiveDate>, hoy: NaiveDate) -> bool {
+    fecha_maxima.is_some_and(|f| hoy > f)
+}
+
 pub fn format_date_opt(d: Option<NaiveDate>) -> String {
     match d {
         Some(date) => date.format("%d/%m/%Y").to_string(),
@@ -924,6 +929,15 @@ pub fn crear_revisiones_lote(
 mod tests {
     use super::*;
     use chrono::NaiveDate;
+
+    #[test]
+    fn entrega_vencida_desde_el_dia_siguiente() {
+        let f = NaiveDate::from_ymd_opt(2026, 4, 18).unwrap();
+        assert!(!entrega_vencida(Some(f), f), "el mismo día todavía está en plazo");
+        assert!(entrega_vencida(Some(f), f.succ_opt().unwrap()));
+        assert!(!entrega_vencida(Some(f), f.pred_opt().unwrap()));
+        assert!(!entrega_vencida(None, f));
+    }
 
     #[test]
     fn test_add_business_days_15() {
