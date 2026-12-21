@@ -166,15 +166,32 @@ fn extract_page_layout_native(page: &mupdf::Page) -> Result<String, String> {
     Ok(output)
 }
 
-/// Native in-process PDF layout extraction using MuPDF crate
-pub fn extract_with_mupdf_native(pdf_path: &Path) -> Result<String, String> {
-    let path_str = pdf_path
-        .to_str()
-        .ok_or_else(|| "La ruta del archivo PDF contiene caracteres inválidos (no UTF-8)".to_string())?;
+/// Normaliza saltos de línea (`\r\n` y `\r` -> `\n`) y elimina el BOM UTF-8 (`\u{feff}`)
+/// para garantizar resultados idénticos de las expresiones regulares OCR en Windows, Linux y macOS.
+fn normalize_extracted_text(text: &str) -> String {
+    let without_bom = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if without_bom.contains('\r') || without_bom.contains('\u{feff}') {
+        without_bom
+            .replace('\u{feff}', "")
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+    } else {
+        without_bom.to_string()
+    }
+}
 
-    let doc = Document::open(path_str)
-        .map_err(|e| format!("MuPDF no pudo abrir el archivo PDF: {}", e))?;
-    texto_de_documento(&doc)
+/// Native in-process PDF layout extraction using MuPDF crate.
+/// Lee los bytes con `std::fs::read` (UTF-16 `CreateFileW` en Windows, UTF-8 en Unix)
+/// en lugar de `Document::open`, evitando fallos de `fopen` ANSI con acentos o rutas Unicode.
+pub fn extract_with_mupdf_native(pdf_path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(pdf_path).map_err(|e| {
+        format!(
+            "No se pudo leer el archivo PDF '{}': {}",
+            pdf_path.display(),
+            e
+        )
+    })?;
+    extract_with_layout_bytes(&bytes)
 }
 
 /// Extracción en proceso desde los bytes del PDF (p. ej. descifrados de la bóveda), sin escribirlo en disco (8.4).
@@ -201,14 +218,15 @@ fn texto_de_documento(doc: &Document) -> Result<String, String> {
         full_text.push('\x0c'); // Formfeed page separator
     }
 
-    Ok(full_text)
+    Ok(normalize_extracted_text(&full_text))
 }
 
 /// Fallback extraction using pymupdf CLI if needed
 fn extract_with_pymupdf_cli(pdf_path: &Path) -> Result<String, String> {
     let temp_file = crate::temporales::archivo()
         .map_err(|e| format!("Error creando archivo temporal para pymupdf: {}", e))?;
-    let temp_path = temp_file.path();
+    // Cerrar el handle del archivo temporal antes de invocar el proceso externo (obligatorio en Windows).
+    let temp_path = temp_file.into_temp_path();
 
     // Candidatos para invocar la CLI de forma multiplataforma
     let mut candidate_commands: Vec<(String, Vec<String>)> = Vec::new();
@@ -216,7 +234,10 @@ fn extract_with_pymupdf_cli(pdf_path: &Path) -> Result<String, String> {
     // 1. Binario directo de pymupdf (o ruta en ~/.local/bin en Unix)
     #[cfg(unix)]
     if let Ok(home) = std::env::var("HOME") {
-        let local_bin = std::path::PathBuf::from(home).join(".local/bin/pymupdf");
+        let local_bin = std::path::PathBuf::from(home)
+            .join(".local")
+            .join("bin")
+            .join("pymupdf");
         if local_bin.exists() {
             candidate_commands.push((local_bin.to_string_lossy().to_string(), vec![]));
         }
@@ -252,16 +273,21 @@ fn extract_with_pymupdf_cli(pdf_path: &Path) -> Result<String, String> {
             .arg("-mode")
             .arg("layout")
             .arg("-output")
-            .arg(temp_path)
+            .arg(&*temp_path)
             .arg(pdf_path);
 
         match cmd.output() {
             Ok(out) => {
                 if out.status.success() {
-                    let content = std::fs::read_to_string(temp_path).map_err(|e| {
+                    let raw_bytes = std::fs::read(&*temp_path).map_err(|e| {
                         format!("Error leyendo archivo temporal generado por PyMuPDF: {}", e)
                     })?;
-                    return Ok(content);
+                    let content = match String::from_utf8(raw_bytes) {
+                        Ok(s) => s,
+                        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+                    };
+                    drop(temp_path);
+                    return Ok(normalize_extracted_text(&content));
                 } else {
                     let err_msg = String::from_utf8_lossy(&out.stderr);
                     last_error = format!("PyMuPDF falló ({bin}): {}", err_msg.trim());
@@ -273,6 +299,7 @@ fn extract_with_pymupdf_cli(pdf_path: &Path) -> Result<String, String> {
         }
     }
 
+    drop(temp_path);
     Err(format!(
         "No se pudo ejecutar pymupdf CLI de respaldo. Último error: {}",
         last_error
@@ -302,7 +329,7 @@ pub fn extract_with_layout(pdf_path: &Path) -> Result<String, String> {
 }
 
 pub fn clean_text(text: &str, patterns: &OCRPatterns) -> String {
-    let mut current_text = text.to_string();
+    let mut current_text = normalize_extracted_text(text);
 
     // Normalizar variantes corruptas/mal codificadas de "días" procedentes del extractor PDF (MuPDF):
     // e.g. "DĂ-as", "dă-as", "DÃ-as", "dã-as", "DÃas", "dãas", "Dãías", "dãías", etc.
@@ -393,6 +420,22 @@ mod tests {
         assert!(!cleaned.contains("DĂ-as"));
         assert!(!cleaned.contains("DÃ-as"));
         assert!(!cleaned.contains(","));
+        assert!(cleaned.contains("dias 14"));
+        assert!(cleaned.contains("dias 17"));
+    }
+
+    #[test]
+    fn test_normalize_extracted_text_bom_and_crlf() {
+        let raw = "\u{feff}Línea 1\r\nLínea 2\rLínea 3\n";
+        assert_eq!(normalize_extracted_text(raw), "Línea 1\nLínea 2\nLínea 3\n");
+
+        let patterns = crate::cedulas::regex_expressions::initialize_patterns().unwrap();
+        let cleaned = clean_text(
+            "\u{feff}Folio de Registro de Obra: C0701031 DĂ-as 14\r\nFolio de Registro de Obra: C0701034 DÃ-as 17\r",
+            &patterns,
+        );
+        assert!(!cleaned.contains('\r'));
+        assert!(!cleaned.contains('\u{feff}'));
         assert!(cleaned.contains("dias 14"));
         assert!(cleaned.contains("dias 17"));
     }

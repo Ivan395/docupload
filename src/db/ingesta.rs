@@ -187,7 +187,9 @@ pub fn clasificar_lote<C: GenericClient>(
 /// Inserta el archivo en estado STAGED o lo actualiza si ya existe (rp, sha256).
 ///
 /// Es idempotente: un archivo ya ACTIVO conserva su estado y su `staging_key`
-/// no se modifica. Devuelve el `id` del registro.
+/// no se modifica; si estaba en otro estado (p. ej. STAGED o REEMPLAZADO) se
+/// restablece limpiamente a STAGED con las nuevas claves normalizadas.
+/// Devuelve el `id` del registro.
 pub fn registrar_archivo_staged<C: GenericClient>(
     c: &mut C,
     id_rp: Uuid,
@@ -196,6 +198,10 @@ pub fn registrar_archivo_staged<C: GenericClient>(
     clave_final: &str,
     clave_staging: &str,
 ) -> Result<Uuid, String> {
+    let nombre_nfc = docu_local::fs_util::normalizar_nfc(&a.nombre_original);
+    let clave_final_norm = docu_local::fs_util::normalizar_clave_remota(clave_final);
+    let clave_staging_norm = docu_local::fs_util::normalizar_clave_remota(clave_staging);
+
     let fila = c
         .query_one(
             "INSERT INTO archivos_cedulas
@@ -203,21 +209,30 @@ pub fn registrar_archivo_staged<C: GenericClient>(
                  rustfs_key, staging_key, tipo, anio_periodo, mes_periodo_int,
                  paginas, trabajadores, estado, created_by)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'STAGED', $12)
-             ON CONFLICT (id_registro_patronal, sha256) DO UPDATE SET estado = CASE WHEN archivos_cedulas.estado = 'ACTIVO'
+             ON CONFLICT (id_registro_patronal, sha256) DO UPDATE SET
+                estado = CASE WHEN archivos_cedulas.estado = 'ACTIVO'
                               THEN 'ACTIVO' ELSE 'STAGED' END,
-                rustfs_key = COALESCE(archivos_cedulas.rustfs_key, EXCLUDED.rustfs_key),
+                rustfs_key = CASE WHEN archivos_cedulas.estado = 'ACTIVO'
+                                  THEN COALESCE(archivos_cedulas.rustfs_key, EXCLUDED.rustfs_key)
+                                  ELSE EXCLUDED.rustfs_key END,
                 staging_key = CASE WHEN archivos_cedulas.estado = 'ACTIVO'
                                    THEN archivos_cedulas.staging_key
                                    ELSE EXCLUDED.staging_key END,
-                nombre_original = EXCLUDED.nombre_original
+                nombre_original = EXCLUDED.nombre_original,
+                anio_periodo = CASE WHEN archivos_cedulas.estado = 'ACTIVO'
+                                    THEN archivos_cedulas.anio_periodo
+                                    ELSE EXCLUDED.anio_periodo END,
+                mes_periodo_int = CASE WHEN archivos_cedulas.estado = 'ACTIVO'
+                                       THEN archivos_cedulas.mes_periodo_int
+                                       ELSE EXCLUDED.mes_periodo_int END
              RETURNING id",
             &[
                 &id_rp,
                 &id_revision,
                 &normalizar_hash(&a.sha256),
-                &a.nombre_original,
-                &clave_final,
-                &clave_staging,
+                &nombre_nfc,
+                &clave_final_norm,
+                &clave_staging_norm,
                 &a.tipo,
                 &a.anio,
                 &a.mes,
@@ -229,6 +244,109 @@ pub fn registrar_archivo_staged<C: GenericClient>(
         .map_err(|e| format!("Error registrando archivo STAGED '{}': {}", a.nombre_original, crate::db::schema::format_pg_error(&e)))?;
 
     Ok(fila.get(0))
+}
+
+/// Elimina todos los registros de `archivos_cedulas` de un registro patronal (desbloquea re-cargas tras borrado).
+pub fn eliminar_archivos_cedulas_rp_tx(
+    tx: &mut crate::db::local::Transaction<'_>,
+    id_rp: Uuid,
+) -> Result<u64, String> {
+    tx.execute(
+        "DELETE FROM archivos_cedulas WHERE id_registro_patronal = $1",
+        &[&id_rp],
+    )
+    .map_err(|e| {
+        format!(
+            "Error eliminando archivos_cedulas del registro patronal {}: {}",
+            id_rp,
+            crate::db::schema::format_pg_error(&e)
+        )
+    })
+}
+
+/// Elimina los registros de `archivos_cedulas` de un periodo específico `(anio, mes)` para un registro patronal.
+pub fn eliminar_archivos_cedulas_periodo_tx(
+    tx: &mut crate::db::local::Transaction<'_>,
+    id_rp: Uuid,
+    anio: i32,
+    mes: i32,
+) -> Result<u64, String> {
+    tx.execute(
+        "DELETE FROM archivos_cedulas
+          WHERE id_registro_patronal = $1
+            AND anio_periodo = $2
+            AND mes_periodo_int = $3",
+        &[&id_rp, &anio, &mes],
+    )
+    .map_err(|e| {
+        format!(
+            "Error eliminando archivos_cedulas del periodo {anio}-{mes:02}: {}",
+            crate::db::schema::format_pg_error(&e)
+        )
+    })
+}
+
+/// Elimina registros de `archivos_cedulas` de un registro patronal cuyo `nombre_original`, `rustfs_key`
+/// o `staging_key` coincida (comparación normalizada NFC e insensible a mayúsculas/minúsculas).
+pub fn eliminar_archivo_cedula_por_nombre_o_clave_tx(
+    tx: &mut crate::db::local::Transaction<'_>,
+    id_rp: Uuid,
+    nombre_o_clave: &str,
+) -> Result<u64, String> {
+    let objetivo_nombre = docu_local::fs_util::normalizar_nombre_busqueda(nombre_o_clave);
+    let objetivo_clave = docu_local::fs_util::normalizar_clave_remota(nombre_o_clave).to_lowercase();
+    if objetivo_nombre.is_empty() && objetivo_clave.is_empty() {
+        return Ok(0);
+    }
+
+    let filas = tx
+        .query(
+            "SELECT id, nombre_original, rustfs_key, staging_key
+               FROM archivos_cedulas
+              WHERE id_registro_patronal = $1",
+            &[&id_rp],
+        )
+        .map_err(|e| {
+            format!(
+                "Error consultando archivos_cedulas por nombre o clave: {}",
+                crate::db::schema::format_pg_error(&e)
+            )
+        })?;
+
+    let mut eliminados = 0u64;
+    for fila in filas {
+        let id: Uuid = fila.get(0);
+        let nombre: String = fila.get(1);
+        let rustfs_key: Option<String> = fila.get(2);
+        let staging_key: Option<String> = fila.get(3);
+
+        let coincide_nombre = docu_local::fs_util::normalizar_nombre_busqueda(&nombre) == objetivo_nombre;
+        let coincide_clave = |clave_opt: Option<&str>| -> bool {
+            let Some(k) = clave_opt.filter(|s| !s.trim().is_empty()) else {
+                return false;
+            };
+            let k_norm = docu_local::fs_util::normalizar_clave_remota(k).to_lowercase();
+            if k_norm == objetivo_clave {
+                return true;
+            }
+            let base = k_norm.rsplit('/').next().unwrap_or(&k_norm);
+            base == objetivo_nombre
+        };
+
+        if coincide_nombre || coincide_clave(rustfs_key.as_deref()) || coincide_clave(staging_key.as_deref()) {
+            eliminados += tx
+                .execute("DELETE FROM archivos_cedulas WHERE id = $1", &[&id])
+                .map_err(|e| {
+                    format!(
+                        "Error eliminando archivo_cedula {}: {}",
+                        id,
+                        crate::db::schema::format_pg_error(&e)
+                    )
+                })?;
+        }
+    }
+
+    Ok(eliminados)
 }
 
 /// Marca un archivo como ACTIVO y limpia su `staging_key`.

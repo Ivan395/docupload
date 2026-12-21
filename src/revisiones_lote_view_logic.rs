@@ -376,7 +376,12 @@ pub fn wire_revisiones_lote_callbacks(
         let estado = estado.clone();
         app_logic.on_revisiones_lote_aplicar(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            aplicar_en_hilo(&ui, pool.clone(), holidays.clone(), estado.clone());
+            let pool = pool.clone();
+            let holidays = holidays.clone();
+            let estado = estado.clone();
+            crate::operacion_ui::guardar_con_capa(&ui, "Cargando revisiones", "Guardando las revisiones del archivo…", move |ui| {
+                aplicar_en_hilo(&ui, pool.clone(), holidays.clone(), estado.clone());
+            });
         });
     }
 }

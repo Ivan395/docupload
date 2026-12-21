@@ -688,8 +688,31 @@ pub fn check_missing_cedulas_for_revision(
 }
 
 
-/// Expresión SQL del mes normalizado (1..12) de `public.reportes_liquidaciones` (alias `rl`).
-const SQL_MES_RL: &str = "LEAST(GREATEST(COALESCE(NULLIF(rl.mes_periodo_int, 0), CASE UPPER(TRIM(rl.mes_periodo)) WHEN 'ENERO' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN 'MARZO' THEN 3 WHEN 'ABRIL' THEN 4 WHEN 'MAYO' THEN 5 WHEN 'JUNIO' THEN 6 WHEN 'JULIO' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN 'SEPTIEMBRE' THEN 9 WHEN 'OCTUBRE' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN 'DICIEMBRE' THEN 12 ELSE 1 END), 1), 12)";
+/// Expresión SQL del mes normalizado (1..12, o NULL si es inválido) para una tabla con columnas
+/// `mes_periodo_int` y `mes_periodo`. Limpia espacios y saltos `\r`/`\n` para paridad Windows/Unix.
+fn sql_mes_periodo(alias: &str) -> String {
+    format!(
+        "CASE WHEN {a}.mes_periodo_int BETWEEN 1 AND 12 THEN {a}.mes_periodo_int \
+         ELSE CASE UPPER(TRIM(REPLACE(REPLACE(COALESCE({a}.mes_periodo, ''), char(13), ''), char(10), ''))) \
+         WHEN 'ENERO' THEN 1 WHEN '1' THEN 1 WHEN '01' THEN 1 \
+         WHEN 'FEBRERO' THEN 2 WHEN '2' THEN 2 WHEN '02' THEN 2 \
+         WHEN 'MARZO' THEN 3 WHEN '3' THEN 3 WHEN '03' THEN 3 \
+         WHEN 'ABRIL' THEN 4 WHEN '4' THEN 4 WHEN '04' THEN 4 \
+         WHEN 'MAYO' THEN 5 WHEN '5' THEN 5 WHEN '05' THEN 5 \
+         WHEN 'JUNIO' THEN 6 WHEN '6' THEN 6 WHEN '06' THEN 6 \
+         WHEN 'JULIO' THEN 7 WHEN '7' THEN 7 WHEN '07' THEN 7 \
+         WHEN 'AGOSTO' THEN 8 WHEN '8' THEN 8 WHEN '08' THEN 8 \
+         WHEN 'SEPTIEMBRE' THEN 9 WHEN 'SETIEMBRE' THEN 9 WHEN '9' THEN 9 WHEN '09' THEN 9 \
+         WHEN 'OCTUBRE' THEN 10 WHEN '10' THEN 10 \
+         WHEN 'NOVIEMBRE' THEN 11 WHEN '11' THEN 11 \
+         WHEN 'DICIEMBRE' THEN 12 WHEN '12' THEN 12 \
+         ELSE NULL END END",
+        a = alias
+    )
+}
+
+/// Expresión SQL del mes normalizado (1..12, o NULL si es inválido) de `public.reportes_liquidaciones` (alias `rl`).
+const SQL_MES_RL: &str = "CASE WHEN rl.mes_periodo_int BETWEEN 1 AND 12 THEN rl.mes_periodo_int ELSE CASE UPPER(TRIM(REPLACE(REPLACE(COALESCE(rl.mes_periodo, ''), char(13), ''), char(10), ''))) WHEN 'ENERO' THEN 1 WHEN '1' THEN 1 WHEN '01' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN '2' THEN 2 WHEN '02' THEN 2 WHEN 'MARZO' THEN 3 WHEN '3' THEN 3 WHEN '03' THEN 3 WHEN 'ABRIL' THEN 4 WHEN '4' THEN 4 WHEN '04' THEN 4 WHEN 'MAYO' THEN 5 WHEN '5' THEN 5 WHEN '05' THEN 5 WHEN 'JUNIO' THEN 6 WHEN '6' THEN 6 WHEN '06' THEN 6 WHEN 'JULIO' THEN 7 WHEN '7' THEN 7 WHEN '07' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN '8' THEN 8 WHEN '08' THEN 8 WHEN 'SEPTIEMBRE' THEN 9 WHEN 'SETIEMBRE' THEN 9 WHEN '9' THEN 9 WHEN '09' THEN 9 WHEN 'OCTUBRE' THEN 10 WHEN '10' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN '11' THEN 11 WHEN 'DICIEMBRE' THEN 12 WHEN '12' THEN 12 ELSE NULL END END";
 
 /// Condición SQL booleana: el mes (`anio`, `mes`, expresiones enteras) pertenece al universo de la
 /// revisión indicada por `rev`, que es una expresión SQL del id de revisión (p. ej. `"$3"` o
@@ -708,15 +731,18 @@ const SQL_MES_RL: &str = "LEAST(GREATEST(COALESCE(NULLIF(rl.mes_periodo_int, 0),
 /// Los marcadores son comentarios de bloque (`/* ... */`) y no de línea, para no depender de los saltos
 /// de línea del SQL que se envía.
 fn sql_en_universo(rev: &str, anio: &str, mes: &str) -> String {
-    let md = format!("MAKE_DATE(({anio}), ({mes}), 1)");
+    let md = format!(
+        "CASE WHEN ({anio}) BETWEEN 1900 AND 2200 AND ({mes}) BETWEEN 1 AND 12 THEN MAKE_DATE(({anio}), ({mes}), 1) ELSE NULL END"
+    );
     let fin_mes = format!("date({md}, '+1 month', '-1 day')");
     format!(
         r#"(
             /* en_periodo */
             CASE
-                WHEN (SELECT rv.periodo_inicio IS NOT NULL AND rv.periodo_fin IS NOT NULL FROM revisiones rv WHERE rv.id = {rev}) THEN
-                    {md} <= (SELECT rv.periodo_fin FROM revisiones rv WHERE rv.id = {rev})
-                    AND {fin_mes} >= (SELECT rv.periodo_inicio FROM revisiones rv WHERE rv.id = {rev})
+                WHEN (SELECT NULLIF(TRIM(rv.periodo_inicio), '') IS NOT NULL AND NULLIF(TRIM(rv.periodo_fin), '') IS NOT NULL FROM revisiones rv WHERE rv.id = {rev}) THEN
+                    {md} IS NOT NULL
+                    AND {md} <= (SELECT substr(TRIM(rv.periodo_fin), 1, 10) FROM revisiones rv WHERE rv.id = {rev})
+                    AND {fin_mes} >= (SELECT substr(TRIM(rv.periodo_inicio), 1, 10) FROM revisiones rv WHERE rv.id = {rev})
                 ELSE true
             END
             AND
@@ -727,8 +753,10 @@ fn sql_en_universo(rev: &str, anio: &str, mes: &str) -> String {
                   AND COALESCE(ro.creado_usuario, false) = true
                   AND ro.activa
                   AND ro.fecha_inicio IS NOT NULL
-                  AND {md} <= GREATEST(COALESCE(ro.fecha_fin, ro.fecha_inicio), ro.fecha_inicio)
-                  AND {fin_mes} >= ro.fecha_inicio
+                  AND TRIM(ro.fecha_inicio) <> ''
+                  AND {md} IS NOT NULL
+                  AND {md} <= GREATEST(substr(TRIM(COALESCE(NULLIF(TRIM(ro.fecha_fin), ''), ro.fecha_inicio)), 1, 10), substr(TRIM(ro.fecha_inicio), 1, 10))
+                  AND {fin_mes} >= substr(TRIM(ro.fecha_inicio), 1, 10)
             )
         )"#
     )
@@ -942,6 +970,7 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
     // ROW_NUMBER() = 1 elige una única liquidación por empleado y periodo (la de obras y cuotas completas).
     // Los reportes ya existentes se respetan mediante ON CONFLICT sobre uq_rl_rev_emp_periodo.
     let en_universo_l = sql_en_universo("$3", "l.anio_periodo", "l.calc_mes_int");
+    let mes_l_inner = sql_mes_periodo("l_inner");
     let sql_insert_reportes = format!(
         r#"
         INSERT INTO reportes_liquidaciones (
@@ -970,12 +999,7 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         FROM (
             SELECT
                 l_inner.*,
-                LEAST(GREATEST(COALESCE(NULLIF(l_inner.mes_periodo_int, 0), CASE UPPER(TRIM(l_inner.mes_periodo))
-                    WHEN 'ENERO' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN 'MARZO' THEN 3
-                    WHEN 'ABRIL' THEN 4 WHEN 'MAYO' THEN 5 WHEN 'JUNIO' THEN 6
-                    WHEN 'JULIO' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN 'SEPTIEMBRE' THEN 9
-                    WHEN 'OCTUBRE' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN 'DICIEMBRE' THEN 12
-                    ELSE 1 END), 1), 12) AS calc_mes_int
+                {mes_l_inner} AS calc_mes_int
             FROM liquidaciones l_inner
             WHERE l_inner.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($2))
         ) l
@@ -1728,8 +1752,8 @@ pub fn fetch_reporte_liquidaciones(
 ) -> Result<Vec<ReporteLiquidacionRowDb>, String> {
     let (rev_uuid_opt, _id_rp, clean_reg, all_rp_uuids) = resolve_rp_context(client, id_revision)?;
 
-    // Verificar si public.reportes_liquidaciones tiene registros para este registro patronal y revisión;
-    // Si no tiene registros pero public.liquidaciones sí los tiene, sincronizar al vuelo.
+    // Verificar si existen cédulas en `liquidaciones` dentro del universo de la revisión que aún
+    // no han sido sincronizadas a `reportes_liquidaciones` (o filas FUERA_PERIODO que ya entran en universo).
     let count_rep_liq: i64 = client
         .query_one(
             "SELECT COUNT(*) FROM reportes_liquidaciones WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1)) AND ($2 IS NULL OR id_revision = $2)",
@@ -1746,13 +1770,84 @@ pub fn fetch_reporte_liquidaciones(
         .map(|r| r.get(0))
         .unwrap_or(0);
 
-    if count_rep_liq == 0 && count_base_liq > 0 {
-        log::info!(
-            "fetch_reporte_liquidaciones: Auto-sincronizando {} liquidaciones para RP {}",
-            count_base_liq,
-            clean_reg
+    let faltan_en_reporte: bool = if let Some(rev_id) = rev_uuid_opt {
+        let en_universo_l = sql_en_universo("$2", "l.anio_periodo", "l.calc_mes_int");
+        let en_universo_rl = sql_en_universo("rl.id_revision", "rl.anio_periodo", SQL_MES_RL);
+        let mes_l_inner = sql_mes_periodo("l_inner");
+        let sql_check = format!(
+            r#"
+            SELECT (
+                EXISTS (
+                    SELECT 1
+                    FROM (
+                        SELECT
+                            l_inner.id,
+                            l_inner.id_empleado,
+                            l_inner.anio_periodo,
+                            {mes_l_inner} AS calc_mes_int
+                        FROM liquidaciones l_inner
+                        WHERE l_inner.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                    ) l
+                    WHERE {en_universo_l}
+                      AND NOT EXISTS (
+                          SELECT 1 FROM reportes_liquidaciones rl
+                          WHERE rl.id_revision = $2
+                            AND (
+                                rl.id_liquidacion = l.id
+                                OR (
+                                    rl.id_empleado = l.id_empleado
+                                    AND rl.anio_periodo = l.anio_periodo
+                                    AND {SQL_MES_RL} = l.calc_mes_int
+                                )
+                            )
+                      )
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM reportes_liquidaciones rl
+                    WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                      AND rl.id_revision = $2
+                      AND rl.estado = 'FUERA_PERIODO'
+                      AND {en_universo_rl}
+                )
+            )
+            "#
         );
-        let _ = sync_reportes_liquidaciones_for_revision(client, id_revision);
+        match client.query_one(sql_check.as_str(), &[&all_rp_uuids, &rev_id]) {
+            Ok(r) => r.get::<_, bool>(0),
+            Err(e) => {
+                log::warn!(
+                    "fetch_reporte_liquidaciones: Error verificando cédulas faltantes en reporte: {}",
+                    crate::db::schema::format_pg_error(&e)
+                );
+                false
+            }
+        }
+    } else {
+        false
+    };
+
+    if faltan_en_reporte || (count_rep_liq == 0 && count_base_liq > 0) {
+        log::info!(
+            "fetch_reporte_liquidaciones: Auto-sincronizando liquidaciones para RP {} (reportes={}, base={}, faltan_en_universo={})",
+            clean_reg,
+            count_rep_liq,
+            count_base_liq,
+            faltan_en_reporte
+        );
+        if let Err(e) = sync_reportes_liquidaciones_for_revision(client, id_revision) {
+            if e.contains("SOLO_LECTURA") {
+                log::warn!(
+                    "fetch_reporte_liquidaciones: Revisión en modo solo lectura; se omite auto-sincronización: {}",
+                    e
+                );
+            } else {
+                log::error!(
+                    "fetch_reporte_liquidaciones: Error en auto-sincronización de liquidaciones: {}",
+                    e
+                );
+            }
+        }
     }
 
     let base_select = r#"
@@ -1846,28 +1941,13 @@ pub fn fetch_reporte_liquidaciones(
         ON rl.id_registro_patronal = rp.id
     "#;
 
-    let order_clause = r#"
+    let order_clause = format!(
+        r#"
         ORDER BY rl.anio_periodo ASC,
-            COALESCE(
-                rl.mes_periodo_int,
-                CASE UPPER(TRIM(rl.mes_periodo))
-                    WHEN 'ENERO' THEN 1
-                    WHEN 'FEBRERO' THEN 2
-                    WHEN 'MARZO' THEN 3
-                    WHEN 'ABRIL' THEN 4
-                    WHEN 'MAYO' THEN 5
-                    WHEN 'JUNIO' THEN 6
-                    WHEN 'JULIO' THEN 7
-                    WHEN 'AGOSTO' THEN 8
-                    WHEN 'SEPTIEMBRE' THEN 9
-                    WHEN 'OCTUBRE' THEN 10
-                    WHEN 'NOVIEMBRE' THEN 11
-                    WHEN 'DICIEMBRE' THEN 12
-                    ELSE 99
-                END
-            ) ASC,
+            COALESCE({SQL_MES_RL}, 99) ASC,
             e.nombre ASC;
-    "#;
+        "#
+    );
 
     // Universo por fila (su propia revisión); solo ACTIVO. Meses fuera de las RO no se consultan ni se pintan.
     let universo = sql_en_universo("rl.id_revision", "rl.anio_periodo", SQL_MES_RL);
@@ -6665,8 +6745,12 @@ mod tests {
         assert!(!en_obras.contains("ELSE true"), "sin RO el universo debe ser vacío, no total");
         assert!(en_obras.contains("fecha_inicio IS NOT NULL"), "las RO sin fecha_inicio no deben aportar meses");
         assert!(
-            en_obras.contains("GREATEST(COALESCE(ro.fecha_fin, ro.fecha_inicio), ro.fecha_inicio)"),
-            "fecha_fin NULL debe cubrir solo el mes de inicio y fecha_fin < fecha_inicio debe tratarse como inicio"
+            en_obras.contains("GREATEST(substr(TRIM(COALESCE(NULLIF(TRIM(ro.fecha_fin), ''), ro.fecha_inicio)), 1, 10), substr(TRIM(ro.fecha_inicio), 1, 10))"),
+            "fecha_fin NULL/vacía debe cubrir solo el mes de inicio y fecha_fin < fecha_inicio debe tratarse como inicio"
+        );
+        assert!(
+            sql.contains("BETWEEN 1900 AND 2200") && sql.contains("BETWEEN 1 AND 12"),
+            "MAKE_DATE debe protegerse contra años/meses inválidos o nulos"
         );
     }
 

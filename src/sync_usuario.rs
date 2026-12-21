@@ -3,8 +3,8 @@
 //! Los paquetes RPM y DEB instalan un temporizador de sistema (`docu-ffacd-sync.timer`) que ejecuta
 //! `--sync-once --todos-los-perfiles`. El AppImage no instala nada, así que con la app cerrada no había
 //! sincronización. Al abrirse, este módulo registra en `systemd --user` un servicio y un temporizador que
-//! ejecutan `docu_ffacd --sync-once` del propio AppImage. El temporizador revisa cada 15 minutos y la app decide
-//! si ya toca sincronizar según su intervalo (60 minutos por defecto).
+//! ejecutan `docu_ffacd --sync-once` del propio AppImage. El temporizador revisa cada 5 minutos y la app decide
+//! si ya toca sincronizar según su intervalo (5 minutos por defecto).
 //!
 //! Si el equipo tiene el paquete instalado (temporizador de sistema), se retira el registro de usuario para no
 //! sincronizar dos veces. Si el binario no viene de un AppImage (desarrollo o paquete), no hace nada.
@@ -158,16 +158,16 @@ TimeoutStartSec=50min\n",
     )
 }
 
-/// Contenido del temporizador de usuario: revisa cada 15 minutos; la app decide según su intervalo.
+/// Contenido del temporizador de usuario: revisa cada 5 minutos; la app decide según su intervalo.
 fn contenido_temporizador() -> &'static str {
-    "# Lo escribe DocUpload (AppImage). Revisa cada 15 minutos si ya toca sincronizar: la frecuencia real la decide\n\
-# el intervalo de la app (60 minutos por defecto; se cambia con «--intervalo-sync <minutos>»).\n\
+    "# Lo escribe DocUpload (AppImage). Revisa cada 5 minutos si ya toca sincronizar: la frecuencia real la decide\n\
+# el intervalo de la app (5 minutos por defecto; se cambia con «--intervalo-sync <minutos>»).\n\
 [Unit]\n\
 Description=DocUpload: revisión de la sincronización con el servidor central (usuario)\n\
 \n\
 [Timer]\n\
-OnCalendar=*:0/15\n\
-RandomizedDelaySec=60\n\
+OnCalendar=*:0/5\n\
+RandomizedDelaySec=30\n\
 # Si el equipo estaba apagado, revisa al encender.\n\
 Persistent=true\n\
 \n\
@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn temporizador_revisa_cada_15_minutos_y_al_encender() {
         let contenido = contenido_temporizador();
-        assert!(contenido.contains("OnCalendar=*:0/15"));
+        assert!(contenido.contains("OnCalendar=*:0/5"));
         assert!(contenido.contains("Persistent=true"));
     }
 

@@ -27,8 +27,8 @@ use crate::remoto::{self, AlmacenS3};
 use crate::sync::ResumenSync;
 use crate::{Error, Resultado};
 
-/// Intervalo predeterminado entre sincronizaciones (D16).
-pub const INTERVALO_PREDETERMINADO_MIN: u32 = 60;
+/// Intervalo predeterminado entre sincronizaciones del servicio del sistema con la app cerrada (antes 60, D16).
+pub const INTERVALO_PREDETERMINADO_MIN: u32 = 5;
 /// Límites del intervalo configurable.
 pub const INTERVALO_MIN_MIN: u32 = 5;
 pub const INTERVALO_MAX_MIN: u32 = 24 * 60;
@@ -36,8 +36,9 @@ pub const INTERVALO_MAX_MIN: u32 = 24 * 60;
 pub const ENV_INTERVALO: &str = "DOCU_SYNC_INTERVALO_MIN";
 /// Días sin sincronizar a partir de los cuales la app avisa (D17).
 pub const DIAS_AVISO: i64 = 2;
-/// El servicio sincroniza aunque falten estos minutos para cumplir el intervalo: el temporizador corre cada hora
-/// con un retraso aleatorio y, sin margen, una sincronización de hace 58 minutos haría saltar un turno completo.
+/// El servicio sincroniza aunque falten estos minutos para cumplir el intervalo: el temporizador corre con un
+/// retraso aleatorio y, sin margen, una sincronización de hace 4 minutos y medio haría saltar un turno completo.
+/// Nunca baja el mínimo de la mitad del intervalo.
 pub const MARGEN_SERVICIO_MIN: u32 = 10;
 
 /// `sync.json` del perfil: preferencias de sincronización (sin secretos, en claro).
@@ -614,6 +615,7 @@ mod tests {
             p.ultima_sync = Some(Utc::now() - chrono::Duration::minutes(min));
             guardar_preferencias(&rutas, &p).unwrap();
         };
+        fijar_intervalo_min(&rutas, 60).unwrap();
         hace(55);
         assert!(!toca_sincronizar(&rutas), "la app espera la hora completa");
         assert!(toca_sincronizar_servicio(&rutas), "el temporizador horario no se salta un turno");

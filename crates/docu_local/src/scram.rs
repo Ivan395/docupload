@@ -7,7 +7,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
-use rand::RngCore;
+use rand::TryRng;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -60,7 +60,7 @@ pub fn verificador_scram_sha256(contrasena: &str, sal: &[u8], iteraciones: u32) 
 /// Verificador nuevo para `contrasena`: sal aleatoria de 16 bytes y [`ITERACIONES`].
 pub fn verificador_nuevo(contrasena: &str) -> String {
     let mut sal = [0u8; TAM_SAL];
-    rand::thread_rng().fill_bytes(&mut sal);
+    rand::rngs::SysRng.try_fill_bytes(&mut sal).expect("entropía del sistema");
     verificador_scram_sha256(contrasena, &sal, ITERACIONES)
 }
 

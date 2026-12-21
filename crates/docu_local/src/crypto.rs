@@ -24,11 +24,10 @@
 
 use std::io::{Read, Write};
 
-use chacha20poly1305::aead::stream::{DecryptorBE32, EncryptorBE32};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
-use rand::RngCore;
+use rand::TryRng;
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -79,7 +78,7 @@ impl Llave {
 
     pub fn aleatoria() -> Self {
         let mut b = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut b);
+        rand::rngs::SysRng.try_fill_bytes(&mut b).expect("entropía del sistema");
         let l = Llave::desde_bytes(b);
         b.zeroize();
         l
@@ -100,7 +99,7 @@ impl Llave {
     }
 
     fn aead(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new(self.0.as_ref().into())
+        XChaCha20Poly1305::new(self.bytes().into())
     }
 }
 
@@ -112,7 +111,7 @@ impl std::fmt::Debug for Llave {
 
 fn aleatorio<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    rand::rngs::SysRng.try_fill_bytes(&mut b).expect("entropía del sistema");
     b
 }
 
@@ -138,7 +137,7 @@ pub fn sellar(llave: &Llave, aad: &[u8], datos: &[u8]) -> Vec<u8> {
     let nonce = aleatorio::<24>();
     let ct = llave
         .aead()
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: datos, aad })
+        .encrypt((&nonce).into(), Payload { msg: datos, aad })
         .expect("XChaCha20-Poly1305 no falla al cifrar en memoria");
     let mut out = Vec::with_capacity(8 + 24 + ct.len());
     out.extend_from_slice(MAGIA_KY);
@@ -152,9 +151,10 @@ pub fn abrir(llave: &Llave, aad: &[u8], sobre: &[u8]) -> Resultado<Zeroizing<Vec
     if sobre.len() < 8 + 24 + TAG || &sobre[..8] != MAGIA_KY {
         return Err(Error::otro("el archivo cifrado no tiene el formato esperado"));
     }
+    let nonce: &[u8; 24] = sobre[8..32].try_into().expect("longitud comprobada");
     let pt = llave
         .aead()
-        .decrypt(XNonce::from_slice(&sobre[8..32]), Payload { msg: &sobre[32..], aad })
+        .decrypt(nonce.into(), Payload { msg: &sobre[32..], aad })
         .map_err(|_| error_descifrado())?;
     Ok(Zeroizing::new(pt))
 }
@@ -180,7 +180,7 @@ pub fn sellar_con_contrasena(
     // La cabecera completa es AAD: cambiar los parámetros o la sal invalida el archivo.
     let ct = llave
         .aead()
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: datos, aad: &cab })
+        .encrypt((&nonce).into(), Payload { msg: datos, aad: &cab })
         .expect("XChaCha20-Poly1305 no falla al cifrar en memoria");
     let mut out = cab;
     out.extend_from_slice(&nonce);
@@ -199,12 +199,10 @@ pub fn abrir_con_contrasena(contrasena: &str, etiqueta: Option<&str>, sobre: &[u
     let sal: [u8; 16] = sobre[20..36].try_into().unwrap();
     let kek = derivar_kek(contrasena, &sal, params)?;
     let llave = etiqueta.map(|e| kek.derivar(e)).unwrap_or(kek);
+    let nonce: &[u8; 24] = sobre[CAB..CAB + 24].try_into().expect("longitud comprobada");
     let pt = llave
         .aead()
-        .decrypt(
-            XNonce::from_slice(&sobre[CAB..CAB + 24]),
-            Payload { msg: &sobre[CAB + 24..], aad: &sobre[..CAB] },
-        )
+        .decrypt(nonce.into(), Payload { msg: &sobre[CAB + 24..], aad: &sobre[..CAB] })
         .map_err(|_| Error::ContrasenaIncorrecta)?;
     Ok(Zeroizing::new(pt))
 }
@@ -221,12 +219,60 @@ pub fn desenvolver_dek(contrasena: &str, sobre: &[u8]) -> Resultado<Llave> {
     Ok(Llave::desde_bytes(b))
 }
 
+/// Construcción STREAM BE32 sobre XChaCha20-Poly1305: `prefijo[19] | contador u32 BE | bandera último[1]`.
+/// Compatible byte a byte con `aead 0.5::stream::{EncryptorBE32, DecryptorBE32}`.
+struct FlujoBE32 {
+    aead: XChaCha20Poly1305,
+    prefijo: [u8; 19],
+    posicion: u32,
+}
+
+impl FlujoBE32 {
+    fn new(aead: XChaCha20Poly1305, prefijo: [u8; 19]) -> Self {
+        Self { aead, prefijo, posicion: 0 }
+    }
+
+    fn nonce(&self, ultimo: bool) -> XNonce {
+        let mut n = [0u8; 24];
+        n[..19].copy_from_slice(&self.prefijo);
+        n[19..23].copy_from_slice(&self.posicion.to_be_bytes());
+        n[23] = ultimo as u8;
+        n.into()
+    }
+
+    fn cifrar_siguiente(&mut self, payload: Payload<'_, '_>) -> chacha20poly1305::aead::Result<Vec<u8>> {
+        if self.posicion == u32::MAX {
+            return Err(chacha20poly1305::aead::Error);
+        }
+        let ct = self.aead.encrypt(&self.nonce(false), payload)?;
+        self.posicion += 1;
+        Ok(ct)
+    }
+
+    fn cifrar_ultimo(self, payload: Payload<'_, '_>) -> chacha20poly1305::aead::Result<Vec<u8>> {
+        self.aead.encrypt(&self.nonce(true), payload)
+    }
+
+    fn descifrar_siguiente(&mut self, payload: Payload<'_, '_>) -> chacha20poly1305::aead::Result<Vec<u8>> {
+        if self.posicion == u32::MAX {
+            return Err(chacha20poly1305::aead::Error);
+        }
+        let pt = self.aead.decrypt(&self.nonce(false), payload)?;
+        self.posicion += 1;
+        Ok(pt)
+    }
+
+    fn descifrar_ultimo(self, payload: Payload<'_, '_>) -> chacha20poly1305::aead::Result<Vec<u8>> {
+        self.aead.decrypt(&self.nonce(true), payload)
+    }
+}
+
 /// Cifra en streaming `entrada` → `salida` en bloques de 64 KiB. Devuelve los bytes en claro leídos.
 pub fn cifrar_flujo<R: Read, W: Write>(llave: &Llave, aad: &[u8], mut entrada: R, mut salida: W) -> Resultado<u64> {
     let prefijo = aleatorio::<19>();
     salida.write_all(MAGIA_FLUJO)?;
     salida.write_all(&prefijo)?;
-    let mut enc = EncryptorBE32::from_aead(llave.aead(), prefijo.as_ref().into());
+    let mut enc = FlujoBE32::new(llave.aead(), prefijo);
     let mut actual = Zeroizing::new(vec![0u8; BLOQUE]);
     let mut n_actual = leer_completo(&mut entrada, &mut actual)?;
     let mut total = n_actual as u64;
@@ -235,13 +281,13 @@ pub fn cifrar_flujo<R: Read, W: Write>(llave: &Llave, aad: &[u8], mut entrada: R
         let n_sig = if n_actual == BLOQUE { leer_completo(&mut entrada, &mut siguiente)? } else { 0 };
         if n_sig == 0 {
             let ct = enc
-                .encrypt_last(Payload { msg: &actual[..n_actual], aad })
+                .cifrar_ultimo(Payload { msg: &actual[..n_actual], aad })
                 .map_err(|_| Error::otro("error al cifrar el último bloque"))?;
             salida.write_all(&ct)?;
             break;
         }
         let ct = enc
-            .encrypt_next(Payload { msg: &actual[..n_actual], aad })
+            .cifrar_siguiente(Payload { msg: &actual[..n_actual], aad })
             .map_err(|_| Error::otro("error al cifrar un bloque"))?;
         salida.write_all(&ct)?;
         actual = siguiente;
@@ -259,7 +305,8 @@ pub fn descifrar_flujo<R: Read, W: Write>(llave: &Llave, aad: &[u8], mut entrada
     if &cab[..8] != MAGIA_FLUJO {
         return Err(Error::otro("el archivo no es un objeto cifrado de la bóveda"));
     }
-    let mut dec = DecryptorBE32::from_aead(llave.aead(), cab[8..].into());
+    let prefijo: [u8; 19] = cab[8..].try_into().expect("longitud comprobada");
+    let mut dec = FlujoBE32::new(llave.aead(), prefijo);
     let tam = BLOQUE + TAG;
     let mut actual = vec![0u8; tam];
     let mut n_actual = leer_completo(&mut entrada, &mut actual)?;
@@ -269,14 +316,14 @@ pub fn descifrar_flujo<R: Read, W: Write>(llave: &Llave, aad: &[u8], mut entrada
         let n_sig = if n_actual == tam { leer_completo(&mut entrada, &mut siguiente)? } else { 0 };
         if n_sig == 0 {
             let pt = Zeroizing::new(
-                dec.decrypt_last(Payload { msg: &actual[..n_actual], aad }).map_err(|_| error_descifrado())?,
+                dec.descifrar_ultimo(Payload { msg: &actual[..n_actual], aad }).map_err(|_| error_descifrado())?,
             );
             salida.write_all(&pt)?;
             total += pt.len() as u64;
             break;
         }
         let pt = Zeroizing::new(
-            dec.decrypt_next(Payload { msg: &actual[..n_actual], aad }).map_err(|_| error_descifrado())?,
+            dec.descifrar_siguiente(Payload { msg: &actual[..n_actual], aad }).map_err(|_| error_descifrado())?,
         );
         salida.write_all(&pt)?;
         total += pt.len() as u64;
@@ -303,6 +350,38 @@ fn leer_completo<R: Read>(r: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lo cifrado con v0.6.14 (chacha20poly1305 0.10 con `stream`, argon2 0.5, hkdf 0.12) se sigue abriendo con
+    /// las librerías actuales. Los archivos de `compat_0614/` los generó el código de v0.6.14 con la DEK `[7; 32]`.
+    #[test]
+    fn abre_lo_cifrado_con_la_version_0_6_14() {
+        let dek = Llave::desde_bytes([7u8; 32]);
+        let derivadas = include_str!("compat_0614/derivadas.txt");
+        for linea in derivadas.lines() {
+            let (etiqueta, esperada) = linea.split_once(' ').unwrap();
+            assert_eq!(hex::encode(dek.derivar(etiqueta).bytes()), esperada, "HKDF cambió para {etiqueta}");
+        }
+        let bov = dek.derivar(ETIQUETA_BOVEDA);
+        let flujos: [(usize, &[u8]); 3] = [
+            (0, include_bytes!("compat_0614/flujo_0.bin")),
+            (1000, include_bytes!("compat_0614/flujo_1000.bin")),
+            (BLOQUE + 5, include_bytes!("compat_0614/flujo_65541.bin")),
+        ];
+        for (n, cifrado) in flujos {
+            let esperado: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+            let mut claro = Vec::new();
+            descifrar_flujo(&bov, b"objeto-compat", cifrado, &mut claro).unwrap();
+            assert_eq!(claro, esperado, "flujo de {n} bytes");
+            // Y lo que se cifra hoy tiene el mismo formato (mismo tamaño; el prefijo del nonce es aleatorio).
+            let mut nuevo = Vec::new();
+            cifrar_flujo(&bov, b"objeto-compat", &esperado[..], &mut nuevo).unwrap();
+            assert_eq!(nuevo.len(), cifrado.len());
+        }
+        let sobre = abrir(&dek, b"aad-compat", include_bytes!("compat_0614/sobre_llave.bin")).unwrap();
+        assert_eq!(sobre.as_slice(), b"credenciales de prueba");
+        let envuelta = desenvolver_dek("contrasena-compat-0614", include_bytes!("compat_0614/dek_envuelta.bin")).unwrap();
+        assert_eq!(envuelta.bytes(), dek.bytes());
+    }
 
     #[test]
     fn hkdf_separa_llaves_por_proposito() {
@@ -362,5 +441,34 @@ mod tests {
         let i = alterado.len() / 2;
         alterado[i] ^= 0x80;
         assert!(descifrar_flujo(&k, b"", &alterado[..], &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn flujo_compatible_con_stream_be32_en_crudo() {
+        let k = Llave::desde_bytes([0x42; 32]);
+        let datos: Vec<u8> = (0..(BLOQUE + 13)).map(|i| (i % 251) as u8).collect();
+        let mut cifrado = Vec::new();
+        cifrar_flujo(&k, b"aad-compat", &datos[..], &mut cifrado).unwrap();
+        assert_eq!(&cifrado[..8], MAGIA_FLUJO);
+        let prefijo = &cifrado[8..27];
+        let aead = XChaCha20Poly1305::new(k.bytes().into());
+
+        // Bloque 0 (no último): contador = 0 BE, bandera = 0
+        let mut n0 = [0u8; 24];
+        n0[..19].copy_from_slice(prefijo);
+        n0[19..23].copy_from_slice(&0u32.to_be_bytes());
+        n0[23] = 0;
+        let b0 = &cifrado[27..27 + BLOQUE + TAG];
+        let p0 = aead.decrypt((&n0).into(), Payload { msg: b0, aad: b"aad-compat" }).unwrap();
+        assert_eq!(p0, &datos[..BLOQUE]);
+
+        // Bloque 1 (último): contador = 1 BE, bandera = 1
+        let mut n1 = [0u8; 24];
+        n1[..19].copy_from_slice(prefijo);
+        n1[19..23].copy_from_slice(&1u32.to_be_bytes());
+        n1[23] = 1;
+        let b1 = &cifrado[27 + BLOQUE + TAG..];
+        let p1 = aead.decrypt((&n1).into(), Payload { msg: b1, aad: b"aad-compat" }).unwrap();
+        assert_eq!(p1, &datos[BLOQUE..]);
     }
 }

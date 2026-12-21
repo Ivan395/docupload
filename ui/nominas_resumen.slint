@@ -263,6 +263,143 @@ export component ResumenNominasPanel inherits VerticalLayout {
         }
     }
 
+    // Destacado: Total de empleados en nóminas que NO están en cédulas
+    Rectangle {
+        background: AppData.nominas_resumen_sin_cedula_count > 0 ? #fffbeb : #ecfdf5;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: AppData.nominas_resumen_sin_cedula_count > 0 ? #fcd34d : #a7f3d0;
+
+        HorizontalLayout {
+            padding: 16px;
+            spacing: 16px;
+            alignment: start;
+
+            Rectangle {
+                min-width: 72px;
+                height: 58px;
+                cross-axis-self-alignment: center;
+                border-radius: 10px;
+                background: AppData.nominas_resumen_sin_cedula_count > 0 ? #fef3c7 : #d1fae5;
+                border-width: 1px;
+                border-color: AppData.nominas_resumen_sin_cedula_count > 0 ? #f59e0b : #34d399;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    alignment: center;
+                    Text {
+                        text: AppData.nominas_resumen_sin_cedula_count;
+                        font-size: 26px;
+                        font-weight: 800;
+                        color: AppData.nominas_resumen_sin_cedula_count > 0 ? #92400e : #065f46;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 4px;
+                alignment: center;
+
+                Text {
+                    text: "Empleados en nóminas que NO están en cédulas";
+                    font-size: 14px;
+                    font-weight: 800;
+                    color: AppData.nominas_resumen_sin_cedula_count > 0 ? #92400e : #065f46;
+                    wrap: word-wrap;
+                }
+
+                if AppData.nominas_resumen_sin_cedula_detalle != "" : Text {
+                    text: AppData.nominas_resumen_sin_cedula_detalle;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: AppData.nominas_resumen_sin_cedula_count > 0 ? #78350f : #047857;
+                    wrap: word-wrap;
+                }
+
+                if AppData.nominas_resumen_sin_cedula_revision != "" : Rectangle {
+                    background: #eff6ff;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: #bfdbfe;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 5px;
+                        padding-bottom: 5px;
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: AppData.nominas_resumen_sin_cedula_revision;
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: #1d4ed8;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Desglose comparativo: Cédulas vs Nóminas
+    if AppData.nominas_resumen_comparativa_tarjetas.length > 0 || AppData.nominas_resumen_comparativa_filas.length > 0 : Rectangle {
+        background: #ffffff;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: #e2e8f0;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            alignment: start;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "Desglose comparativo: Cédulas vs Nóminas";
+                    font-size: 14px;
+                    font-weight: 800;
+                    color: #0f172a;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Cruce de trabajadores únicos, días y percepciones entre las cédulas de determinación de cuotas y los CFDI de nómina cargados.";
+                    font-size: 11px;
+                    color: #64748b;
+                    wrap: word-wrap;
+                }
+            }
+
+            if AppData.nominas_resumen_comparativa_tarjetas.length > 0 : HorizontalLayout {
+                spacing: 12px;
+                for t in AppData.nominas_resumen_comparativa_tarjetas : TarjetaResumen { datos: t; }
+            }
+
+            if AppData.nominas_resumen_comparativa_filas.length > 0 : TablaResumen {
+                titulo: "";
+                subtitulo: "";
+                vacio: "Sin datos comparativos.";
+                alto-maximo: 230px;
+                ancho-minimo: 720px;
+                columnas: [
+                    { titulo: "Concepto", ancho: 160px, estira: true, derecha: false },
+                    { titulo: "Cédulas", ancho: 105px, estira: false, derecha: true },
+                    { titulo: "Nóminas", ancho: 105px, estira: false, derecha: true },
+                    { titulo: "Coincidencias", ancho: 115px, estira: false, derecha: true },
+                    { titulo: "Solo en Cédulas", ancho: 115px, estira: false, derecha: true },
+                    { titulo: "Solo en Nóminas", ancho: 115px, estira: false, derecha: true },
+                ];
+                filas: AppData.nominas_resumen_comparativa_filas;
+            }
+        }
+    }
+
     // Tarjetas (dos filas de tres)
     HorizontalLayout {
         spacing: 16px;
@@ -337,6 +474,20 @@ export component ResumenNominasPanel inherits VerticalLayout {
                 { titulo: "Solo en cédula", ancho: 120px, estira: false, derecha: true },
             ];
             filas: AppData.nominas_resumen_cedula_mes;
+        }
+        if AppData.nominas_resumen_solo_nomina_filas.length > 0 : TablaResumen {
+            titulo: "Empleados en nóminas que no figuran en cédulas";
+            subtitulo: "Trabajadores con nóminas cargadas y sin días registrados en cédulas de liquidación. En azul, con actividad en el periodo revisado.";
+            vacio: "Todos los trabajadores de nóminas figuran en cédulas.";
+            ancho-minimo: 720px;
+            columnas: [
+                { titulo: "Trabajador", ancho: 210px, estira: true, derecha: false },
+                { titulo: "NSS", ancho: 110px, estira: false, derecha: false },
+                { titulo: "Nóminas", ancho: 80px, estira: false, derecha: true },
+                { titulo: "Días pagados", ancho: 110px, estira: false, derecha: true },
+                { titulo: "Percepciones", ancho: 130px, estira: false, derecha: true },
+            ];
+            filas: AppData.nominas_resumen_solo_nomina_filas;
         }
         TablaResumen {
             titulo: "Trabajadores con diferencias";

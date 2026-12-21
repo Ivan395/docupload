@@ -151,8 +151,8 @@ fn sync(tx: &mut Transaction<'_>, id_revision: Uuid) -> SyncNominasResumen {
     sync_reportes_nominas_revision_tx(tx, id_revision).expect("sync_reportes_nominas_revision_tx")
 }
 
-/// Cédula de liquidaciones (regla D-2): liquidación del empleado en `mes/anio` con un tramo de
-/// `dias` asignado a `obra`. Sin este tramo la nómina no entra al alcance de la revisión.
+/// Cédula de liquidaciones opcional: liquidación del empleado en `mes/anio` con un tramo de
+/// `dias` asignado a `obra` para validar el cruce opcional (`LEFT JOIN`) de días de cédula.
 fn asignar_cedula(
     tx: &mut Transaction<'_>,
     rp: Uuid,
@@ -394,27 +394,111 @@ fn diagnostico_explica_por_que_el_reporte_queda_vacio() {
     assert_eq!(diag.nominas_registro_patronal, 0);
     assert_eq!(diag.motivo_sin_nominas(), None);
 
-    // Nómina cargada, sin obras del usuario.
+    // Nómina cargada en marzo, sin obras del usuario.
     crear_nomina(&mut tx, rp, rev, emp, d(2026, 3, 1), d(2026, 3, 15));
     sync(&mut tx, rev);
     let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico sin obras");
-    assert_eq!((diag.nominas_registro_patronal, diag.en_reporte, diag.obras_usuario, diag.tramos_asignados), (1, 0, 0, 0));
+    assert_eq!((diag.nominas_registro_patronal, diag.en_reporte, diag.obras_usuario, diag.obras_con_fechas), (1, 0, 0, 0));
     assert!(diag.motivo_sin_nominas().expect("motivo").contains("Registros de Obra"));
 
-    // Obra creada, sin días asignados.
-    let obra = crear_obra(&mut tx, rp, rev, "C9999999", d(2026, 1, 1), d(2026, 12, 31));
+    // Obra creada fuera del periodo de la nómina (mayo vs marzo): explica el desfase de fechas.
+    let obra = crear_obra(&mut tx, rp, rev, "C9999999", d(2026, 5, 1), d(2026, 5, 31));
     sync(&mut tx, rev);
-    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico sin días");
-    assert_eq!((diag.obras_usuario, diag.tramos_asignados), (1, 0));
-    assert!(diag.motivo_sin_nominas().expect("motivo").contains("días asignados"));
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico fuera de periodo");
+    assert_eq!((diag.obras_usuario, diag.obras_con_fechas, diag.en_reporte), (1, 1, 0));
+    assert!(diag.motivo_sin_nominas().expect("motivo").contains("ninguna coincide"));
 
-    // Días asignados en el mes de la nómina: entra al reporte y ya no hay motivo.
-    asignar_cedula(&mut tx, rp, rev, emp, obra, 2026, 3, "MARZO", 15);
+    // Obra que cubre marzo (SIN necesidad de cédulas ni días asignados): la nómina entra y ya no hay motivo.
+    mover_obra(&mut tx, obra, d(2026, 3, 1), d(2026, 3, 31));
     sync(&mut tx, rev);
-    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico con días");
-    assert!(diag.tramos_asignados > 0, "{diag:?}");
-    assert!(diag.en_reporte > 0, "la nómina debe entrar al reporte: {diag:?}");
+    let diag = diagnosticar_alcance_nominas(&mut tx, rev).expect("diagnóstico dentro de periodo");
+    assert!(diag.en_reporte > 0, "la nómina debe entrar al reporte sin requerir cédulas: {diag:?}");
     assert_eq!(diag.motivo_sin_nominas(), None);
+
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn nominas_en_periodo_de_obra_aparecen_sin_cedulas_y_fuera_se_excluyen() {
+    use crate::db::nominas_reporte::{fetch_nominas_reporte, AlcanceNominas};
+
+    let mut client = conectar();
+    let mut tx = client.transaction().unwrap();
+    let (cliente, rp, rev, emp_a) = crear_contexto(&mut tx, "SINCED");
+
+    let crear_emp = |tx: &mut Transaction<'_>, nombre: &str, nss: &str| -> Uuid {
+        tx.query_one(
+            "INSERT INTO empleados (id_cliente, nombre, nss) VALUES ($1, $2, $3) RETURNING id",
+            &[&cliente, &nombre, &nss],
+        )
+        .expect("crear empleado adicional")
+        .get(0)
+    };
+    let emp_b = crear_emp(&mut tx, "EMPLEADO B CON CEDULA", "12345678902");
+    let emp_c = crear_emp(&mut tx, "EMPLEADO C FUERA PERIODO", "12345678903");
+    let emp_d = crear_emp(&mut tx, "EMPLEADO D OBRA SIN FIN", "12345678904");
+    let emp_e = crear_emp(&mut tx, "EMPLEADO E SOLO FECHA PAGO", "12345678905");
+
+    // Obra 1: febrero 2025 completo
+    let obra_feb = crear_obra(&mut tx, rp, rev, "OBRA-FEB", d(2025, 2, 1), d(2025, 2, 28));
+    // Obra 2: fecha_fin vacía (en SQLite es NOT NULL; NULLIF(TRIM(fecha_fin), '') cae a fecha_inicio = 2025-03-10)
+    tx.execute(
+        "INSERT INTO registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin, creado_usuario)
+         VALUES ($1, $2, 'OBRA-SIN-FIN', $3, '', true)",
+        &[&rev, &rp, &d(2025, 3, 10)],
+    )
+    .expect("crear obra sin fecha_fin");
+
+    // Solo emp_b tiene cédula de cuotas asignada en febrero 2025 (15 días).
+    asignar_cedula(&mut tx, rp, rev, emp_b, obra_feb, 2025, 2, "FEBRERO", 15);
+
+    // Nóminas:
+    let nom_a = crear_nomina(&mut tx, rp, rev, emp_a, d(2025, 2, 1), d(2025, 2, 15));
+    let nom_b = crear_nomina(&mut tx, rp, rev, emp_b, d(2025, 2, 1), d(2025, 2, 15));
+    let nom_c = crear_nomina(&mut tx, rp, rev, emp_c, d(2025, 5, 1), d(2025, 5, 15));
+    let nom_d = crear_nomina(&mut tx, rp, rev, emp_d, d(2025, 3, 10), d(2025, 3, 10));
+
+    // Nómina E con solo fecha_pago (fecha_inicial_pago y fecha_final_pago NULL)
+    let id_cfdi_e: Uuid = tx
+        .query_one("INSERT INTO cfdis DEFAULT VALUES RETURNING id", &[])
+        .expect("cfdi E")
+        .get(0);
+    let nom_e: Uuid = tx
+        .query_one(
+            "INSERT INTO nominas (id_cfdi, id_registro_patronal, id_revision, id_empleado,
+                 fecha_pago, fecha_inicial_pago, fecha_final_pago, num_dias_pagados, total_sueldos)
+             VALUES ($1, $2, $3, $4, $5, NULL, NULL, 7.0, 1200.0)
+             RETURNING id",
+            &[&id_cfdi_e, &rp, &rev, &emp_e, &d(2025, 2, 20)],
+        )
+        .expect("nómina E")
+        .get(0);
+
+    let resumen = sync(&mut tx, rev);
+    assert_eq!(resumen.insertadas, 4, "deben entrar A, B, D y E (excluida C): {resumen:?}");
+    assert_eq!(estado(&mut tx, nom_a).as_deref(), Some("ACTIVO"));
+    assert_eq!(estado(&mut tx, nom_b).as_deref(), Some("ACTIVO"));
+    assert_eq!(estado(&mut tx, nom_c).as_deref(), None);
+    assert_eq!(estado(&mut tx, nom_d).as_deref(), Some("ACTIVO"));
+    assert_eq!(estado(&mut tx, nom_e).as_deref(), Some("ACTIVO"));
+
+    let filas = fetch_nominas_reporte(&mut tx, AlcanceNominas::Revision(rev))
+        .expect("fetch_nominas_reporte");
+    assert_eq!(filas.len(), 4, "deben mostrarse 4 nóminas en el reporte");
+
+    let fila_a = filas.iter().find(|f| f.id_empleado == emp_a).expect("emp_a sin cédula debe aparecer");
+    assert_eq!(fila_a.dias_cedula, 0.0);
+
+    let fila_b = filas.iter().find(|f| f.id_empleado == emp_b).expect("emp_b con cédula debe aparecer");
+    assert_eq!(fila_b.dias_cedula, 15.0);
+
+    assert!(filas.iter().all(|f| f.id_empleado != emp_c), "emp_c fuera de periodo no debe aparecer");
+
+    let fila_d = filas.iter().find(|f| f.id_empleado == emp_d).expect("emp_d en obra con fecha_fin NULL debe aparecer");
+    assert_eq!(fila_d.dias_cedula, 0.0);
+
+    let fila_e = filas.iter().find(|f| f.id_empleado == emp_e).expect("emp_e solo con fecha_pago debe aparecer");
+    assert_eq!(fila_e.dias_cedula, 0.0);
 
     tx.rollback().unwrap();
 }

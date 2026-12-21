@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rand::RngCore;
+use chacha20poly1305::XChaCha20Poly1305;
+use rand::TryRng;
 
 use crate::crypto::Llave;
 use crate::Resultado;
@@ -106,9 +106,9 @@ fn rotar(ruta: &Path) -> std::io::Result<()> {
 
 fn cifrar_marco(llave: &Llave, texto: &[u8]) -> Vec<u8> {
     let mut nonce = [0u8; 24];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    rand::rngs::SysRng.try_fill_bytes(&mut nonce).expect("entropía del sistema");
     let ct = XChaCha20Poly1305::new(llave.bytes().into())
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: texto, aad: AAD })
+        .encrypt((&nonce).into(), Payload { msg: texto, aad: AAD })
         .expect("cifrado en memoria");
     let mut v = Vec::with_capacity(4 + 24 + ct.len());
     v.extend_from_slice(&((24 + ct.len()) as u32).to_le_bytes());
@@ -136,7 +136,8 @@ pub fn leer(ruta: &Path, llave_logs: &Llave) -> Resultado<(Vec<String>, usize)> 
             break;
         }
         let m = &datos[i + 4..i + 4 + n];
-        match aead.decrypt(XNonce::from_slice(&m[..24]), Payload { msg: &m[24..], aad: AAD }) {
+        let nonce: &[u8; 24] = m[..24].try_into().expect("longitud comprobada");
+        match aead.decrypt(nonce.into(), Payload { msg: &m[24..], aad: AAD }) {
             Ok(pt) => lineas.push(String::from_utf8_lossy(&pt).into_owned()),
             Err(_) => danados += 1,
         }
