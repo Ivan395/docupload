@@ -1727,22 +1727,24 @@ pub fn sync_and_load_reporte_data(
                 }
             }
             Err(e) => {
-                log::error!("Error reevaluando universo de la revisión: {}", e);
+                if e.contains("SOLO_LECTURA") {
+                    log::warn!("Revisión en solo lectura; se omite reevaluación de universo: {}", e);
+                } else {
+                    log::error!("Error reevaluando universo de la revisión: {}", e);
+                }
             }
         }
         Some(0)
     };
 
-    // 2. Consultar filas y opciones de obras en paralelo concurrente aprovechando el pool de conexiones
-    let (rows_res, obras_res, all_obras_res) = std::thread::scope(|s| {
-        let pool_ref1 = pool.clone();
+    // 2. Consultar filas primero (puede ejecutar auto-sincronización de cédulas faltantes en el universo)
+    // y luego cargar las obras en paralelo ya con el estado consistente en BD.
+    let rows_res = fetch_reporte_liquidaciones(&mut client, rev_uuid);
+
+    let (obras_res, all_obras_res) = std::thread::scope(|s| {
         let pool_ref2 = pool.clone();
         let pool_ref3 = pool.clone();
 
-        let h1 = s.spawn(move || {
-            let mut c = pool_ref1.get().map_err(|e| format!("Conexión pool: {}", e))?;
-            fetch_reporte_liquidaciones(&mut c, rev_uuid)
-        });
         let h2 = s.spawn(move || {
             let mut c = pool_ref2.get().map_err(|e| format!("Conexión pool: {}", e))?;
             fetch_obras_for_revision(&mut c, rev_uuid)
@@ -1752,7 +1754,7 @@ pub fn sync_and_load_reporte_data(
             fetch_all_obras_for_revision(&mut c, rev_uuid)
         });
 
-        (h1.join().unwrap(), h2.join().unwrap(), h3.join().unwrap())
+        (h2.join().unwrap(), h3.join().unwrap())
     });
 
     let rows = match rows_res {
@@ -1817,7 +1819,11 @@ pub fn sync_and_load_reporte_data(
     // 3. Obtener periodos únicos ordenados cronológicamente
     let mut periodos_map: std::collections::BTreeMap<(i16, u32), (String, usize)> = std::collections::BTreeMap::new();
     for r in &rows {
-        let m_num = month_to_num(&r.mes_periodo);
+        let m_num = if (1..=12).contains(&r.mes_periodo_int) {
+            r.mes_periodo_int as u32
+        } else {
+            month_to_num(&r.mes_periodo)
+        };
         let entry = periodos_map.entry((r.anio_periodo, m_num)).or_insert_with(|| (r.periodo_str.clone(), 0));
         entry.1 += 1;
     }

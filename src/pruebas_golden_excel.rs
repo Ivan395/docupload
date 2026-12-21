@@ -211,7 +211,10 @@ fn generar(path: &Path, meta: &ReporteFinalHeaderMeta, modo: ModoEntregable) -> 
 fn partes_xlsx(path: &Path) -> Vec<(String, String)> {
     let archivo = File::open(path).expect("el .xlsx generado debe poder abrirse");
     let mut zip = zip::ZipArchive::new(archivo).expect("el .xlsx debe ser un zip válido");
-    let nombres: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let nombres: Vec<String> = zip
+        .file_names()
+        .map(|r| r.expect("nombre de parte inválido en el xlsx").into_owned())
+        .collect();
     nombres
         .into_iter()
         .map(|nombre| {

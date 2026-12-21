@@ -17,7 +17,7 @@ install -m 0755 "$AQUI/instalar-dependencias.sh" "$SOPORTE/instalar-dependencias
 # lo sincroniza sin sesión iniciada. Si falla aquí, la crea el propio LaunchDaemon en su primera ejecución.
 "/Applications/DocUpload.app/Contents/MacOS/docu_ffacd" --preparar-maquina >/dev/null 2>&1 || true
 
-# Sincronización cada hora (LaunchDaemon).
+# Sincronización cada 5 minutos (LaunchDaemon).
 SYNC=/Library/LaunchDaemons/com.docuffacd.sync.plist
 install -m 0644 "$AQUI/com.docuffacd.sync.plist" "$SYNC"
 chown root:wheel "$SYNC"

@@ -11,7 +11,7 @@
 //!
 //! Solo se sale a la red aquí: el resto del programa trabaja con la base y la bóveda locales.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::aplicar::{aplicar_cambio, fusionar_local, marcar_bajada, tabla, upsert_fila};
 use crate::boveda::Boveda;
 use crate::esquema::{self, catalogo};
+use crate::fs_util::normalizar_clave_remota;
 use crate::remoto::AlmacenObjetos;
 use crate::valores::campos_hacia_pg;
 use crate::{BaseLocal, Error, Resultado};
@@ -160,7 +161,9 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
             let campos = match campos.as_deref().map(serde_json::from_str::<Value>) {
                 Some(Ok(v)) => campos_hacia_pg(t, &v),
                 Some(Err(err)) => return Err(Error::otro(format!("sync_salida {}: campos inválidos: {err}", e.seq))),
-                None => Value::Null,
+                // Un borrado no lleva campos: se manda un objeto vacío, no `null`. Con el JSON `null` el servidor
+                // anterior a 0.6.15 rechazaba todos los borrados («cannot delete from scalar»).
+                None => json!({}),
             };
             lote.push(json!({"tabla": e.tabla, "id": e.id.to_string(), "op": e.op, "campos": campos, "hlc": hlc}));
             desde = e.seq;
@@ -438,10 +441,14 @@ async fn registrar_archivo_referido(
         return Ok(());
     }
     let Some(c) = campos else { return Ok(()) };
-    let Some(llave) = c.get("rustfs_key").and_then(Value::as_str).filter(|s| !s.is_empty()) else { return Ok(()) };
+    let Some(llave_cruda) = c.get("rustfs_key").and_then(Value::as_str).filter(|s| !s.is_empty()) else { return Ok(()) };
+    let llave = normalizar_clave_remota(llave_cruda);
+    if llave.is_empty() {
+        return Ok(());
+    }
     let categoria = if tabla == "archivos_cedulas" { crate::boveda::CATEGORIA_CEDULAS } else { crate::boveda::CATEGORIA_ENTREGABLES };
-    let nombre = llave.rsplit('/').next().unwrap_or(llave);
-    crate::boveda::registrar_pendiente_bajada(&mut *con, llave, categoria, c.get("sha256").and_then(Value::as_str), nombre).await
+    let nombre = llave.rsplit('/').next().unwrap_or(&llave);
+    crate::boveda::registrar_pendiente_bajada(&mut *con, &llave, categoria, c.get("sha256").and_then(Value::as_str), nombre).await
 }
 
 // ---------------------------------------------------------------------------
@@ -460,7 +467,7 @@ fn categoria_de(llave: &str) -> &'static str {
     }
 }
 
-async fn sincronizar_archivos(
+pub async fn sincronizar_archivos(
     base: &BaseLocal,
     almacen: Arc<dyn AlmacenObjetos>,
     boveda: &Boveda,
@@ -474,20 +481,38 @@ async fn sincronizar_archivos(
     .fetch_all(&base.lectura)
     .await?;
     for f in a_papelera {
-        let (id, destino, origen, presente): (Uuid, String, Option<String>, bool) =
+        let (id, destino_crudo, origen_crudo, presente): (Uuid, String, Option<String>, bool) =
             (f.try_get(0)?, f.try_get(1)?, f.try_get(2)?, f.try_get(3)?);
-        let origen = origen.unwrap_or_default();
+        let origen_crudo = origen_crudo.unwrap_or_default();
+        let origen = normalizar_clave_remota(&origen_crudo);
+        let destino = normalizar_clave_remota(&destino_crudo);
         let a = almacen.clone();
         let (o2, d2) = (origen.clone(), destino.clone());
-        let mut res = tokio::task::spawn_blocking(move || if o2.is_empty() { Err(Error::otro("sin origen")) } else { a.mover(&o2, &d2) })
-            .await
-            .map_err(|e| Error::otro(e.to_string()))?;
-        if res.is_err() && presente {
-            // Nunca llegó a RustFS (o ya no está en su lugar): se sube la copia local directo a la papelera.
+        let mut res = tokio::task::spawn_blocking(move || {
+            if o2.is_empty() || d2.is_empty() {
+                Err(Error::otro("sin origen o destino para papelera"))
+            } else {
+                a.mover(&o2, &d2)
+            }
+        })
+        .await
+        .map_err(|e| Error::otro(e.to_string()))?;
+        if res.is_err() && presente && !destino.is_empty() {
+            // Si mover falló (p. ej. el objeto nunca se subió a RustFS o falló el borrado remoto),
+            // subir la copia local a la papelera y exigir que el origen quede eliminado en RustFS
+            // antes de marcar SINCRONIZADO (HTTP 404 en borrar se trata como Ok).
             let datos = boveda.leer_bytes(&id)?.to_vec();
             let a = almacen.clone();
-            let d2 = destino.clone();
-            res = tokio::task::spawn_blocking(move || a.subir(&d2, &datos)).await.map_err(|e| Error::otro(e.to_string()))?;
+            let (o3, d3) = (origen.clone(), destino.clone());
+            res = tokio::task::spawn_blocking(move || {
+                a.subir(&d3, &datos)?;
+                if !o3.is_empty() {
+                    a.borrar(&o3)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| Error::otro(e.to_string()))?;
         }
         marcar_archivo(base, &id, res.as_ref().err(), "SINCRONIZADO").await?;
         if res.is_ok() { r.archivos_retirados += 1 } else { r.archivos_con_error += 1 }
@@ -496,9 +521,19 @@ async fn sincronizar_archivos(
         .fetch_all(&base.lectura)
         .await?;
     for f in a_borrar {
-        let (id, llave): (Uuid, String) = (f.try_get(0)?, f.try_get(1)?);
+        let (id, llave_cruda): (Uuid, String) = (f.try_get(0)?, f.try_get(1)?);
+        let llave = normalizar_clave_remota(&llave_cruda);
         let a = almacen.clone();
-        let res = tokio::task::spawn_blocking(move || a.borrar(&llave)).await.map_err(|e| Error::otro(e.to_string()))?;
+        let llave_alt = if llave_cruda != llave && !llave_cruda.is_empty() { Some(llave_cruda) } else { None };
+        let res = tokio::task::spawn_blocking(move || {
+            a.borrar(&llave)?;
+            if let Some(alt) = llave_alt {
+                let _ = a.borrar(&alt);
+            }
+            Ok::<(), Error>(())
+        })
+        .await
+        .map_err(|e| Error::otro(e.to_string()))?;
         match res {
             Ok(()) => {
                 sqlx::query("DELETE FROM vault_objects WHERE id = ?").bind(id).execute(&base.escritura).await?;
@@ -518,9 +553,10 @@ async fn sincronizar_archivos(
         .await?;
     for f in pendientes {
         let (id, llave): (Uuid, String) = (f.try_get(0)?, f.try_get(1)?);
+        let llave_norm = normalizar_clave_remota(&llave);
         let datos = boveda.leer_bytes(&id)?;
         let a = almacen.clone();
-        let (l2, d2) = (llave.clone(), datos.to_vec());
+        let (l2, d2) = (llave_norm, datos.to_vec());
         let res = tokio::task::spawn_blocking(move || a.subir(&l2, &d2)).await.map_err(|e| Error::otro(e.to_string()))?;
         marcar_archivo(base, &id, res.as_ref().err(), "SINCRONIZADO").await?;
         if res.is_ok() { r.archivos_subidos += 1 } else { r.archivos_con_error += 1 }
@@ -528,11 +564,45 @@ async fn sincronizar_archivos(
 
     // 2. Todo lo que hay en RustFS y aún no está registrado en este equipo queda pendiente de bajar.
     let a = almacen.clone();
-    let remotos = tokio::task::spawn_blocking(move || a.listar()).await.map_err(|e| Error::otro(e.to_string()))??;
-    let conocidos: BTreeSet<String> =
-        sqlx::query_scalar::<_, String>("SELECT s3_key FROM vault_objects").fetch_all(&base.lectura).await?.into_iter().collect();
-    let remotos: BTreeSet<String> = remotos.into_iter().filter(|k| !crate::boveda::llave_ignorada(k)).collect();
-    for llave in remotos.iter().filter(|k| !conocidos.contains(*k)) {
+    let remotos_crudos = tokio::task::spawn_blocking(move || a.listar()).await.map_err(|e| Error::otro(e.to_string()))??;
+    let filas_locales: Vec<(String, Option<String>, String)> =
+        sqlx::query_as("SELECT s3_key, trash_s3_key, sync_state FROM vault_objects")
+            .fetch_all(&base.lectura)
+            .await?;
+    let mut conocidos: BTreeSet<String> = BTreeSet::new();
+    let mut en_retiro: BTreeSet<String> = BTreeSet::new();
+    for (s3_key, trash_key, sync_state) in filas_locales {
+        let k_norm = normalizar_clave_remota(&s3_key);
+        let retiro = sync_state == "PENDIENTE_TRASH" || sync_state == "PENDIENTE_BORRADO";
+        if !k_norm.is_empty() {
+            conocidos.insert(k_norm.clone());
+            if retiro {
+                en_retiro.insert(k_norm);
+            }
+        }
+        if let Some(tk) = trash_key.filter(|s| !s.is_empty()) {
+            let tk_norm = normalizar_clave_remota(&tk);
+            if !tk_norm.is_empty() {
+                conocidos.insert(tk_norm.clone());
+                if retiro {
+                    en_retiro.insert(tk_norm);
+                }
+            }
+        }
+    }
+    let mut remotos_map: BTreeMap<String, String> = BTreeMap::new();
+    for cruda in remotos_crudos {
+        if crate::boveda::llave_ignorada(&cruda) {
+            continue;
+        }
+        let norm = normalizar_clave_remota(&cruda);
+        if norm.is_empty() || crate::boveda::llave_ignorada(&norm) {
+            continue;
+        }
+        remotos_map.entry(norm).or_insert(cruda);
+    }
+    let remotos: BTreeSet<String> = remotos_map.keys().cloned().collect();
+    for llave in remotos.iter().filter(|k| !conocidos.contains(*k) && !en_retiro.contains(*k)) {
         let nombre = llave.rsplit('/').next().unwrap_or(llave).to_string();
         crate::boveda::registrar_pendiente_bajada(&base.escritura, llave, categoria_de(llave), None, &nombre).await?;
     }
@@ -544,10 +614,11 @@ async fn sincronizar_archivos(
         .await?;
     for f in sincronizados {
         let (id, llave): (Uuid, String) = (f.try_get(0)?, f.try_get(1)?);
-        if remotos.contains(&llave) || crate::boveda::llave_ignorada(&llave) {
+        let llave_norm = normalizar_clave_remota(&llave);
+        if remotos.contains(&llave_norm) || crate::boveda::llave_ignorada(&llave_norm) {
             continue;
         }
-        let mut destino = crate::boveda::llave_papelera(&llave);
+        let mut destino = crate::boveda::llave_papelera(&llave_norm);
         if conocidos.contains(&destino) {
             destino = format!("{destino}~{}", id.simple());
         }
@@ -568,7 +639,8 @@ async fn sincronizar_archivos(
             .fetch_all(&base.lectura)
             .await?;
     for (id, llave) in por_bajar_ausentes {
-        if !remotos.contains(&llave) {
+        let llave_norm = normalizar_clave_remota(&llave);
+        if !remotos.contains(&llave_norm) {
             sqlx::query("DELETE FROM vault_objects WHERE id = ?").bind(id).execute(&base.escritura).await?;
             r.archivos_retirados_remotos += 1;
         }
@@ -580,9 +652,25 @@ async fn sincronizar_archivos(
         .await?;
     for f in por_bajar {
         let (id, llave, sha): (Uuid, String, String) = (f.try_get(0)?, f.try_get(1)?, f.try_get(2)?);
+        let llave_norm = normalizar_clave_remota(&llave);
+        let llave_cruda_remota = remotos_map.get(&llave_norm).cloned();
         let a = almacen.clone();
-        let l2 = llave.clone();
-        let datos = match tokio::task::spawn_blocking(move || a.bajar(&l2)).await.map_err(|e| Error::otro(e.to_string()))? {
+        let l2 = llave_norm.clone();
+        let datos = match tokio::task::spawn_blocking(move || {
+            match a.bajar(&l2) {
+                Ok(d) => Ok(d),
+                Err(err) => {
+                    if let Some(cruda) = llave_cruda_remota.filter(|c| c != &l2) {
+                        a.bajar(&cruda)
+                    } else {
+                        Err(err)
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|e| Error::otro(e.to_string()))?
+        {
             Ok(d) => d,
             Err(e) => {
                 log::warn!("sync: no se pudo bajar '{llave}': {e}");
@@ -749,6 +837,81 @@ mod tests {
         b.cerrar().await;
     }
 
+    /// Borrar un objeto localmente (`.enc` ya eliminado y marcado `PENDIENTE_BORRADO`) lo elimina en RustFS,
+    /// limpia su fila en `vault_objects` y una sincronización posterior NO lo resucita.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pendiente_borrado_no_resucita_tras_resync() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, bov) = base_con_esquema(&d.path().join("eq")).await;
+        let mem = Arc::new(AlmacenMemoria::default());
+        let almacen: Arc<dyn AlmacenObjetos> = mem.clone();
+        let k = "CLIENTE/RP/REV1/Cedulas_de_cuotas/enero.pdf";
+        let g = crate::boveda::registrar_nuevo(&base, &bov, k, crate::boveda::CATEGORIA_CEDULAS, "enero.pdf", &b"%PDF"[..])
+            .await
+            .unwrap();
+
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&base, almacen.clone(), &bov, &mut r).await.unwrap();
+        assert_eq!(r.archivos_subidos, 1);
+        assert!(mem.bajar(k).is_ok());
+
+        // Simular borrado definitivo local: se elimina el `.enc` y se marca PENDIENTE_BORRADO.
+        bov.eliminar(&g.id).unwrap();
+        assert!(!bov.existe(&g.id));
+        sqlx::query("UPDATE vault_objects SET estado = 'ELIMINADO', sync_state = 'PENDIENTE_BORRADO', local_present = 0 WHERE id = ?")
+            .bind(g.id)
+            .execute(&base.escritura)
+            .await
+            .unwrap();
+
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&base, almacen.clone(), &bov, &mut r).await.unwrap();
+        assert_eq!((r.archivos_retirados, r.archivos_con_error, r.archivos_bajados), (1, 0, 0));
+        assert!(mem.bajar(k).is_err());
+        assert!(estado_archivo(&base, k).await.is_none());
+
+        // Un segundo ciclo no resucita el archivo.
+        let mut r2 = ResumenSync::default();
+        sincronizar_archivos(&base, almacen.clone(), &bov, &mut r2).await.unwrap();
+        assert_eq!((r2.archivos_bajados, r2.archivos_subidos, r2.archivos_con_error), (0, 0, 0));
+        assert!(estado_archivo(&base, k).await.is_none());
+        base.cerrar().await;
+    }
+
+    /// Claves con `\` o acentos en NFD se normalizan a `/` + NFC sin descargas duplicadas.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn claves_nfd_y_backslash_se_normalizan_sin_duplicar() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, bov) = base_con_esquema(&d.path().join("eq")).await;
+        let mem = Arc::new(AlmacenMemoria::default());
+        let almacen: Arc<dyn AlmacenObjetos> = mem.clone();
+
+        // El equipo ya tiene el archivo registrado y sincronizado con clave NFC + `/`.
+        let k_nfc = "CLIENTE/RP/REV1/Cedulas_de_cuotas/Cédula_enero.pdf";
+        crate::boveda::registrar_nuevo(&base, &bov, k_nfc, crate::boveda::CATEGORIA_CEDULAS, "Cédula_enero.pdf", &b"pdf1"[..])
+            .await
+            .unwrap();
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&base, almacen.clone(), &bov, &mut r).await.unwrap();
+        assert_eq!(r.archivos_subidos, 1);
+
+        // En RustFS aparece una variante con `\` y NFD para el mismo archivo, más un archivo nuevo con NFD + `\`.
+        let k_variante_nfd = "CLIENTE\\RP\\REV1\\Cedulas_de_cuotas\\Ce\u{0301}dula_enero.pdf";
+        mem.subir(k_variante_nfd, b"pdf1").unwrap();
+        let k_nuevo_nfd = "CLIENTE\\RP\\REV1\\Nominas\\No\u{0301}mina_feb.xml";
+        mem.subir(k_nuevo_nfd, b"<xml/>").unwrap();
+
+        let mut r2 = ResumenSync::default();
+        sincronizar_archivos(&base, almacen.clone(), &bov, &mut r2).await.unwrap();
+        // Solo baja el archivo verdaderamente nuevo; no duplica el ya sincronizado.
+        assert_eq!((r2.archivos_bajados, r2.archivos_con_error), (1, 0));
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vault_objects").fetch_one(&base.lectura).await.unwrap();
+        assert_eq!(total, 2);
+        let k_nuevo_nfc = "CLIENTE/RP/REV1/Nominas/Nómina_feb.xml";
+        assert_eq!(estado_archivo(&base, k_nuevo_nfc).await, Some(("ACTIVO".into(), "SINCRONIZADO".into())));
+        base.cerrar().await;
+    }
+
     /// Dos equipos contra un PostgreSQL desechable con `05_funciones_sync.sql` aplicado:
     /// `DOCU_PRUEBA_PG_URL_A=postgres://analista_banana:…@127.0.0.1:55439/firma_fiscal_acd \
     ///  DOCU_PRUEBA_PG_URL_B=postgres://analista_arturo:…@127.0.0.1:55439/firma_fiscal_acd \
@@ -855,6 +1018,31 @@ mod tests {
         // Un segundo ciclo sin cambios no mueve nada.
         let rb2 = sincronizar(&b, &pg_b, almacen.clone(), &bov_b).await.unwrap();
         assert_eq!((rb2.subidos, rb2.archivos_bajados, rb2.archivos_subidos), (0, 0, 0), "{}", rb2.texto());
+
+        // Un borrado en A llega al servidor y desaparece en B (antes el servidor rechazaba todos los borrados con
+        // «cannot delete from scalar» porque el lote llevaba `"campos": null`).
+        sqlx::query("DELETE FROM clientes WHERE id = ?").bind(id_a).execute(&a.escritura).await.unwrap();
+        let ra3 = sincronizar(&a, &pg_a, almacen.clone(), &bov_a).await.unwrap();
+        assert_eq!((ra3.subidos, ra3.con_error), (1, 0), "{}", ra3.texto());
+        let en_servidor: i64 = sqlx::query_scalar("SELECT count(*) FROM public.clientes WHERE id = $1")
+            .bind(id_a)
+            .fetch_one(&pg_a)
+            .await
+            .unwrap();
+        assert_eq!(en_servidor, 0, "el servidor aplicó el borrado");
+        sincronizar(&b, &pg_b, almacen.clone(), &bov_b).await.unwrap();
+        assert!(cliente_por_rfc(&b, &rfc).await.is_empty(), "B recibe el borrado");
+        // Un equipo con v0.6.14 todavía manda `"campos": null`: el servidor lo acepta (aquí, idempotente).
+        let disp_a = dispositivo(&a).await.unwrap();
+        let viejo = json!([{"tabla": "clientes", "id": id_a.to_string(), "op": "DELETE", "campos": null,
+                            "hlc": format!("{:015}-{}", chrono::Utc::now().timestamp_millis(), disp_a.simple())}]);
+        let resp: Value = sqlx::query_scalar("SELECT public.sync_aplicar_lote($1, $2)")
+            .bind(disp_a)
+            .bind(Json(viejo))
+            .fetch_one(&pg_a)
+            .await
+            .unwrap();
+        assert_eq!(resp["resultados"][0]["estado"], "aplicado", "{resp}");
         for base in [a, b] {
             base.cerrar().await;
         }

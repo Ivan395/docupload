@@ -433,12 +433,15 @@ pub fn load_nominas_upload_stats(
         d.set_nominas_view_detalle_total_count(0);
         d.set_nominas_view_detalle_page_total(1);
         d.set_nominas_view_detalle_page_current(1);
+        d.set_nominas_view_detalle_page_start_row(0);
+        d.set_nominas_view_detalle_page_end_row(0);
         d.set_nominas_view_total_trabajadores_str("0".into());
         d.set_nominas_view_total_dias_str("0".into());
         d.set_nominas_view_total_percepciones_str("$0.00".into());
         d.set_nominas_view_extracted_count_str("0 Nóminas Extraídas".into());
         d.set_nominas_view_total_empleados_unicos(0);
         d.set_nominas_view_mes_stats(ModelRc::new(VecModel::from(Vec::new())));
+        limpiar_resumen_ui(&d);
         return Ok(());
     }
 
@@ -949,11 +952,270 @@ fn modelo<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(v))
 }
 
+/// Limpia todas las propiedades del panel de resumen en la interfaz.
+fn limpiar_resumen_ui(d: &AppData) {
+    d.set_nominas_resumen_banner("".into());
+    d.set_nominas_resumen_banner_tipo(0);
+    d.set_nominas_resumen_sin_cedula_count(0);
+    d.set_nominas_resumen_sin_cedula_detalle("".into());
+    d.set_nominas_resumen_sin_cedula_revision("".into());
+    d.set_nominas_resumen_comparativa_tarjetas(modelo(Vec::new()));
+    d.set_nominas_resumen_comparativa_filas(modelo(Vec::new()));
+    d.set_nominas_resumen_solo_nomina_filas(modelo(Vec::new()));
+    d.set_nominas_resumen_tarjetas(modelo(Vec::new()));
+    d.set_nominas_resumen_tarjetas_2(modelo(Vec::new()));
+    d.set_nominas_resumen_por_mes(modelo(Vec::new()));
+    d.set_nominas_resumen_por_trabajador(modelo(Vec::new()));
+    d.set_nominas_resumen_cedula_mes(modelo(Vec::new()));
+    d.set_nominas_resumen_cedula_trabajador(modelo(Vec::new()));
+    d.set_nominas_resumen_cedula_nota("".into());
+    d.set_nominas_resumen_tipos(modelo(Vec::new()));
+    d.set_nominas_resumen_periodicidades(modelo(Vec::new()));
+}
+
+/// Construye las tarjetas y filas del desglose comparativo Cédulas vs Nóminas y la lista
+/// detallada de empleados que están en nóminas pero NO figuran en cédulas.
+fn comparativa_cedulas_vs_nominas(
+    r: &ResumenCargaNominas,
+) -> (
+    i32,
+    String,
+    String,
+    Vec<TarjetaResumenNomina>,
+    Vec<FilaResumen>,
+    Vec<FilaResumen>,
+) {
+    let g = &r.general;
+    let v = &r.revision;
+    let con_rev = r.periodo_revision.is_some();
+    let rev = |texto: String| if con_rev { texto } else { String::new() };
+
+    let sin_cedula_count = g.trabajadores_solo_nomina as i32;
+    let sin_cedula_detalle = if g.trabajadores == 0 {
+        "No hay trabajadores con nóminas cargadas.".to_string()
+    } else if g.trabajadores_en_cedulas == 0 {
+        format!(
+            "No hay cédulas cargadas para este registro patronal; los {} trabajador(es) con nómina ({} días · {}) no tienen respaldo en cédulas.",
+            g.trabajadores,
+            fmt_dias(g.dias_pagados_solo_nomina),
+            fmt_money(g.percepciones_solo_nomina),
+        )
+    } else if g.trabajadores_solo_nomina == 0 {
+        format!(
+            "Todos los {} trabajador(es) con nómina figuran también en las cédulas de cuotas.",
+            g.trabajadores
+        )
+    } else {
+        let pct = (g.trabajadores_solo_nomina as f64 / g.trabajadores as f64) * 100.0;
+        format!(
+            "{} de {} trabajador(es) en nóminas ({:.1}%) no aparecen en cédulas · {} días pagados · {} en percepciones.",
+            g.trabajadores_solo_nomina,
+            g.trabajadores,
+            pct,
+            fmt_dias(g.dias_pagados_solo_nomina),
+            fmt_money(g.percepciones_solo_nomina),
+        )
+    };
+
+    let sin_cedula_revision = rev(format!(
+        "En la revisión: {} empleado(s) en nóminas sin cédula (de {} en nóminas; {} coinciden, {} solo en cédulas)",
+        v.trabajadores_solo_nomina,
+        v.trabajadores,
+        v.trabajadores_en_ambos,
+        v.trabajadores_solo_cedula,
+    ));
+
+    let tarjetas = vec![
+        tarjeta(
+            "COINCIDENCIAS (EN AMBOS)",
+            "✓",
+            format!("{} empleado(s)", g.trabajadores_en_ambos),
+            format!(
+                "{} días pagados · {}",
+                fmt_dias(g.dias_pagados_en_ambos),
+                fmt_money(g.percepciones_en_ambos)
+            ),
+            rev(format!(
+                "En la revisión: {} empleado(s) · {} días",
+                v.trabajadores_en_ambos,
+                fmt_dias(v.dias_pagados_en_ambos)
+            )),
+        ),
+        tarjeta(
+            "SOLO EN NÓMINAS (NO EN CÉDULAS)",
+            "⚠",
+            format!("{} empleado(s)", g.trabajadores_solo_nomina),
+            format!(
+                "{} días pagados · {}",
+                fmt_dias(g.dias_pagados_solo_nomina),
+                fmt_money(g.percepciones_solo_nomina)
+            ),
+            rev(format!(
+                "En la revisión: {} empleado(s) · {} días",
+                v.trabajadores_solo_nomina,
+                fmt_dias(v.dias_pagados_solo_nomina)
+            )),
+        ),
+        tarjeta(
+            "SOLO EN CÉDULAS (SIN NÓMINA)",
+            "📋",
+            format!("{} empleado(s)", g.trabajadores_solo_cedula),
+            format!("De {} trabajador(es) único(s) en cédulas", g.trabajadores_en_cedulas),
+            rev(format!(
+                "En la revisión: {} empleado(s) (de {} en cédulas)",
+                v.trabajadores_solo_cedula,
+                v.trabajadores_en_cedulas
+            )),
+        ),
+    ];
+
+    let dias_solo_cedula: f64 = r
+        .por_trabajador
+        .iter()
+        .filter(|t| t.solo_en_cedula)
+        .map(|t| t.dias_cedula)
+        .sum();
+    let tono_alerta = |n: usize| if n > 0 { TONO_ROJO } else { TONO_TENUE };
+
+    let mut filas_comp = vec![
+        fila(
+            vec![
+                "Empleados únicos".to_string(),
+                g.trabajadores_en_cedulas.to_string(),
+                g.trabajadores.to_string(),
+                g.trabajadores_en_ambos.to_string(),
+                g.trabajadores_solo_cedula.to_string(),
+                g.trabajadores_solo_nomina.to_string(),
+            ],
+            vec![
+                TONO_NORMAL,
+                TONO_NORMAL,
+                TONO_NORMAL,
+                if g.trabajadores_en_ambos > 0 { TONO_VERDE } else { TONO_TENUE },
+                tono_alerta(g.trabajadores_solo_cedula),
+                tono_alerta(g.trabajadores_solo_nomina),
+            ],
+            false,
+        ),
+        fila(
+            vec![
+                "Días totales".to_string(),
+                fmt_dias(g.dias_cedula),
+                fmt_dias(g.dias_pagados),
+                fmt_dias(g.dias_pagados_en_ambos),
+                fmt_dias(dias_solo_cedula),
+                fmt_dias(g.dias_pagados_solo_nomina),
+            ],
+            vec![
+                TONO_NORMAL,
+                TONO_NORMAL,
+                TONO_NORMAL,
+                if g.dias_pagados_en_ambos > 0.0 { TONO_VERDE } else { TONO_TENUE },
+                if dias_solo_cedula > 0.0 { TONO_ROJO } else { TONO_TENUE },
+                if g.dias_pagados_solo_nomina > 0.0 { TONO_ROJO } else { TONO_TENUE },
+            ],
+            false,
+        ),
+        fila(
+            vec![
+                "Percepciones".to_string(),
+                "-".to_string(),
+                fmt_money(g.percepciones),
+                fmt_money(g.percepciones_en_ambos),
+                "-".to_string(),
+                fmt_money(g.percepciones_solo_nomina),
+            ],
+            vec![
+                TONO_NORMAL,
+                TONO_TENUE,
+                TONO_NORMAL,
+                if g.percepciones_en_ambos > 0.0 { TONO_VERDE } else { TONO_TENUE },
+                TONO_TENUE,
+                if g.percepciones_solo_nomina > 0.0 { TONO_ROJO } else { TONO_TENUE },
+            ],
+            false,
+        ),
+    ];
+
+    if con_rev {
+        filas_comp.push(fila(
+            vec![
+                "Empleados (periodo revisión)".to_string(),
+                v.trabajadores_en_cedulas.to_string(),
+                v.trabajadores.to_string(),
+                v.trabajadores_en_ambos.to_string(),
+                v.trabajadores_solo_cedula.to_string(),
+                v.trabajadores_solo_nomina.to_string(),
+            ],
+            vec![
+                TONO_NORMAL,
+                TONO_NORMAL,
+                TONO_NORMAL,
+                if v.trabajadores_en_ambos > 0 { TONO_VERDE } else { TONO_TENUE },
+                tono_alerta(v.trabajadores_solo_cedula),
+                tono_alerta(v.trabajadores_solo_nomina),
+            ],
+            true,
+        ));
+    }
+
+    let mut solo_nomina: Vec<&crate::nominas_resumen::FilaTrabajador> = r
+        .por_trabajador
+        .iter()
+        .filter(|t| t.solo_en_nomina)
+        .collect();
+    solo_nomina.sort_by(|a, b| {
+        b.percepciones
+            .total_cmp(&a.percepciones)
+            .then_with(|| a.nombre.cmp(&b.nombre))
+    });
+    let filas_solo_nomina: Vec<FilaResumen> = solo_nomina
+        .into_iter()
+        .map(|t| {
+            fila(
+                vec![
+                    t.nombre.to_uppercase(),
+                    t.nss.clone(),
+                    t.nominas.to_string(),
+                    fmt_dias(t.dias_pagados),
+                    fmt_money(t.percepciones),
+                ],
+                vec![TONO_NORMAL, TONO_NORMAL, TONO_NORMAL, TONO_ROJO, TONO_ROJO],
+                t.en_revision,
+            )
+        })
+        .collect();
+
+    (
+        sin_cedula_count,
+        sin_cedula_detalle,
+        sin_cedula_revision,
+        tarjetas,
+        filas_comp,
+        filas_solo_nomina,
+    )
+}
+
 /// Publica en la interfaz el resumen de la carga.
 pub(crate) fn publicar_resumen(d: &AppData, r: &ResumenCargaNominas, ctx: Option<&ContextoCargaNominas>) {
     let (banner, tipo) = banner_resumen(ctx, r.periodo_revision);
     d.set_nominas_resumen_banner(banner.into());
     d.set_nominas_resumen_banner_tipo(tipo);
+
+    let (
+        sin_cedula_count,
+        sin_cedula_detalle,
+        sin_cedula_revision,
+        comp_tarjetas,
+        comp_filas,
+        solo_nomina_filas,
+    ) = comparativa_cedulas_vs_nominas(r);
+    d.set_nominas_resumen_sin_cedula_count(sin_cedula_count);
+    d.set_nominas_resumen_sin_cedula_detalle(sin_cedula_detalle.into());
+    d.set_nominas_resumen_sin_cedula_revision(sin_cedula_revision.into());
+    d.set_nominas_resumen_comparativa_tarjetas(modelo(comp_tarjetas));
+    d.set_nominas_resumen_comparativa_filas(modelo(comp_filas));
+    d.set_nominas_resumen_solo_nomina_filas(modelo(solo_nomina_filas));
 
     let (fila1, fila2) = tarjetas_resumen(r);
     d.set_nominas_resumen_tarjetas(modelo(fila1));
@@ -1145,13 +1407,12 @@ pub fn wire_nominas_upload_callbacks(
                 &paths, &temp_excel, &temp_dir, progress_cb, destino, rfc_arg, rp_arg, Some(&revisor),
             );
 
-            // Subida a RustFS de los archivos originales, conservando
-            // la ruta relativa con la que se cargaron
-            // (carpeta_padre/sub_carpeta/.../archivo.xml).
+            // Subida a RustFS de los archivos originales, únicamente si el guardado en BD fue exitoso
+            // (no se suben lotes fallidos).
             let rustfs_ok;
             let rustfs_err;
             match res {
-                Ok(ref r) if r.valid_count > 0 => {
+                Ok(ref r) if r.valid_count > 0 && r.error_guardado.is_none() => {
                     let (ok, err) = upload_nominas_to_rustfs(
                         &paths,
                         &rustfs_cliente,
@@ -1171,8 +1432,8 @@ pub fn wire_nominas_upload_callbacks(
             // (`reportes_nominas`) de TODAS sus revisiones. Inserta las nuevas y marca como
             // FUERA_ALCANCE las que ya no corresponden. No borra nada.
             let copy_msg: Option<String> = match res {
-                Ok(ref r) if r.valid_count > 0 => {
-                    if let Some(ref pool) = pool_w {
+                Ok(ref r) if r.valid_count > 0 && r.error_guardado.is_none() => {
+                    let msg = if let Some(ref pool) = pool_w {
                         if let Ok(mut client) = pool.get() {
                             match crate::db::nominas_reporte::sync_reportes_nominas_registro_patronal(&mut client, rp_id_w) {
                                 Ok(resumen) => Some(format!(
@@ -1189,7 +1450,9 @@ pub fn wire_nominas_upload_callbacks(
                         }
                     } else {
                         Some("Base de datos no disponible para el reporte.".to_string())
-                    }
+                    };
+                    crate::sync_local::notificar_cambios_locales();
+                    msg
                 }
                 _ => None,
             };
@@ -1470,7 +1733,8 @@ pub fn wire_nominas_upload_callbacks(
         }
     });
 
-    // "Borrar Todo": abre el modal de confirmación con el conteo de la revisión seleccionada
+    // "Borrar Todo": abre el modal de confirmación con el conteo real de TODAS las nóminas del Registro Patronal
+    // (funciona tanto a nivel Revisión como a nivel Registro Patronal).
     let ui_weak = main_window.as_weak();
     let pool_solicitar = db_pool.clone();
     let s_sol = session.clone();
@@ -1478,36 +1742,47 @@ pub fn wire_nominas_upload_callbacks(
         let Some(win) = ui_weak.upgrade() else { return };
         let d = win.global::<AppData>();
 
-        // Borrar es por revisión: solo disponible si la carga se abrió desde una revisión.
-        let ctx = s_sol.lock().unwrap_or_else(|e| e.into_inner()).contexto.clone();
-        let Some((id_revision, revision_nombre)) = ctx.and_then(|c| c.id_revision.map(|rev| (rev, c.revision_nombre))) else {
-            show_toast_message(&win, "Para borrar nóminas, entra a la carga desde una revisión (Registros de Obras).");
+        let ctx = s_sol
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contexto
+            .clone()
+            .or_else(|| contexto_desde_app(&d, false));
+        let Some(ctx) = ctx else {
+            show_toast_message(&win, "Selecciona un Registro Patronal antes de borrar sus nóminas.");
             return;
         };
+        let id_rp = ctx.id_registro_patronal;
+        let rp_registro = ctx.rp_registro.clone();
 
         let conteo = match pool_solicitar.as_ref().map(|p| p.get()) {
-            Some(Ok(mut client)) => crate::db::contar_nominas_de_revision(&mut client, id_revision),
+            Some(Ok(mut client)) => crate::db::contar_nominas_de_registro_patronal(&mut client, id_rp)
+                .map_err(|e| e.to_string()),
             _ => Err("Sin conexión a la base de datos.".to_string()),
         };
 
         match conteo {
             Ok(c) if c.nominas == 0 && c.reportes == 0 => {
-                show_toast_message(&win, "La revisión seleccionada no tiene nóminas cargadas.");
+                show_toast_message(&win, "El registro patronal seleccionado no tiene nóminas cargadas.");
                 return;
             }
             Ok(c) => {
                 d.set_delete_nominas_resumen(
                     format!(
-                        "Revisión {}: {} nómina(s) y {} fila(s) del reporte de nóminas. Los archivos de RustFS de esta revisión se moverán a Trash.",
-                        revision_nombre, c.nominas, c.reportes
+                        "Registro Patronal {}: {} nómina(s) y {} fila(s) en reportes de nóminas (todas sus revisiones). Se limpiará en local y se sincronizará con PostgreSQL y RustFS en segundo plano.",
+                        rp_registro, c.nominas, c.reportes
                     )
                     .into(),
                 );
             }
             Err(e) => {
-                log::warn!("No se pudo contar las nóminas de la revisión: {}", e);
+                log::warn!("No se pudo contar las nóminas del registro patronal: {}", e);
                 d.set_delete_nominas_resumen(
-                    "No se pudo contar las nóminas de la revisión; se borrarán solo las de la revisión seleccionada.".into(),
+                    format!(
+                        "No se pudo obtener el conteo exacto; se borrarán todas las nóminas del Registro Patronal {} en local y en segundo plano en PostgreSQL y RustFS.",
+                        rp_registro
+                    )
+                    .into(),
                 );
             }
         }
@@ -1522,7 +1797,7 @@ pub fn wire_nominas_upload_callbacks(
         win.global::<AppData>().set_show_delete_all_nominas_modal(false);
     });
 
-    // Confirmar borrado de las nóminas de la revisión seleccionada en BD
+    // Confirmar borrado unificado de TODAS las nóminas del Registro Patronal con barra de progreso por etapas
     let ui_weak = main_window.as_weak();
     let pool_del = db_pool.clone();
     let s_del = session.clone();
@@ -1530,88 +1805,101 @@ pub fn wire_nominas_upload_callbacks(
         let Some(win) = ui_weak.upgrade() else { return };
         let d = win.global::<AppData>();
 
-        let ctx = s_del.lock().unwrap_or_else(|e| e.into_inner()).contexto.clone();
+        let ctx = s_del
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contexto
+            .clone()
+            .or_else(|| contexto_desde_app(&d, false));
         let Some(ctx) = ctx else {
-            show_toast_message(&win, "Para borrar nóminas, entra a la carga desde una revisión (Registros de Obras).");
-            return;
-        };
-        let Some(id_revision) = ctx.id_revision else {
-            show_toast_message(&win, "Para borrar nóminas, entra a la carga desde una revisión (Registros de Obras).");
+            show_toast_message(&win, "Selecciona un Registro Patronal antes de borrar sus nóminas.");
             return;
         };
         d.set_show_delete_all_nominas_modal(false);
 
-        // Contexto de RustFS para mover los archivos a Trash
+        let id_rp = ctx.id_registro_patronal;
         let rf_cliente = ctx.cliente_nombre.clone();
         let rf_rp = ctx.rp_registro.clone();
-        let rf_revision = ctx.revision_nombre.clone();
 
-        show_toast_message(&win, "Eliminando las nóminas de la revisión...");
-
-        let ui_w = ui_weak.clone();
         let session_w = s_del.clone();
         let pool_w = pool_del.clone();
+        let pool_ui = pool_del.clone();
 
-        std::thread::spawn(move || {
-            let mut deleted: u64 = 0;
-            let mut error_msg: Option<String> = None;
+        crate::operacion_ui::ejecutar_con_progreso(
+            &win,
+            "Eliminando nóminas",
+            "Eliminando nóminas en SQLite...",
+            move |progreso| -> Result<crate::db::ConteoNominasRevision, String> {
+                progreso.avanzar(0.20, "Eliminando nóminas, detalles y CFDIs en SQLite...");
+                let Some(ref pool) = pool_w else {
+                    return Err("Sin conexión a la base de datos.".to_string());
+                };
+                let mut client = pool
+                    .get()
+                    .map_err(|e| format!("Sin conexión a la base de datos: {}", e))?;
 
-            if let Some(ref pool) = pool_w {
-                match pool.get() {
-                    Ok(mut client) => {
-                        match crate::db::delete_nominas_de_revision(&mut client, id_revision) {
-                            Ok(n) => {
-                                deleted = n;
-                                log::info!("Borradas {} filas de nóminas de la revisión {}", n, id_revision);
-                            }
-                            Err(e) => {
-                                log::error!("Error al borrar nóminas: {}", e);
-                                error_msg = Some(format!("Error al borrar en base de datos: {}", e));
-                            }
-                        }
+                // Si devuelve Err (p. ej. SOLO_LECTURA), abortar sin tocar bóveda ni RustFS.
+                let conteo = crate::db::delete_nominas_de_registro_patronal(&mut client, id_rp)
+                    .map_err(|e| e.to_string())?;
+                log::info!(
+                    "Borradas {} nómina(s) y {} reporte(s) del registro patronal {}",
+                    conteo.nominas,
+                    conteo.reportes,
+                    id_rp
+                );
+
+                progreso.avanzar(0.55, "Limpiando bóveda local y programando borrado en RustFS...");
+                if !rf_cliente.is_empty() && !rf_rp.is_empty() {
+                    if let Err(e) = crate::rustfs::eliminar_objetos_rp_categoria(&rf_cliente, &rf_rp, "Nominas") {
+                        log::warn!("No se pudieron limpiar objetos de nóminas en bóveda/RustFS: {}", e);
                     }
-                    Err(_) => {
-                        error_msg = Some("Sin conexión a la base de datos.".to_string());
+                }
+
+                progreso.avanzar(0.85, "Encolando sincronización en segundo plano (PostgreSQL y RustFS)...");
+                crate::sync_local::notificar_cambios_locales();
+                progreso.avanzar(1.0, "Limpieza completada.");
+                Ok(conteo)
+            },
+            move |ui, res| match res {
+                Ok(conteo) => {
+                    {
+                        let mut st = session_w.lock().unwrap_or_else(|e| e.into_inner());
+                        st.staged_paths.clear();
+                        st.saved_count = 0;
+                        st.current_page = 0;
+                        st.search_query.clear();
                     }
+                    let app_data = ui.global::<AppData>();
+                    app_data.set_nominas_view_detalle_search("".into());
+                    app_data.set_nominas_view_files(ModelRc::new(VecModel::default()));
+                    app_data.set_nominas_view_files_count(0);
+                    app_data.set_nominas_view_total_size_str("0.0 MB".into());
+                    app_data.set_nominas_view_status_banner_text("Sin archivos en memoria temporal".into());
+                    app_data.set_revision_has_nominas(false);
+                    app_data.set_revision_has_all_data(false);
+                    if let Some(ref pool) = pool_ui {
+                        let _ = load_nominas_upload_stats(ui, pool, &session_w);
+                    } else {
+                        limpiar_resumen_ui(&app_data);
+                        app_data.set_nominas_view_state(0);
+                    }
+                    show_toast_message(
+                        ui,
+                        &format!(
+                            "Nóminas eliminadas de SQLite y bóveda local ({} nómina(s), {} reporte(s)). Borrado en PostgreSQL y RustFS en curso en segundo plano.",
+                            conteo.nominas, conteo.reportes
+                        ),
+                    );
                 }
-            } else {
-                error_msg = Some("Sin conexión a la base de datos.".to_string());
-            }
-
-            // Mover los archivos de RustFS a Trash (best-effort)
-            if error_msg.is_none() {
-                if let Err(e) = crate::rustfs::move_all_files_to_trash(
-                    &rf_cliente, &rf_rp, &rf_revision, "Nominas",
-                ) {
-                    log::warn!("No se pudieron mover archivos a Trash en RustFS: {}", e);
+                Err(e) => {
+                    crate::form_errors::mostrar_error_sistema(
+                        ui,
+                        "No se pudieron borrar las nóminas",
+                        &crate::form_errors::describir_error(&e),
+                    );
                 }
-            }
-
-            let ui_final = ui_w.clone();
-            let session_final = session_w.clone();
-            let pool_final = pool_w.clone();
-            let del_count = deleted;
-            let err_msg = error_msg;
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = ui_final.upgrade() else { return };
-                {
-                    let mut st = session_final.lock().unwrap_or_else(|e| e.into_inner());
-                    st.staged_paths.clear();
-                    st.saved_count = 0;
-                    st.current_page = 0;
-                }
-                if let Some(ref pool) = pool_final {
-                    let _ = load_nominas_upload_stats(&ui, pool, &session_final);
-                }
-                match err_msg {
-                    Some(e) => crate::form_errors::mostrar_error_sistema(&ui, "No se pudieron borrar las nóminas", &crate::form_errors::describir_error(&e)),
-                    None => show_toast_message(
-                        &ui,
-                        &format!("Se borraron {} registro(s) de nóminas de la revisión.", del_count),
-                    ),
-                }
-            });
-        });
+            },
+        );
     });
 }
 #[cfg(test)]

@@ -21,7 +21,7 @@ Requires:       libwayland-egl
 Requires:       libglvnd-egl
 Requires:       libglvnd-glx
 Requires:       xdg-utils
-# Sincronización cada hora (systemd), cuentas en el grupo nordvpn (shadow-utils) y descarga de NordVPN (curl)
+# Sincronización cada 5 minutos (systemd), cuentas en el grupo nordvpn (shadow-utils) y descarga de NordVPN (curl)
 Requires:       systemd
 Requires:       shadow-utils
 Requires:       curl

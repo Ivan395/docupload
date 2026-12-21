@@ -603,7 +603,13 @@ fn f_make_date(a: &[V]) -> Result<V, String> {
     let (Some(y), Some(m), Some(d)) = (arg(a, 0).entero(), arg(a, 1).entero(), arg(a, 2).entero()) else {
         return Ok(V::Nulo);
     };
-    chrono::NaiveDate::from_ymd_opt(y as i32, m as u32, d as u32)
+    let fecha = (|| {
+        let yi = i32::try_from(y).ok()?;
+        let mu = u32::try_from(m).ok()?;
+        let du = u32::try_from(d).ok()?;
+        chrono::NaiveDate::from_ymd_opt(yi, mu, du)
+    })();
+    fecha
         .map(|f| V::Texto(f.format("%Y-%m-%d").to_string()))
         .ok_or_else(|| format!("make_date: fecha inválida {y}-{m}-{d}"))
 }
@@ -638,7 +644,16 @@ fn mes_numero(mes: &str) -> Option<u32> {
         "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE",
         "DICIEMBRE",
     ];
-    MESES.iter().position(|m| *m == mes).map(|i| i as u32 + 1)
+    let norm = mes.trim().to_uppercase();
+    if let Ok(n) = norm.parse::<u32>()
+        && (1..=12).contains(&n)
+    {
+        return Some(n);
+    }
+    if norm == "SETIEMBRE" {
+        return Some(9);
+    }
+    MESES.iter().position(|m| *m == norm).map(|i| i as u32 + 1)
 }
 
 fn dias_traslape(a: chrono::NaiveDate, b: chrono::NaiveDate, c: chrono::NaiveDate, d: chrono::NaiveDate) -> i64 {
@@ -727,7 +742,8 @@ pub fn observacion_tope_obra(t: &TramoTope) -> Option<String> {
 
 fn fecha_de(v: &V) -> Option<chrono::NaiveDate> {
     let t = v.texto()?;
-    chrono::NaiveDate::parse_from_str(t.get(..10).unwrap_or(&t), "%Y-%m-%d").ok()
+    let trimmed = t.trim();
+    chrono::NaiveDate::parse_from_str(trimmed.get(..10).unwrap_or(trimmed), "%Y-%m-%d").ok()
 }
 
 /// `validar_tope_obra(dias_obra, dias, con_obra, obra_ini, obra_fin, mes, anio, con_empleado, movimientos,
@@ -876,6 +892,12 @@ mod tests {
         assert_eq!(f_to_char(&[t("2026-03-09"), t("YYYY-MM-DD HH24:MI:SS")]).unwrap(), t("2026-03-09 00:00:00"));
         assert_eq!(f_make_date(&[V::Entero(2024), V::Entero(2), V::Entero(29)]).unwrap(), t("2024-02-29"));
         assert!(f_make_date(&[V::Entero(2023), V::Entero(2), V::Entero(29)]).is_err());
+        assert!(f_make_date(&[V::Entero(2024), V::Entero(0), V::Entero(1)]).is_err());
+        assert!(f_make_date(&[V::Entero(2024), V::Entero(-1), V::Entero(1)]).is_err());
+        assert_eq!(f_make_date(&[V::Entero(2024), V::Nulo, V::Entero(1)]).unwrap(), V::Nulo);
+        assert_eq!(mes_numero(" febrero\r\n "), Some(2));
+        assert_eq!(mes_numero("09"), Some(9));
+        assert_eq!(mes_numero("SETIEMBRE"), Some(9));
         let u = uuid::Uuid::now_v7();
         assert_eq!(
             final_array_agg(vec![V::Blob(u.as_bytes().to_vec()), t("x"), V::Entero(3)]).unwrap(),

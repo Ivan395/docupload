@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- DocUpload: sincronización cada hora con el servidor central, como root y sin sesión iniciada (análisis 5.2).
+<!-- DocUpload: sincronización cada 5 minutos con el servidor central, como root y sin sesión iniciada (análisis 5.2).
      Lo instala el .pkg en /Library/LaunchDaemons. -->
 <plist version="1.0">
 <dict>
@@ -13,7 +13,7 @@
         <string>--todos-los-perfiles</string>
     </array>
     <key>StartInterval</key>
-    <integer>3600</integer>
+    <integer>300</integer>
     <key>RunAtLoad</key>
     <false/>
     <key>ProcessType</key>

@@ -216,26 +216,28 @@ impl AlcanceNominas {
     }
 }
 
+/// Expresión SQL del mes normalizado (1..12, o NULL si es inválido) para `reportes_liquidaciones rl`.
+const SQL_MES_RL_NOM: &str = "CASE WHEN rl.mes_periodo_int BETWEEN 1 AND 12 THEN rl.mes_periodo_int ELSE CASE UPPER(TRIM(REPLACE(REPLACE(COALESCE(rl.mes_periodo, ''), char(13), ''), char(10), ''))) WHEN 'ENERO' THEN 1 WHEN '1' THEN 1 WHEN '01' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN '2' THEN 2 WHEN '02' THEN 2 WHEN 'MARZO' THEN 3 WHEN '3' THEN 3 WHEN '03' THEN 3 WHEN 'ABRIL' THEN 4 WHEN '4' THEN 4 WHEN '04' THEN 4 WHEN 'MAYO' THEN 5 WHEN '5' THEN 5 WHEN '05' THEN 5 WHEN 'JUNIO' THEN 6 WHEN '6' THEN 6 WHEN '06' THEN 6 WHEN 'JULIO' THEN 7 WHEN '7' THEN 7 WHEN '07' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN '8' THEN 8 WHEN '08' THEN 8 WHEN 'SEPTIEMBRE' THEN 9 WHEN 'SETIEMBRE' THEN 9 WHEN '9' THEN 9 WHEN '09' THEN 9 WHEN 'OCTUBRE' THEN 10 WHEN '10' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN '11' THEN 11 WHEN 'DICIEMBRE' THEN 12 WHEN '12' THEN 12 ELSE NULL END END";
+
 /// Carga las nóminas del reporte desde `reportes_nominas`
 /// (la copia filtrada de las nóminas procesadas).
 ///
-/// El reporte SOLO muestra lo que hay en `reportes_nominas`:
-/// nóminas de empleados con 1+ obras creadas por el usuario
-/// (`registros_obras.creado_usuario = true`) vinculadas en
-/// `reportes_liquidaciones` + `reportes_vinculaciones_obras_liquidaciones`,
-/// cuyas fechas de pago coinciden (se traslapan) con las fechas
-/// del registro de obra.
+/// El reporte muestra TODAS las nóminas activas de `reportes_nominas` cuyos
+/// periodos de pago traslapan los periodos de vigencia de los Registros de Obra
+/// activos creados por el usuario (`registros_obras.creado_usuario = true`),
+/// SIN importar si el empleado existe o no en las cédulas de cuotas.
 ///
 /// - "Días Nóm." se calcula de forma INCLUYENTE entre
 ///   `fecha_inicial_pago` y `fecha_final_pago`.
-/// - "Días Céd." proviene de
-///   `reportes_vinculaciones_obras_liquidaciones.dias_registro_obra`
-///   de la liquidación del mismo empleado, año y mes.
+/// - "Días Céd." se cruza opcionalmente con `LEFT JOIN` desde
+///   `reportes_liquidaciones` (ACTIVO) + `reportes_detalles_liquidaciones` /
+///   `reportes_vinculaciones_obras_liquidaciones` del mismo empleado, año y mes
+///   (0 cuando el empleado no existe en cédulas).
 /// - "Dif." = Días Nóm. - Días Céd.
 ///
 /// Orden: año, mes, NSS, nombre y días.
-pub fn fetch_nominas_reporte(
-    client: &mut Client,
+pub fn fetch_nominas_reporte<C: GenericClient>(
+    client: &mut C,
     alcance: AlcanceNominas,
 ) -> Result<Vec<NominaReporteRowDb>, String> {
     let sql = format!(
@@ -258,22 +260,35 @@ pub fn fetch_nominas_reporte(
               AND rn.estado = 'ACTIVO'
             GROUP BY rdn.id_reporte_nomina
         ),
-        ced AS (
-            SELECT rl.id_empleado,
+        ced_rl AS (
+            SELECT rl.id,
+                   rl.id_empleado,
                    rl.anio_periodo AS anio,
-                   UPPER(TRIM(rl.mes_periodo)) AS mes,
-                   SUM(COALESCE(rdl.dias_registro_obra, rv.dias_registro_obra, 0)) AS dias_cedula
+                   {MES_INT_RL} AS mes_num,
+                   COALESCE(
+                       (SELECT SUM(COALESCE(rdl.dias_registro_obra, 0))
+                        FROM reportes_detalles_liquidaciones rdl
+                        JOIN registros_obras ro ON ro.id = rdl.id_registro_obra AND ro.activa
+                        WHERE rdl.id_reporte_liquidacion = rl.id),
+                       (SELECT SUM(COALESCE(rv.dias_registro_obra, 0))
+                        FROM reportes_vinculaciones_obras_liquidaciones rv
+                        JOIN registros_obras ro ON ro.id = rv.id_registro_obra AND ro.activa
+                        WHERE rv.id_reporte_liquidacion = rl.id),
+                       0
+                   ) AS dias_rl
             FROM reportes_liquidaciones rl
             JOIN empleados e ON e.id = rl.id_empleado
-            LEFT JOIN reportes_detalles_liquidaciones rdl
-                 ON rdl.id_reporte_liquidacion = rl.id
-            LEFT JOIN reportes_vinculaciones_obras_liquidaciones rv
-                 ON rv.id_reporte_liquidacion = rl.id
-            LEFT JOIN registros_obras ro
-                 ON ro.id = COALESCE(rdl.id_registro_obra, rv.id_registro_obra)
-            WHERE ro.id IS NOT NULL AND ro.activa
+            WHERE rl.estado = 'ACTIVO'
               AND {COND_RL_E}
-            GROUP BY rl.id_empleado, rl.anio_periodo, UPPER(TRIM(rl.mes_periodo))
+        ),
+        ced AS (
+            SELECT id_empleado,
+                   anio,
+                   mes_num,
+                   SUM(dias_rl) AS dias_cedula
+            FROM ced_rl
+            WHERE mes_num IS NOT NULL
+            GROUP BY id_empleado, anio, mes_num
         ),
         base AS (
             SELECT
@@ -284,12 +299,20 @@ pub fn fetch_nominas_reporte(
                 TRIM(COALESCE(e.rfc, '')) AS rfc,
                 TRIM(COALESCE(e.curp, '')) AS curp,
                 TRIM(COALESCE(rp.registro, '')) AS registro_patronal,
-                COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago) AS fecha_periodo,
+                substr(
+                    COALESCE(
+                        NULLIF(TRIM(rn.fecha_final_pago), ''),
+                        NULLIF(TRIM(rn.fecha_pago), ''),
+                        NULLIF(TRIM(rn.fecha_inicial_pago), '')
+                    ),
+                    1,
+                    10
+                ) AS fecha_periodo,
                 rn.fecha_inicial_pago,
                 rn.fecha_final_pago,
                 rn.fecha_pago,
                 ct.fecha_inicio_relacion_laboral,
-                date(cf.fecha_emision, 'localtime') AS fecha_emision_cfdi,
+                date(substr(TRIM(cf.fecha_emision), 1, 10)) AS fecha_emision_cfdi,
                 rn.timbre_fecha,
                 COALESCE(rn.num_dias_pagados, 0) AS num_dias_pagados,
                 COALESCE(rn.total_sueldos, 0) AS total_sueldos,
@@ -352,7 +375,7 @@ pub fn fetch_nominas_reporte(
         LEFT JOIN ced
                ON ced.id_empleado = b.id_empleado
               AND ced.anio = CAST(strftime('%Y', b.fecha_periodo) AS INTEGER)
-              AND ced.mes = {MES}
+              AND ced.mes_num = CAST(strftime('%m', b.fecha_periodo) AS INTEGER)
         WHERE b.fecha_periodo IS NOT NULL
         ORDER BY CAST(strftime('%Y', b.fecha_periodo) AS INTEGER) ASC,
                  CAST(strftime('%m', b.fecha_periodo) AS INTEGER) ASC,
@@ -361,6 +384,7 @@ pub fn fetch_nominas_reporte(
                  b.num_dias_pagados ASC
         "#,
         MES = mes_es_sql("b.fecha_periodo"),
+        MES_INT_RL = SQL_MES_RL_NOM,
         COND_RN_E = alcance.condicion("rn", "e"),
         COND_RL_E = alcance.condicion("rl", "e"),
     );
@@ -413,31 +437,42 @@ pub fn fetch_nominas_reporte(
     Ok(result)
 }
 
-/// Condición SQL (regla D-2): la nómina (alias `a`) está en alcance de la REVISIÓN `$1` si:
-/// 1. existe un reporte de liquidación `ACTIVO` de esa revisión para el mismo empleado, cuyo mes
-///    cae dentro de los meses que cubre la nómina;
-/// 2. ese reporte tiene un tramo con días (`dias_registro_obra > 0`) asignado a una obra de usuario
-///    ACTIVA de la misma revisión (`creado_usuario = true AND activa`);
-/// 3. las fechas de la nómina traslapan la vigencia de esa obra.
-/// Sin obras de usuario NO hay comodín: nada está en alcance.
+/// Condición SQL de alcance del reporte de nóminas para la REVISIÓN `$1`:
+/// una nómina (alias `a`) pertenece al reporte si y solo si su periodo de pago
+/// traslapa la vigencia de al menos un Registro de Obra activo creado por el usuario
+/// (`creado_usuario = true AND activa`) de la revisión `$1`, SIN requerir que el
+/// empleado exista en las cédulas de cuotas (`reportes_liquidaciones`).
+///
+/// Manejo de fechas en ISO-8601 (`YYYY-MM-DD`):
+/// - `ro.fecha_fin IS NULL` (o vacía) cubre `ro.fecha_inicio`; `ro.fecha_fin < ro.fecha_inicio`
+///   se normaliza con `GREATEST`.
+/// - Cualquier subconjunto de `(fecha_inicial_pago, fecha_final_pago, fecha_pago)` nulo o
+///   invertido se normaliza en `(nom_ini, nom_fin)`.
+/// - Sin obras de usuario activas con fecha de inicio NO hay comodín: nada entra en alcance.
 /// Usa solo `$1 = id_revision`.
 fn sql_nomina_en_alcance(a: &str) -> String {
+    let ini_raw = format!(
+        "substr(COALESCE(NULLIF(TRIM({a}.fecha_inicial_pago), ''), NULLIF(TRIM({a}.fecha_pago), ''), NULLIF(TRIM({a}.fecha_final_pago), '')), 1, 10)"
+    );
+    let fin_raw = format!(
+        "substr(COALESCE(NULLIF(TRIM({a}.fecha_final_pago), ''), NULLIF(TRIM({a}.fecha_pago), ''), NULLIF(TRIM({a}.fecha_inicial_pago), '')), 1, 10)"
+    );
+    let nom_ini = format!("CASE WHEN {ini_raw} <= {fin_raw} THEN {ini_raw} ELSE {fin_raw} END");
+    let nom_fin = format!("CASE WHEN {ini_raw} <= {fin_raw} THEN {fin_raw} ELSE {ini_raw} END");
+    let obra_ini = "substr(TRIM(ro.fecha_inicio), 1, 10)";
+    let obra_fin = "GREATEST(substr(COALESCE(NULLIF(TRIM(ro.fecha_fin), ''), TRIM(ro.fecha_inicio)), 1, 10), substr(TRIM(ro.fecha_inicio), 1, 10))";
     format!(
         r#"EXISTS (
             SELECT 1
-            FROM reportes_liquidaciones rl
-            JOIN reportes_detalles_liquidaciones d ON d.id_reporte_liquidacion = rl.id
-            JOIN registros_obras ro ON ro.id = d.id_registro_obra
-            WHERE rl.id_revision = $1
-              AND rl.id_empleado = {a}.id_empleado
-              AND rl.estado = 'ACTIVO'
-              AND COALESCE(d.dias_registro_obra, 0) > 0
-              AND ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) = true AND ro.activa
-              AND MAKE_DATE(rl.anio_periodo, rl.mes_periodo_int, 1)
-                  BETWEEN date(COALESCE({a}.fecha_inicial_pago, {a}.fecha_pago), 'start of month')
-                      AND date(COALESCE({a}.fecha_final_pago, {a}.fecha_pago), 'start of month')
-              AND COALESCE({a}.fecha_final_pago, {a}.fecha_pago) >= ro.fecha_inicio
-              AND COALESCE({a}.fecha_inicial_pago, {a}.fecha_pago) <= ro.fecha_fin
+            FROM registros_obras ro
+            WHERE ro.id_revision = $1
+              AND COALESCE(ro.creado_usuario, false) = true
+              AND ro.activa
+              AND NULLIF(TRIM(ro.fecha_inicio), '') IS NOT NULL
+              AND ({nom_ini}) IS NOT NULL
+              AND ({nom_fin}) IS NOT NULL
+              AND ({nom_fin}) >= {obra_ini}
+              AND ({nom_ini}) <= {obra_fin}
         )"#
     )
 }
@@ -474,8 +509,10 @@ fn sql_insert_sync_nominas() -> String {
             n.tipo_nomina, n.fecha_pago, n.fecha_inicial_pago,
             n.fecha_final_pago,
             CASE
-                WHEN n.fecha_inicial_pago IS NOT NULL AND n.fecha_final_pago IS NOT NULL
-                    THEN CAST(julianday(n.fecha_final_pago) - julianday(n.fecha_inicial_pago) AS INTEGER) + 1
+                WHEN NULLIF(TRIM(n.fecha_inicial_pago), '') IS NOT NULL
+                     AND NULLIF(TRIM(n.fecha_final_pago), '') IS NOT NULL
+                     AND substr(TRIM(n.fecha_final_pago), 1, 10) >= substr(TRIM(n.fecha_inicial_pago), 1, 10)
+                    THEN CAST(julianday(substr(TRIM(n.fecha_final_pago), 1, 10)) - julianday(substr(TRIM(n.fecha_inicial_pago), 1, 10)) AS INTEGER) + 1
                 ELSE COALESCE(n.num_dias_pagados, 0)
             END,
             n.total_sueldos,
@@ -772,7 +809,7 @@ pub fn fetch_all_nominas_for_stats<C: GenericClient>(
                 n.fecha_final_pago,
                 n.fecha_pago,
                 ct.fecha_inicio_relacion_laboral,
-                date(cf.fecha_emision, 'localtime') AS fecha_emision_cfdi,
+                date(substr(TRIM(cf.fecha_emision), 1, 10)) AS fecha_emision_cfdi,
                 n.timbre_fecha,
                 COALESCE(n.num_dias_pagados, 0) AS num_dias_pagados,
                 COALESCE(n.total_sueldos, 0) AS total_sueldos,
@@ -1554,7 +1591,9 @@ pub struct DiagnosticoAlcanceNominas {
     pub en_reporte: i64,
     /// Registros de obra creados por el usuario y activos en la revisión.
     pub obras_usuario: i64,
-    /// Tramos con días (> 0) asignados a esas obras.
+    /// Registros de obra creados por el usuario, activos y con fecha de inicio capturada.
+    pub obras_con_fechas: i64,
+    /// Tramos con días (> 0) asignados a esas obras (informativo).
     pub tramos_asignados: i64,
 }
 
@@ -1568,15 +1607,15 @@ impl DiagnosticoAlcanceNominas {
         let n = self.nominas_registro_patronal;
         let texto = if self.obras_usuario == 0 {
             format!(
-                "Hay {n} nómina(s) cargadas del registro patronal, pero esta revisión todavía no tiene Registros de Obra creados por ti. Crea la obra en Registros de Obras (F5) y asigna los días de los trabajadores en Reporte Liquidaciones (F8); entonces las nóminas aparecerán aquí."
+                "Hay {n} nómina(s) cargadas del registro patronal, pero esta revisión todavía no tiene Registros de Obra creados por ti. Crea la obra en Registros de Obras (F5) con sus fechas de vigencia; entonces las nóminas del periodo aparecerán aquí."
             )
-        } else if self.tramos_asignados == 0 {
+        } else if self.obras_con_fechas == 0 {
             format!(
-                "Hay {n} nómina(s) cargadas del registro patronal, pero ningún trabajador tiene días asignados a una obra de esta revisión. Asígnalos en Reporte Liquidaciones (F8) con el Asistente de asignación o Asignar Máximo; entonces las nóminas aparecerán aquí."
+                "Hay {n} nómina(s) cargadas del registro patronal, pero tus Registros de Obra activos en esta revisión todavía no tienen fecha de inicio capturada. Captura las fechas de vigencia en Registros de Obras (F5) para mostrar las nóminas de esos periodos."
             )
         } else {
             format!(
-                "Hay {n} nómina(s) cargadas del registro patronal, pero ninguna coincide con los trabajadores y meses que tienen días asignados a las obras de esta revisión."
+                "Hay {n} nómina(s) cargadas del registro patronal, pero ninguna coincide con las fechas de vigencia de los Registros de Obra activos de esta revisión."
             )
         };
         Some(texto)
@@ -1596,6 +1635,7 @@ pub fn diagnosticar_alcance_nominas<C: GenericClient>(
                   OR n.id_registro_patronal = (SELECT r.id_registro_patronal FROM revisiones r WHERE r.id = $1)),
               (SELECT COUNT(*) FROM reportes_nominas rn WHERE rn.id_revision = $1 AND rn.estado = 'ACTIVO'),
               (SELECT COUNT(*) FROM registros_obras ro WHERE ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) AND ro.activa),
+              (SELECT COUNT(*) FROM registros_obras ro WHERE ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) AND ro.activa AND NULLIF(TRIM(ro.fecha_inicio), '') IS NOT NULL),
               (SELECT COUNT(*) FROM reportes_detalles_liquidaciones d
                   JOIN registros_obras ro ON ro.id = d.id_registro_obra
                   WHERE ro.id_revision = $1 AND COALESCE(ro.creado_usuario, false) AND ro.activa
@@ -1608,7 +1648,8 @@ pub fn diagnosticar_alcance_nominas<C: GenericClient>(
         nominas_registro_patronal: row.get(0),
         en_reporte: row.get(1),
         obras_usuario: row.get(2),
-        tramos_asignados: row.get(3),
+        obras_con_fechas: row.get(3),
+        tramos_asignados: row.get(4),
     })
 }
 
@@ -2196,12 +2237,15 @@ mod tests_sync_nominas {
     }
 
     #[test]
-    fn alcance_exige_tramo_con_dias_en_obra_activa_de_usuario() {
+    fn alcance_filtra_por_periodo_de_obras_activas_sin_exigir_cedulas() {
         let sql = sql_nomina_en_alcance("n");
-        assert!(sql.contains("dias_registro_obra, 0) > 0"));
+        assert!(sql.contains("registros_obras ro"));
         assert!(sql.contains("ro.activa"));
-        assert!(sql.contains("rl.estado = 'ACTIVO'"));
         assert!(sql.contains("COALESCE(ro.creado_usuario, false) = true"));
+        assert!(sql.contains("GREATEST("));
+        assert!(!sql.contains("reportes_liquidaciones"), "no debe exigir existencia en cédulas");
+        assert!(!sql.contains("reportes_detalles_liquidaciones"), "no debe exigir tramos de cédulas");
+        assert!(!sql.contains("dias_registro_obra"), "no debe filtrar por días asignados en cédulas");
     }
 
     #[test]
@@ -2245,12 +2289,13 @@ mod pruebas_diagnostico {
         "rechazad",
     ];
 
-    fn diag(nominas: i64, en_reporte: i64, obras: i64, tramos: i64) -> DiagnosticoAlcanceNominas {
+    fn diag(nominas: i64, en_reporte: i64, obras: i64, obras_con_fechas: i64) -> DiagnosticoAlcanceNominas {
         DiagnosticoAlcanceNominas {
             nominas_registro_patronal: nominas,
             en_reporte,
             obras_usuario: obras,
-            tramos_asignados: tramos,
+            obras_con_fechas,
+            tramos_asignados: 0,
         }
     }
 
@@ -2276,22 +2321,25 @@ mod pruebas_diagnostico {
         let texto = diag(52, 0, 0, 0).motivo_sin_nominas().expect("debe haber motivo");
         assert!(texto.contains("52 nómina(s)"));
         assert!(texto.contains("Registros de Obra"));
+        assert!(!texto.contains("días asignados"));
         sin_prohibidas(&texto);
     }
 
     #[test]
-    fn con_obras_sin_dias_explica_que_falta_asignar() {
+    fn con_obras_sin_fechas_explica_que_faltan_fechas() {
         let texto = diag(52, 0, 2, 0).motivo_sin_nominas().expect("debe haber motivo");
         assert!(texto.contains("52 nómina(s)"));
-        assert!(texto.contains("días asignados"));
+        assert!(texto.contains("fecha de inicio"));
+        assert!(!texto.contains("días asignados"));
         sin_prohibidas(&texto);
     }
 
     #[test]
-    fn con_dias_pero_sin_coincidencia_explica_el_desfase() {
-        let texto = diag(52, 0, 2, 5).motivo_sin_nominas().expect("debe haber motivo");
+    fn con_obras_pero_sin_coincidencia_explica_el_desfase() {
+        let texto = diag(52, 0, 2, 2).motivo_sin_nominas().expect("debe haber motivo");
         assert!(texto.contains("52 nómina(s)"));
         assert!(texto.contains("ninguna coincide"));
+        assert!(!texto.contains("días asignados"));
         sin_prohibidas(&texto);
     }
 }
