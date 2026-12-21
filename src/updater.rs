@@ -599,9 +599,11 @@ fn extraer_ejecutable_zip(zip_path: &Path, destino: &Path) -> Result<(), String>
         let mut entrada = zip
             .by_index(i)
             .map_err(|e| format!("Error leyendo entrada del paquete: {e}"))?;
-        let es_objetivo = Path::new(entrada.name())
-            .file_name()
-            .is_some_and(|n| n == NOMBRE);
+        // zip 8: `name()` devuelve Result; `enclosed_name()` además descarta rutas que salen del paquete.
+        let es_objetivo = entrada
+            .enclosed_name()
+            .and_then(|p| p.file_name().map(|n| n == NOMBRE))
+            .unwrap_or(false);
         if !es_objetivo || entrada.is_dir() {
             continue;
         }
