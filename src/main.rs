@@ -75,6 +75,7 @@ mod operacion_ui;
 pub mod sat;
 pub mod sua_export;
 pub mod paths;
+pub mod file_dialog;
 pub mod updater;
 pub mod validation;
 pub mod form_errors;
@@ -4031,6 +4032,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Base local cifrada: se crea con los datos del servidor la primera vez y se sincroniza según el intervalo.
     crate::sync_local::avisar_si_no_sincroniza();
     crate::sync_local::iniciar_en_segundo_plano();
+    crate::sync_local::iniciar_escucha_permisos_tiempo_real();
     crate::deps_check::verificar_dependencias_sistema();
     let _ = slint::set_xdg_app_id("docu_ffacd");
     let main_window = MainWindow::new()?;
@@ -4338,30 +4340,47 @@ fn main() -> Result<(), slint::PlatformError> {
                 "Abrir Diálogo Seleccionar Nóminas",
                 "Mostrando selector de archivos (XML, ZIP, RAR)",
             );
-            let files = rfd::FileDialog::new()
-                .set_title("Seleccionar Nóminas (XML, ZIP o RAR)")
-                .add_filter("Nóminas y Archivos Comprimidos", &["xml", "zip", "rar"])
-                .add_filter("Archivos XML", &["xml"])
-                .add_filter("Comprimidos ZIP / RAR", &["zip", "rar"])
-                .pick_files();
+            let filtros = [
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Nóminas y Archivos Comprimidos",
+                    extensiones: &["xml", "zip", "rar"],
+                },
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Archivos XML",
+                    extensiones: &["xml"],
+                },
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Comprimidos ZIP / RAR",
+                    extensiones: &["zip", "rar"],
+                },
+            ];
 
-            if let Some(paths) = files {
-                crate::app_logger::log_ui_event(
-                    "Carga Nóminas",
-                    "Selector de Archivos",
-                    "Archivos Seleccionados",
-                    &format!("{} archivos elegidos", paths.len()),
-                );
-                let mut list = nominas_list_clone.borrow_mut();
-                // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
-                let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
-                for p in paths {
-                    if existentes.insert(p.clone()) {
-                        list.push(create_file_entry(p));
+            match crate::file_dialog::pick_files("Seleccionar Nóminas (XML, ZIP o RAR)", &filtros) {
+                crate::file_dialog::DialogResult::Seleccionado(paths) => {
+                    crate::app_logger::log_ui_event(
+                        "Carga Nóminas",
+                        "Selector de Archivos",
+                        "Archivos Seleccionados",
+                        &format!("{} archivos elegidos", paths.len()),
+                    );
+                    let mut list = nominas_list_clone.borrow_mut();
+                    // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
+                    let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
+                    for p in paths {
+                        if existentes.insert(p.clone()) {
+                            list.push(create_file_entry(p));
+                        }
+                    }
+                    if let Some(ui) = ui_weak.upgrade() {
+                        update_nominas_ui(&ui, &list);
                     }
                 }
-                if let Some(ui) = ui_weak.upgrade() {
-                    update_nominas_ui(&ui, &list);
+                crate::file_dialog::DialogResult::Cancelado => {}
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("Error al seleccionar archivos de nóminas: {}", msg);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        show_toast_message(&ui, &msg);
+                    }
                 }
             }
         });
@@ -4378,45 +4397,58 @@ fn main() -> Result<(), slint::PlatformError> {
                 "Abrir Diálogo Seleccionar Carpeta",
                 "Mostrando selector de carpetas para búsqueda recursiva",
             );
-            let folder = rfd::FileDialog::new()
-                .set_title("Seleccionar Carpeta con Nóminas (Búsqueda Recursiva XML, ZIP, RAR)")
-                .pick_folder();
+            match crate::file_dialog::pick_folder(
+                "Seleccionar Carpeta con Nóminas (Búsqueda Recursiva XML, ZIP, RAR)",
+            ) {
+                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
+                    let escaneo = crate::file_dialog::escanear_archivos_por_extension(
+                        &folder_path,
+                        &["xml", "zip", "rar"],
+                    );
 
-            if let Some(folder_path) = folder {
-                let mut found_paths = Vec::new();
-                for entry in walkdir::WalkDir::new(&folder_path).into_iter().flatten() {
-                    if entry.file_type().is_file() {
-                        if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
-                            let ext_lower = ext.to_lowercase();
-                            if ext_lower == "xml" || ext_lower == "zip" || ext_lower == "rar" {
-                                found_paths.push(entry.path().to_path_buf());
-                            }
+                    let mut list = nominas_list_clone.borrow_mut();
+                    let initial_len = list.len();
+                    // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
+                    let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
+                    for p in escaneo.archivos {
+                        if existentes.insert(p.clone()) {
+                            list.push(create_file_entry(p));
+                        }
+                    }
+                    let added = list.len() - initial_len;
+                    crate::app_logger::log_ui_event(
+                        "Carga Nóminas",
+                        "Selector de Carpetas",
+                        "Resultado Búsqueda Recursiva",
+                        &format!(
+                            "Carpeta='{}', archivos agregados={}, sin_acceso={}",
+                            folder_path.display(),
+                            added,
+                            escaneo.directorios_sin_acceso
+                        ),
+                    );
+                    if let Some(ui) = ui_weak.upgrade() {
+                        update_nominas_ui(&ui, &list);
+                        if added > 0 {
+                            show_toast_message(&ui, &format!("Se agregaron {} archivos de nómina encontrados recursivamente.", added));
+                        } else if escaneo.directorios_sin_acceso > 0 {
+                            show_toast_message(
+                                &ui,
+                                &format!(
+                                    "No se encontraron nóminas (XML, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s).",
+                                    escaneo.directorios_sin_acceso
+                                ),
+                            );
+                        } else {
+                            show_toast_message(&ui, "No se encontraron archivos de nómina (XML, ZIP o RAR) en la carpeta.");
                         }
                     }
                 }
-
-                let mut list = nominas_list_clone.borrow_mut();
-                let initial_len = list.len();
-                // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
-                let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
-                for p in found_paths {
-                    if existentes.insert(p.clone()) {
-                        list.push(create_file_entry(p));
-                    }
-                }
-                let added = list.len() - initial_len;
-                crate::app_logger::log_ui_event(
-                    "Carga Nóminas",
-                    "Selector de Carpetas",
-                    "Resultado Búsqueda Recursiva",
-                    &format!("Carpeta='{}', archivos agregados={}", folder_path.display(), added),
-                );
-                if let Some(ui) = ui_weak.upgrade() {
-                    update_nominas_ui(&ui, &list);
-                    if added > 0 {
-                        show_toast_message(&ui, &format!("Se agregaron {} archivos de nómina encontrados recursivamente.", added));
-                    } else {
-                        show_toast_message(&ui, "No se encontraron archivos de nómina (XML, ZIP o RAR) en la carpeta.");
+                crate::file_dialog::DialogResult::Cancelado => {}
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("Error al seleccionar carpeta de nóminas: {}", msg);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        show_toast_message(&ui, &msg);
                     }
                 }
             }
@@ -4434,30 +4466,47 @@ fn main() -> Result<(), slint::PlatformError> {
                 "Abrir Diálogo Seleccionar Cédulas",
                 "Mostrando selector de archivos (PDF, ZIP, RAR)",
             );
-            let files = rfd::FileDialog::new()
-                .set_title("Seleccionar Cédulas SUA (PDF, ZIP o RAR)")
-                .add_filter("Cédulas SUA", &["pdf", "zip", "rar"])
-                .add_filter("Archivos PDF", &["pdf"])
-                .add_filter("Comprimidos ZIP / RAR", &["zip", "rar"])
-                .pick_files();
+            let filtros = [
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Cédulas SUA",
+                    extensiones: &["pdf", "zip", "rar"],
+                },
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Archivos PDF",
+                    extensiones: &["pdf"],
+                },
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Comprimidos ZIP / RAR",
+                    extensiones: &["zip", "rar"],
+                },
+            ];
 
-            if let Some(paths) = files {
-                crate::app_logger::log_ui_event(
-                    "Carga Cédulas",
-                    "Selector de Archivos",
-                    "Archivos Cédula Seleccionados",
-                    &format!("{} archivos elegidos", paths.len()),
-                );
-                let mut list = cedulas_list_clone.borrow_mut();
-                // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
-                let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
-                for p in paths {
-                    if existentes.insert(p.clone()) {
-                        list.push(create_file_entry(p));
+            match crate::file_dialog::pick_files("Seleccionar Cédulas SUA (PDF, ZIP o RAR)", &filtros) {
+                crate::file_dialog::DialogResult::Seleccionado(paths) => {
+                    crate::app_logger::log_ui_event(
+                        "Carga Cédulas",
+                        "Selector de Archivos",
+                        "Archivos Cédula Seleccionados",
+                        &format!("{} archivos elegidos", paths.len()),
+                    );
+                    let mut list = cedulas_list_clone.borrow_mut();
+                    // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
+                    let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
+                    for p in paths {
+                        if existentes.insert(p.clone()) {
+                            list.push(create_file_entry(p));
+                        }
+                    }
+                    if let Some(ui) = ui_weak.upgrade() {
+                        update_cedulas_ui(&ui, &list);
                     }
                 }
-                if let Some(ui) = ui_weak.upgrade() {
-                    update_cedulas_ui(&ui, &list);
+                crate::file_dialog::DialogResult::Cancelado => {}
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("Error al seleccionar archivos de cédulas: {}", msg);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        show_toast_message(&ui, &msg);
+                    }
                 }
             }
         });
@@ -4474,45 +4523,58 @@ fn main() -> Result<(), slint::PlatformError> {
                 "Abrir Diálogo Seleccionar Carpeta Cédulas",
                 "Mostrando selector de carpetas para búsqueda recursiva",
             );
-            let folder = rfd::FileDialog::new()
-                .set_title("Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva PDF, ZIP, RAR)")
-                .pick_folder();
+            match crate::file_dialog::pick_folder(
+                "Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva PDF, ZIP, RAR)",
+            ) {
+                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
+                    let escaneo = crate::file_dialog::escanear_archivos_por_extension(
+                        &folder_path,
+                        &["pdf", "zip", "rar"],
+                    );
 
-            if let Some(folder_path) = folder {
-                let mut found_paths = Vec::new();
-                for entry in walkdir::WalkDir::new(&folder_path).into_iter().flatten() {
-                    if entry.file_type().is_file() {
-                        if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
-                            let ext_lower = ext.to_lowercase();
-                            if ext_lower == "pdf" || ext_lower == "zip" || ext_lower == "rar" {
-                                found_paths.push(entry.path().to_path_buf());
-                            }
+                    let mut list = cedulas_list_clone.borrow_mut();
+                    let initial_len = list.len();
+                    // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
+                    let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
+                    for p in escaneo.archivos {
+                        if existentes.insert(p.clone()) {
+                            list.push(create_file_entry(p));
+                        }
+                    }
+                    let added = list.len() - initial_len;
+                    crate::app_logger::log_ui_event(
+                        "Carga Cédulas",
+                        "Selector de Carpetas",
+                        "Resultado Búsqueda Recursiva Cédulas",
+                        &format!(
+                            "Carpeta='{}', archivos agregados={}, sin_acceso={}",
+                            folder_path.display(),
+                            added,
+                            escaneo.directorios_sin_acceso
+                        ),
+                    );
+                    if let Some(ui) = ui_weak.upgrade() {
+                        update_cedulas_ui(&ui, &list);
+                        if added > 0 {
+                            show_toast_message(&ui, &format!("Se agregaron {} cédulas/archivos encontrados recursivamente.", added));
+                        } else if escaneo.directorios_sin_acceso > 0 {
+                            show_toast_message(
+                                &ui,
+                                &format!(
+                                    "No se encontraron cédulas SUA (PDF, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s).",
+                                    escaneo.directorios_sin_acceso
+                                ),
+                            );
+                        } else {
+                            show_toast_message(&ui, "No se encontraron cédulas SUA (PDF, ZIP o RAR) en la carpeta.");
                         }
                     }
                 }
-
-                let mut list = cedulas_list_clone.borrow_mut();
-                let initial_len = list.len();
-                // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
-                let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
-                for p in found_paths {
-                    if existentes.insert(p.clone()) {
-                        list.push(create_file_entry(p));
-                    }
-                }
-                let added = list.len() - initial_len;
-                crate::app_logger::log_ui_event(
-                    "Carga Cédulas",
-                    "Selector de Carpetas",
-                    "Resultado Búsqueda Recursiva Cédulas",
-                    &format!("Carpeta='{}', archivos agregados={}", folder_path.display(), added),
-                );
-                if let Some(ui) = ui_weak.upgrade() {
-                    update_cedulas_ui(&ui, &list);
-                    if added > 0 {
-                        show_toast_message(&ui, &format!("Se agregaron {} cédulas/archivos encontrados recursivamente.", added));
-                    } else {
-                        show_toast_message(&ui, "No se encontraron cédulas SUA (PDF, ZIP o RAR) en la carpeta.");
+                crate::file_dialog::DialogResult::Cancelado => {}
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("Error al seleccionar carpeta de cédulas: {}", msg);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        show_toast_message(&ui, &msg);
                     }
                 }
             }
@@ -5034,6 +5096,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     8 => "Calendario",
                     9 => "Reporte Nóminas",
                     10 => "Carga Nóminas",
+                    12 => "Permisos de Edición",
                     _ => "Vista Desconocida",
                 };
 
@@ -5173,6 +5236,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Some(ref pool) = pool_clone {
                         let _ = crate::nominas_upload_view_logic::load_nominas_upload_stats(&ui, pool, &nominas_upload_session_clone);
                     }
+                }
+
+                if view_idx == 12 {
+                    crate::colaboracion_view_logic::al_abrir_vista_permisos(&ui, pool_clone.clone());
                 }
 
                 if let Some(ref pool) = pool_clone {
@@ -7675,20 +7742,37 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         app_logic.on_select_cedulas_view_files(move || {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            let files = rfd::FileDialog::new()
-                .set_title("Seleccionar Cédulas SUA (PDF, ZIP o RAR)")
-                .add_filter("Cédulas y Paquetes", &["pdf", "zip", "rar"])
-                .add_filter("Cédulas SUA (PDF)", &["pdf"])
-                .add_filter("Comprimidos (ZIP/RAR)", &["zip", "rar"])
-                .pick_files();
+            let filtros = [
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Cédulas y Paquetes",
+                    extensiones: &["pdf", "zip", "rar"],
+                },
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Cédulas SUA (PDF)",
+                    extensiones: &["pdf"],
+                },
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Comprimidos (ZIP/RAR)",
+                    extensiones: &["zip", "rar"],
+                },
+            ];
 
-            if let Some(paths) = files {
-                handle_cedulas_upload_and_inspect(
-                    ui_weak.clone(),
-                    session_clone.clone(),
-                    pool_clone.clone(),
-                    paths,
-                );
+            match crate::file_dialog::pick_files("Seleccionar Cédulas SUA (PDF, ZIP o RAR)", &filtros) {
+                crate::file_dialog::DialogResult::Seleccionado(paths) => {
+                    handle_cedulas_upload_and_inspect(
+                        ui_weak.clone(),
+                        session_clone.clone(),
+                        pool_clone.clone(),
+                        paths,
+                    );
+                }
+                crate::file_dialog::DialogResult::Cancelado => {}
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("Error al seleccionar archivos de cédulas (vista): {}", msg);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        show_toast_message(&ui, &msg);
+                    }
+                }
             }
         });
     }
@@ -7700,17 +7784,24 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         app_logic.on_select_cedulas_view_folder(move || {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            let folder = rfd::FileDialog::new()
-                .set_title("Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva)")
-                .pick_folder();
-
-            if let Some(folder_path) = folder {
-                handle_cedulas_upload_and_inspect(
-                    ui_weak.clone(),
-                    session_clone.clone(),
-                    pool_clone.clone(),
-                    vec![folder_path],
-                );
+            match crate::file_dialog::pick_folder(
+                "Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva)",
+            ) {
+                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
+                    handle_cedulas_upload_and_inspect(
+                        ui_weak.clone(),
+                        session_clone.clone(),
+                        pool_clone.clone(),
+                        vec![folder_path],
+                    );
+                }
+                crate::file_dialog::DialogResult::Cancelado => {}
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("Error al seleccionar carpeta de cédulas (vista): {}", msg);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        show_toast_message(&ui, &msg);
+                    }
+                }
             }
         });
     }
@@ -8093,22 +8184,37 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
 
-            let files = rfd::FileDialog::new()
-                .set_title("Seleccionar Cédulas SUA (PDF, ZIP o RAR)")
-                .add_filter("Cédulas y Paquetes", &["pdf", "zip", "rar"])
-                .add_filter("Cédulas SUA (PDF)", &["pdf"])
-                .add_filter("Comprimidos (ZIP/RAR)", &["zip", "rar"])
-                .pick_files();
+            let filtros = [
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Cédulas y Paquetes",
+                    extensiones: &["pdf", "zip", "rar"],
+                },
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Cédulas SUA (PDF)",
+                    extensiones: &["pdf"],
+                },
+                crate::file_dialog::FiltroArchivo {
+                    nombre: "Comprimidos (ZIP/RAR)",
+                    extensiones: &["zip", "rar"],
+                },
+            ];
 
-            if let Some(paths) = files {
-                app_data.set_cedulas_access_allowed(true);
-                app_data.set_current_view(6);
-                handle_cedulas_upload_and_inspect(
-                    ui_weak.clone(),
-                    cedulas_session_clone.clone(),
-                    pool_clone.clone(),
-                    paths,
-                );
+            match crate::file_dialog::pick_files("Seleccionar Cédulas SUA (PDF, ZIP o RAR)", &filtros) {
+                crate::file_dialog::DialogResult::Seleccionado(paths) => {
+                    app_data.set_cedulas_access_allowed(true);
+                    app_data.set_current_view(6);
+                    handle_cedulas_upload_and_inspect(
+                        ui_weak.clone(),
+                        cedulas_session_clone.clone(),
+                        pool_clone.clone(),
+                        paths,
+                    );
+                }
+                crate::file_dialog::DialogResult::Cancelado => {}
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("Error al seleccionar archivos de cédulas desde revisión: {}", msg);
+                    show_toast_message(&ui, &msg);
+                }
             }
         });
     }
@@ -8133,19 +8239,24 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
 
-            let folder = rfd::FileDialog::new()
-                .set_title("Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva)")
-                .pick_folder();
-
-            if let Some(folder_path) = folder {
-                app_data.set_cedulas_access_allowed(true);
-                app_data.set_current_view(6);
-                handle_cedulas_upload_and_inspect(
-                    ui_weak.clone(),
-                    cedulas_session_clone.clone(),
-                    pool_clone.clone(),
-                    vec![folder_path],
-                );
+            match crate::file_dialog::pick_folder(
+                "Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva)",
+            ) {
+                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
+                    app_data.set_cedulas_access_allowed(true);
+                    app_data.set_current_view(6);
+                    handle_cedulas_upload_and_inspect(
+                        ui_weak.clone(),
+                        cedulas_session_clone.clone(),
+                        pool_clone.clone(),
+                        vec![folder_path],
+                    );
+                }
+                crate::file_dialog::DialogResult::Cancelado => {}
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("Error al seleccionar carpeta de cédulas desde revisión: {}", msg);
+                    show_toast_message(&ui, &msg);
+                }
             }
         });
     }

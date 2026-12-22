@@ -12,6 +12,7 @@ use crate::db::reporte_liquidaciones::{
     compute_guarderias_kpis, missing_header_fields, ObraOptionDb, ReporteFinalHeaderMeta,
     ReporteLiquidacionRowDb,
 };
+use crate::reporte_view_logic::{evaluar_discrepancia_grupo_filas, mes_num};
 
 /// Severidad de un punto de la lista de verificación.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,7 +95,7 @@ fn donde_capturar(campo: &str) -> &'static str {
 /// - Bloqueantes (impiden entregar): campos obligatorios del encabezado vacíos
 ///   (`missing_header_fields`) y cuota duplicada.
 /// - Todo lo demás es advertencia o información: sin filas activas, empleado-mes sin obra,
-///   tramos inconsistentes, obras sin monto, obras que superan el 18% y cédulas actualizadas.
+///   discrepancias de fechas de obra, obras sin monto, obras que superan el 18% y cédulas actualizadas.
 ///
 /// `puede_entregar` es `bloqueantes.is_empty()`.
 pub fn evaluar_lista_verificacion(
@@ -172,11 +173,33 @@ pub fn evaluar_lista_verificacion(
         });
     }
 
-    let tramos_inconsistentes = filas.iter().filter(|f| f.tiene_inconsistencia).count();
-    if tramos_inconsistentes > 0 {
+    // Discrepancia de fechas de obras por empleado-mes: misma regla que la pantalla del Reporte
+    // (no la bandera guardada `tiene_inconsistencia`, que puede venir de una regla anterior).
+    let mut filas_por_reporte: HashMap<Uuid, Vec<&ReporteLiquidacionRowDb>> = HashMap::new();
+    for f in filas {
+        filas_por_reporte.entry(f.id_parent_reporte_liq).or_default().push(f);
+    }
+    let reportes_con_discrepancia = filas_por_reporte
+        .values()
+        .filter(|grupo| {
+            grupo.first().is_some_and(|primero| {
+                evaluar_discrepancia_grupo_filas(
+                    primero.anio_periodo,
+                    mes_num(primero) as i16,
+                    grupo.as_slice(),
+                    obras,
+                    &[],
+                )
+                .is_some()
+            })
+        })
+        .count();
+    if reportes_con_discrepancia > 0 {
         advertencias.push(PuntoVerificacion {
             severidad: Severidad::Advertencia,
-            titulo: format!("{tramos_inconsistentes} tramo(s) con inconsistencia"),
+            titulo: format!(
+                "{reportes_con_discrepancia} empleado-mes con discrepancia de fechas de obra"
+            ),
             detalle: "Revísalos en Asignación por empleado (filtro Con inconsistencia).".to_string(),
         });
     }
@@ -512,6 +535,37 @@ mod tests {
         assert!(l.puede_entregar);
         assert!(l.puntos.iter().any(|p| p.severidad == Severidad::Info
             && p.detalle.contains("TODAS las filas activas")));
+    }
+
+    #[test]
+    fn entregable_logic_bandera_vieja_sin_discrepancia_no_advierte() {
+        // La bandera heredada sigue en true, pero la obra cubre los 10 días asignados de enero.
+        let mut viejo = tramo(1, 1, "ORD", Some(10), 1000.0, 1000.0);
+        viejo.tiene_inconsistencia = true;
+        viejo.dias_obra = 10;
+        let mut obra_vigente = obra(10, "OB-1", 100_000.0);
+        obra_vigente.fecha_inicio = NaiveDate::from_ymd_opt(2026, 1, 1);
+        obra_vigente.fecha_fin = NaiveDate::from_ymd_opt(2026, 1, 31);
+        let l = evaluar_lista_verificacion(&meta_completo(), &[viejo], &[obra_vigente], false);
+        assert!(l.puede_entregar);
+        assert!(!tiene_advertencia(&l, "con discrepancia de fechas de obra"));
+        assert!(!tiene_advertencia(&l, "tramo(s) con inconsistencia"));
+    }
+
+    #[test]
+    fn entregable_logic_dias_asignados_superan_obra_advierte() {
+        // La obra solo abarca del 1 al 10 de enero (10 días) y el tramo tiene 12 días asignados.
+        let mut excede = tramo(1, 1, "ORD", Some(10), 1000.0, 1000.0);
+        excede.dias_obra = 12;
+        let mut obra_corta = obra(10, "OB-1", 100_000.0);
+        obra_corta.fecha_inicio = NaiveDate::from_ymd_opt(2026, 1, 1);
+        obra_corta.fecha_fin = NaiveDate::from_ymd_opt(2026, 1, 10);
+        let l = evaluar_lista_verificacion(&meta_completo(), &[excede], &[obra_corta], false);
+        assert!(l.puede_entregar);
+        assert!(tiene_advertencia(
+            &l,
+            "1 empleado-mes con discrepancia de fechas de obra"
+        ));
     }
 
     #[test]

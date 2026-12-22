@@ -855,6 +855,7 @@ fn cargar_datos_falsos(app: &AppData) {
                         es_baja: e == 3 && m == 6,
                         sin_obra: asignados == 0,
                         inconsistente: false,
+                        observacion: "".into(),
                         cedula_actualizada: e % 4 == 0 && m == 0,
                     }
                 })

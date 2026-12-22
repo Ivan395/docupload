@@ -108,7 +108,7 @@ fn build_file_item(id: usize, path: &PathBuf, rustfs_path: Option<String>) -> Op
     })
 }
 
-/// Añade rutas seleccionadas a la sesión y refresca la vista.
+/// Añade rutas seleccionadas a la sesión (normalizadas sin prefijo `\\?\`) y deduplica en O(1).
 fn add_files_to_session(
     session: &Arc<Mutex<NominasUploadSessionState>>,
     paths: Vec<PathBuf>,
@@ -117,8 +117,9 @@ fn add_files_to_session(
         // Conjunto de rutas existentes para deduplicar en O(1) por archivo
         let mut existentes: std::collections::HashSet<PathBuf> = st.staged_paths.iter().cloned().collect();
         for p in paths {
-            if existentes.insert(p.clone()) {
-                st.staged_paths.push(p);
+            let norm = crate::paths::strip_windows_verbatim_prefix(&p);
+            if existentes.insert(norm.clone()) {
+                st.staged_paths.push(norm);
             }
         }
     }
@@ -183,33 +184,117 @@ fn fijar_contexto(d: &AppData, session: &mut NominasUploadSessionState, nuevo: O
     d.set_nominas_upload_contexto(texto.into());
 }
 
-/// Diálogo de selección de archivos de nóminas (XML, ZIP o RAR). None si el usuario cancela.
-fn pick_nominas_files() -> Option<Vec<PathBuf>> {
-    rfd::FileDialog::new()
-        .set_title("Seleccionar Nóminas (XML, ZIP o RAR)")
-        .add_filter("Nóminas y Archivos Comprimidos", &["xml", "zip", "rar"])
-        .add_filter("Archivos XML", &["xml"])
-        .add_filter("Comprimidos ZIP / RAR", &["zip", "rar"])
-        .pick_files()
-}
+const FILTROS_NOMINAS: &[crate::file_dialog::FiltroArchivo<'_>] = &[
+    crate::file_dialog::FiltroArchivo {
+        nombre: "Nóminas y Archivos Comprimidos",
+        extensiones: &["xml", "zip", "rar"],
+    },
+    crate::file_dialog::FiltroArchivo {
+        nombre: "Archivos XML",
+        extensiones: &["xml"],
+    },
+    crate::file_dialog::FiltroArchivo {
+        nombre: "Comprimidos ZIP / RAR",
+        extensiones: &["zip", "rar"],
+    },
+];
 
-/// Diálogo de carpeta con búsqueda recursiva de nóminas. None si el usuario cancela.
-fn pick_nominas_carpeta() -> Option<Vec<PathBuf>> {
-    let folder_path = rfd::FileDialog::new()
-        .set_title("Seleccionar Carpeta con Nóminas (Búsqueda Recursiva)")
-        .pick_folder()?;
-    let mut found = Vec::new();
-    for entry in walkdir::WalkDir::new(&folder_path).into_iter().flatten() {
-        if entry.file_type().is_file() {
-            if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
-                let e = ext.to_lowercase();
-                if e == "xml" || e == "zip" || e == "rar" {
-                    found.push(entry.path().to_path_buf());
-                }
-            }
+/// Diálogo de selección de archivos de nóminas (XML, ZIP o RAR). None si cancela o hay error.
+fn pick_nominas_files(win: &MainWindow) -> Option<Vec<PathBuf>> {
+    crate::app_logger::log_ui_event(
+        "Carga Nóminas",
+        "Selector de Archivos",
+        "Abrir Diálogo Nóminas",
+        "Mostrando selector de archivos (XML, ZIP, RAR)",
+    );
+    match crate::file_dialog::pick_files("Seleccionar Nóminas (XML, ZIP o RAR)", FILTROS_NOMINAS) {
+        crate::file_dialog::DialogResult::Seleccionado(paths) => {
+            log::info!("Carga Nóminas: {} archivo(s) seleccionado(s)", paths.len());
+            crate::app_logger::log_ui_event(
+                "Carga Nóminas",
+                "Selector de Archivos",
+                "Archivos Seleccionados",
+                &format!("{} archivo(s) elegido(s)", paths.len()),
+            );
+            Some(paths)
+        }
+        crate::file_dialog::DialogResult::Cancelado => None,
+        crate::file_dialog::DialogResult::Error(msg) => {
+            log::warn!("Error al seleccionar archivos de nóminas: {}", msg);
+            show_toast_message(win, &msg);
+            None
         }
     }
-    Some(found)
+}
+
+/// Diálogo de carpeta con búsqueda recursiva segura de nóminas. None si cancela, hay error o no hay archivos.
+fn pick_nominas_carpeta(win: &MainWindow) -> Option<Vec<PathBuf>> {
+    crate::app_logger::log_ui_event(
+        "Carga Nóminas",
+        "Selector de Carpetas",
+        "Abrir Diálogo Carpeta Nóminas",
+        "Mostrando selector de carpeta para búsqueda recursiva (XML, ZIP, RAR)",
+    );
+    let folder_path = match crate::file_dialog::pick_folder(
+        "Seleccionar Carpeta con Nóminas (Búsqueda Recursiva)",
+    ) {
+        crate::file_dialog::DialogResult::Seleccionado(p) => p,
+        crate::file_dialog::DialogResult::Cancelado => return None,
+        crate::file_dialog::DialogResult::Error(msg) => {
+            log::warn!("Error al seleccionar carpeta de nóminas: {}", msg);
+            show_toast_message(win, &msg);
+            return None;
+        }
+    };
+
+    let escaneo =
+        crate::file_dialog::escanear_archivos_por_extension(&folder_path, &["xml", "zip", "rar"]);
+    log::info!(
+        "Escaneo recursivo de nóminas en '{}': {} archivo(s), {} carpeta(s) sin acceso",
+        folder_path.display(),
+        escaneo.archivos.len(),
+        escaneo.directorios_sin_acceso
+    );
+    crate::app_logger::log_ui_event(
+        "Carga Nóminas",
+        "Selector de Carpetas",
+        "Resultado Búsqueda Recursiva",
+        &format!(
+            "Carpeta='{}', encontrados={}, sin_acceso={}",
+            folder_path.display(),
+            escaneo.archivos.len(),
+            escaneo.directorios_sin_acceso
+        ),
+    );
+
+    if escaneo.directorios_sin_acceso > 0 {
+        log::warn!(
+            "Se omitieron {} subcarpeta(s) sin permiso de acceso en '{}' (muestra: {:?})",
+            escaneo.directorios_sin_acceso,
+            folder_path.display(),
+            escaneo.errores_muestra
+        );
+    }
+
+    if escaneo.archivos.is_empty() {
+        if escaneo.directorios_sin_acceso > 0 {
+            show_toast_message(
+                win,
+                &format!(
+                    "No se encontraron nóminas (XML, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s). Verifique que eligió la carpeta correcta.",
+                    escaneo.directorios_sin_acceso
+                ),
+            );
+        } else {
+            show_toast_message(
+                win,
+                "No se encontraron archivos de nóminas (XML, ZIP o RAR) en la carpeta seleccionada.",
+            );
+        }
+        return None;
+    }
+
+    Some(escaneo.archivos)
 }
 
 /// Carga nóminas a nivel registro patronal (desde la vista Revisiones): aplican a todas sus revisiones.
@@ -231,8 +316,12 @@ fn cargar_nominas_desde_rp(
         return;
     };
 
-    // None = el usuario canceló el diálogo: no se cambia de vista.
-    let Some(paths) = (if por_carpeta { pick_nominas_carpeta() } else { pick_nominas_files() }) else {
+    // None = cancelado, error ya notificado o carpeta sin archivos: no se cambia de vista.
+    let Some(paths) = (if por_carpeta {
+        pick_nominas_carpeta(win)
+    } else {
+        pick_nominas_files(win)
+    }) else {
         return;
     };
     if paths.is_empty() {
@@ -255,13 +344,17 @@ fn cargar_nominas_desde_rp(
     }
 }
 
-/// Calcula el ancestro común más profundo de un conjunto de rutas.
+/// Calcula el ancestro común más profundo de un conjunto de rutas (normalizadas sin `\\?\`).
 fn common_ancestor(paths: &[PathBuf]) -> Option<PathBuf> {
     if paths.is_empty() {
         return None;
     }
-    let mut anc = paths[0].parent()?.to_path_buf();
-    for p in paths.iter().skip(1) {
+    let norm: Vec<PathBuf> = paths
+        .iter()
+        .map(|p| crate::paths::strip_windows_verbatim_prefix(p))
+        .collect();
+    let mut anc = norm[0].parent()?.to_path_buf();
+    for p in norm.iter().skip(1) {
         while !p.starts_with(&anc) {
             anc = anc.parent()?.to_path_buf();
         }
@@ -337,9 +430,10 @@ pub fn refresh_nominas_upload_state(ui: &MainWindow, session: &NominasUploadSess
         .iter()
         .enumerate()
         .filter_map(|(i, p)| {
+            let p_norm = crate::paths::strip_windows_verbatim_prefix(p);
             let rustfs_path = common_base
                 .as_ref()
-                .and_then(|base| p.strip_prefix(base).ok())
+                .and_then(|base| p_norm.strip_prefix(base).ok())
                 .map(|rel| {
                     let clean_c = sanitize_path_component(&rustfs_cliente);
                     let clean_rp = sanitize_path_component(&rustfs_rp);
@@ -347,7 +441,7 @@ pub fn refresh_nominas_upload_state(ui: &MainWindow, session: &NominasUploadSess
                     let clean_rel = sanitize_relative_path(&rel.to_string_lossy());
                     format!("correcciones/{}/{}/{}/Nominas/{}", clean_c, clean_rp, clean_rev, clean_rel)
                 });
-            build_file_item(i, p, rustfs_path)
+            build_file_item(i, &p_norm, rustfs_path)
         })
         .collect();
 
@@ -1274,7 +1368,7 @@ pub fn wire_nominas_upload_callbacks(
     let s1 = session.clone();
     app_logic.on_select_nominas_view_files(move || {
         let Some(win) = ui_weak.upgrade() else { return };
-        if let Some(paths) = pick_nominas_files() {
+        if let Some(paths) = pick_nominas_files(&win) {
             add_files_to_session(&s1, paths);
             if let Ok(st) = s1.lock() {
                 refresh_nominas_upload_state(&win, &st);
@@ -1287,7 +1381,7 @@ pub fn wire_nominas_upload_callbacks(
     let s2 = session.clone();
     app_logic.on_select_nominas_view_folder(move || {
         let Some(win) = ui_weak.upgrade() else { return };
-        if let Some(found) = pick_nominas_carpeta() {
+        if let Some(found) = pick_nominas_carpeta(&win) {
             add_files_to_session(&s2, found);
             if let Ok(st) = s2.lock() {
                 refresh_nominas_upload_state(&win, &st);
@@ -1950,5 +2044,33 @@ mod tests {
         // Otro contexto (con revisión): cambia y limpia.
         assert!(aplicar_contexto(&mut st, Some(contexto(true))));
         assert!(st.staged_paths.is_empty());
+    }
+
+    #[test]
+    fn add_files_to_session_normaliza_prefijo_verbatim_y_deduplica() {
+        let session = Arc::new(Mutex::new(NominasUploadSessionState::default()));
+        add_files_to_session(
+            &session,
+            vec![
+                PathBuf::from(r"\\?\C:\Users\anaka\OneDrive\Documentos\n1.xml"),
+                PathBuf::from(r"C:\Users\anaka\OneDrive\Documentos\n1.xml"),
+                PathBuf::from(r"\\?\UNC\srv\comp\n2.xml"),
+            ],
+        );
+        let st = session.lock().unwrap();
+        assert_eq!(
+            st.staged_paths,
+            vec![
+                PathBuf::from(r"C:\Users\anaka\OneDrive\Documentos\n1.xml"),
+                PathBuf::from(r"\\srv\comp\n2.xml"),
+            ]
+        );
+    }
+
+    #[test]
+    fn common_ancestor_funciona_con_mezcla_de_prefijo_verbatim() {
+        let a = PathBuf::from("/tmp/nominas/enero/a.xml");
+        let b = PathBuf::from("/tmp/nominas/febrero/b.xml");
+        assert_eq!(common_ancestor(&[a, b]), Some(PathBuf::from("/tmp/nominas")));
     }
 }

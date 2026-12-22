@@ -67,6 +67,7 @@ pub struct CeldaMes {
     pub ids_tramos_sin_obra: Vec<Uuid>,
     pub es_baja: bool,
     pub inconsistente: bool,
+    pub observacion: String,
     pub cedula_actualizada: bool,
     /// Obras del catálogo (sin chip aquí) con tope > 0 en el mes; vacío si la celda es baja.
     pub opciones: Vec<OpcionObraCelda>,
@@ -294,9 +295,25 @@ fn construir_celda(id_reporte: Uuid, grupo: &[&ReporteLiquidacionRowDb], obras: 
     candidatas.sort_by(|(ua, a), (ub, b)| (!ua).cmp(&!ub).then(a.numero.cmp(&b.numero)));
     let opciones: Vec<OpcionObraCelda> = candidatas.into_iter().map(|(_, o)| o).collect();
 
-    let inconsistente = grupo.iter().any(|t| t.tiene_inconsistencia)
-        || asignados > disponibles
-        || chips.iter().any(|c| c.dias > c.tope);
+    // Regla única de discrepancias: solamente cuando las fechas de las obras asignadas
+    // en el mes no abarcan los días asignados.
+    let obras_eval: Vec<(String, Option<NaiveDate>, Option<NaiveDate>, i32)> = chips
+        .iter()
+        .map(|ch| {
+            let (fi, ff) = obras
+                .iter()
+                .find(|o| o.id == ch.id_obra)
+                .map_or((None, None), |o| (o.fecha_inicio, o.fecha_fin));
+            (ch.numero.clone(), fi, ff, ch.dias)
+        })
+        .collect();
+    let obs = crate::reporte_view_logic::evaluar_discrepancia_fechas_obras(
+        primero.anio_periodo,
+        primero.mes_periodo_int,
+        &obras_eval,
+    );
+    let inconsistente = obs.is_some();
+    let observacion = obs.unwrap_or_default();
     let cedula_actualizada = grupo.iter().any(|t| t.cedula_actualizada);
 
     CeldaMes {
@@ -310,6 +327,7 @@ fn construir_celda(id_reporte: Uuid, grupo: &[&ReporteLiquidacionRowDb], obras: 
         ids_tramos_sin_obra,
         es_baja,
         inconsistente,
+        observacion,
         cedula_actualizada,
         opciones,
     }
@@ -541,6 +559,7 @@ fn celda_slint(c: &CeldaMes) -> AsigCelda {
         es_baja: c.es_baja,
         sin_obra: !c.es_baja && c.obras.is_empty(),
         inconsistente: c.inconsistente,
+        observacion: c.observacion.clone().into(),
         cedula_actualizada: c.cedula_actualizada,
     }
 }
@@ -559,6 +578,7 @@ fn celda_vacia(anio: i16, mes: i16) -> AsigCelda {
         es_baja: false,
         sin_obra: false,
         inconsistente: false,
+        observacion: SharedString::default(),
         cedula_actualizada: false,
     }
 }
@@ -1422,17 +1442,19 @@ mod tests {
 
     /// Escenario base: 3 empleados, 2 meses, 2 obras.
     fn datos_base() -> (Vec<ReporteLiquidacionRowDb>, Vec<ObraOptionDb>) {
-        let obras = vec![obra(100, "001"), obra(101, "002")];
+        let mut obra_002 = obra(101, "002");
+        // Obra 002 inicia el 15 de febrero (cubre 14 días en feb 2026 y todo marzo 2026).
+        obra_002.fecha_inicio = NaiveDate::from_ymd_opt(2026, 2, 15);
+        let obras = vec![obra(100, "001"), obra_002];
 
-        // Ana: Feb 30d con obra 001 (cédula actualizada); Mar 31d repartidos 15+16 en 001 y 002.
-        let mut ana_feb = con_obra(tramo(1, 11, 1, "Ana Lopez", 2026, 2, 30), 100, "001", 30);
+        // Ana: Feb 28d con obra 001 (cédula actualizada); Mar 31d repartidos 15+16 en 001 y 002.
+        let mut ana_feb = con_obra(tramo(1, 11, 1, "Ana Lopez", 2026, 2, 28), 100, "001", 28);
         ana_feb.cedula_actualizada = true;
         let ana_mar_1 = con_obra(tramo(2, 12, 1, "Ana Lopez", 2026, 3, 31), 100, "001", 15);
         let ana_mar_2 = con_obra(tramo(3, 12, 1, "Ana Lopez", 2026, 3, 31), 101, "002", 16);
 
-        // Carla: Feb 30d con obra 002 y tramo marcado con inconsistencia.
-        let mut carla_feb = con_obra(tramo(4, 21, 2, "Carla Méndez", 2026, 2, 30), 101, "002", 30);
-        carla_feb.tiene_inconsistencia = true;
+        // Carla: Feb 28d con obra 002 (inconsistente porque obra 002 solo cubre 14 días en feb).
+        let carla_feb = con_obra(tramo(4, 21, 2, "Carla Méndez", 2026, 2, 28), 101, "002", 28);
 
         // Ignacio: Feb 30d con 2 días de licencia y sin obra; Mar es baja.
         let mut ignacio_feb = tramo(5, 31, 3, "Ignacio Nunez", 2026, 2, 30);
@@ -1453,15 +1475,15 @@ mod tests {
         let nombres: Vec<&str> = m.filas.iter().map(|f| f.nombre.as_str()).collect();
         assert_eq!(nombres, vec!["Ana Lopez", "Carla Méndez", "Ignacio Nunez"]);
 
-        // Ana Feb: un chip de 30 días, consistente.
+        // Ana Feb: un chip de 28 días, consistente.
         let ana = &m.filas[0];
         let feb = ana.celdas[0].as_ref().expect("Ana Feb existe");
-        assert_eq!(feb.dias_cedula, 30);
-        assert_eq!(feb.disponibles, 30);
-        assert_eq!(feb.asignados, 30);
+        assert_eq!(feb.dias_cedula, 28);
+        assert_eq!(feb.disponibles, 28);
+        assert_eq!(feb.asignados, 28);
         assert_eq!(feb.obras.len(), 1);
         assert_eq!(feb.obras[0].numero, "001");
-        assert_eq!(feb.obras[0].dias, 30);
+        assert_eq!(feb.obras[0].dias, 28);
         assert_eq!(feb.obras[0].ids_tramos, vec![uid(1)]);
         assert_eq!(feb.obras[0].color_idx, 0);
         assert!(feb.ids_tramos_sin_obra.is_empty());
@@ -1786,5 +1808,67 @@ mod tests {
         let celda = celda_de(&[t], &[o]);
         assert_eq!(celda.obras[0].tope, 16);
         assert!(celda.inconsistente);
+        assert!(celda.observacion.contains("16"));
+    }
+
+    #[test]
+    fn celda_obra_abril_13_a_30_con_18_dias_y_30_cedula_sin_discrepancia() {
+        let mut o = obra(100, "OBRA-18");
+        o.fecha_inicio = NaiveDate::from_ymd_opt(2026, 4, 13);
+        o.fecha_fin = NaiveDate::from_ymd_opt(2026, 4, 30);
+        let mut t = con_obra(tramo(1, 10, 1, "Ana", 2026, 4, 30), 100, "OBRA-18", 18);
+        t.tiene_inconsistencia = true; // falso positivo previo que debe ignorarse
+        let celda = celda_de(&[t], &[o]);
+        assert!(!celda.inconsistente);
+        assert!(celda.observacion.is_empty());
+    }
+
+    #[test]
+    fn celda_obra_abril_13_a_30_con_25_dias_marca_discrepancia() {
+        let mut o = obra(100, "OBRA-18");
+        o.fecha_inicio = NaiveDate::from_ymd_opt(2026, 4, 13);
+        o.fecha_fin = NaiveDate::from_ymd_opt(2026, 4, 30);
+        let t = con_obra(tramo(1, 10, 1, "Ana", 2026, 4, 30), 100, "OBRA-18", 25);
+        let celda = celda_de(&[t], &[o]);
+        assert!(celda.inconsistente);
+        assert!(celda.observacion.contains("18"));
+        assert!(celda.observacion.contains("25"));
+    }
+
+    #[test]
+    fn celda_dos_obras_union_intervalos_abril() {
+        let mut oa = obra(100, "A");
+        oa.fecha_inicio = NaiveDate::from_ymd_opt(2026, 4, 1);
+        oa.fecha_fin = NaiveDate::from_ymd_opt(2026, 4, 15);
+        let mut ob = obra(101, "B");
+        ob.fecha_inicio = NaiveDate::from_ymd_opt(2026, 4, 10);
+        ob.fecha_fin = NaiveDate::from_ymd_opt(2026, 4, 20);
+
+        // 10 + 10 = 20 <= 20 unión -> sin discrepancia
+        let t1 = con_obra(tramo(1, 10, 1, "Ana", 2026, 4, 30), 100, "A", 10);
+        let t2 = con_obra(tramo(2, 10, 1, "Ana", 2026, 4, 30), 101, "B", 10);
+        let ok = celda_de(&[t1, t2], &[oa.clone(), ob.clone()]);
+        assert!(!ok.inconsistente);
+
+        // 15 + 11 = 26 > 20 unión -> con discrepancia
+        let t3 = con_obra(tramo(3, 10, 1, "Ana", 2026, 4, 30), 100, "A", 15);
+        let t4 = con_obra(tramo(4, 10, 1, "Ana", 2026, 4, 30), 101, "B", 11);
+        let err = celda_de(&[t3, t4], &[oa, ob]);
+        assert!(err.inconsistente);
+        assert!(err.observacion.contains("20"));
+        assert!(err.observacion.contains("26"));
+    }
+
+    #[test]
+    fn celda_movimiento_baja_con_obra_vigente_todo_el_mes_no_marca_discrepancia() {
+        let mut o = obra(100, "MES-COMPLETO");
+        o.fecha_inicio = NaiveDate::from_ymd_opt(2026, 4, 1);
+        o.fecha_fin = NaiveDate::from_ymd_opt(2026, 4, 30);
+        let alta = con_obra(tramo(1, 10, 1, "Ana", 2026, 4, 30), 100, "MES-COMPLETO", 20);
+        let mut baja = tramo(2, 10, 1, "Ana", 2026, 4, 0);
+        baja.clave = "BAJA".to_string();
+        baja.fecha = NaiveDate::from_ymd_opt(2026, 4, 10);
+        let celda = celda_de(&[alta, baja], &[o]);
+        assert!(!celda.inconsistente, "Movimiento BAJA con obra vigente todo el mes NO debe marcar discrepancia");
     }
 }

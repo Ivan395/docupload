@@ -69,6 +69,7 @@ pub struct ReporteSessionState {
     pub filter_obra_idx: usize,
     pub filter_periodo_idx: usize,
     pub filter_estado_idx: usize,
+    pub filter_solo_discrepancias: bool,
     pub expanded_row_id: Option<Uuid>,
 
     // Ordenamiento multi-criterio
@@ -133,6 +134,7 @@ impl Default for ReporteSessionState {
             filter_obra_idx: 0,
             filter_periodo_idx: 0,
             filter_estado_idx: 0,
+            filter_solo_discrepancias: false,
             expanded_row_id: None,
 
             sort_by_obra: false,
@@ -165,6 +167,139 @@ impl Default for ReporteSessionState {
             is_drawer_open: false,
         }
     }
+}
+
+/// Regla única de discrepancias del Reporte de Liquidaciones y Asignación:
+/// marca discrepancia **solamente** cuando las fechas de vigencia de una o varias obras
+/// asignadas en el mes `(anio, mes)` no abarcan los días asignados (o si hay días negativos).
+///
+/// Ignora cualquier otro criterio (como `total_dias_obras < dias_cedula`, movimientos ALTA/BAJA
+/// del trabajador o banderas heredadas).
+pub fn evaluar_discrepancia_fechas_obras(
+    anio: i16,
+    mes: i16,
+    obras_asignadas: &[(String, Option<NaiveDate>, Option<NaiveDate>, i32)],
+) -> Option<String> {
+    let anio_i32 = i32::from(anio);
+    let mes_u32 = u32::try_from(mes).ok()?;
+    let month_start = NaiveDate::from_ymd_opt(anio_i32, mes_u32, 1)?;
+    let month_end = if mes_u32 == 12 {
+        NaiveDate::from_ymd_opt(anio_i32 + 1, 1, 1)?.pred_opt()?
+    } else {
+        NaiveDate::from_ymd_opt(anio_i32, mes_u32 + 1, 1)?.pred_opt()?
+    };
+
+    let mut observaciones: Vec<String> = Vec::new();
+    let mut positivas: Vec<(&str, Option<NaiveDate>, Option<NaiveDate>, i32)> = Vec::new();
+
+    for (num, fi, ff, dias) in obras_asignadas {
+        let etiqueta = if num.trim().is_empty() { "S/N" } else { num.trim() };
+        if *dias < 0 {
+            observaciones.push(format!(
+                "La obra {etiqueta} tiene días asignados negativos ({dias}) en {mes}/{anio}."
+            ));
+        } else if *dias > 0 {
+            positivas.push((etiqueta, *fi, *ff, *dias));
+        }
+    }
+
+    if positivas.is_empty() {
+        return if observaciones.is_empty() {
+            None
+        } else {
+            Some(observaciones.join(" "))
+        };
+    }
+
+    let mut intervalos_validos: Vec<(NaiveDate, NaiveDate)> = Vec::new();
+    let mut total_dias_asignados: i32 = 0;
+
+    for (num, fi, ff, dias) in &positivas {
+        total_dias_asignados += *dias;
+        let s = fi.unwrap_or(month_start).max(month_start);
+        let e = ff.unwrap_or(month_end).min(month_end);
+        let cubiertos = if s <= e {
+            intervalos_validos.push((s, e));
+            (e - s).num_days() as i32 + 1
+        } else {
+            0
+        };
+        if cubiertos == 0 {
+            observaciones.push(format!(
+                "La obra {num} no tiene vigencia en {mes}/{anio} (0 días cubiertos), pero tiene {dias} días asignados."
+            ));
+        } else if *dias > cubiertos {
+            observaciones.push(format!(
+                "La obra {num} solo abarca {cubiertos} días en {mes}/{anio}, pero tiene {dias} días asignados."
+            ));
+        }
+    }
+
+    if positivas.len() >= 2 {
+        intervalos_validos.sort_by_key(|&(s, e)| (s, e));
+        let mut dias_union: i32 = 0;
+        let mut cur: Option<(NaiveDate, NaiveDate)> = None;
+        for (s, e) in intervalos_validos {
+            match cur {
+                None => cur = Some((s, e)),
+                Some((cs, ce)) if s <= ce => {
+                    cur = Some((cs, ce.max(e)));
+                }
+                Some((cs, ce)) => {
+                    dias_union += (ce - cs).num_days() as i32 + 1;
+                    cur = Some((s, e));
+                }
+            }
+        }
+        if let Some((cs, ce)) = cur {
+            dias_union += (ce - cs).num_days() as i32 + 1;
+        }
+        if total_dias_asignados > dias_union {
+            observaciones.push(format!(
+                "Las obras asignadas abarcan en conjunto {dias_union} días en {mes}/{anio}, pero suman {total_dias_asignados} días."
+            ));
+        }
+    }
+
+    if observaciones.is_empty() {
+        None
+    } else {
+        Some(observaciones.join(" "))
+    }
+}
+
+/// Evalúa la discrepancia por fechas de obras para el conjunto de tramos de un empleado-mes.
+pub(crate) fn evaluar_discrepancia_grupo_filas(
+    anio: i16,
+    mes: i16,
+    filas_grupo: &[&ReporteLiquidacionRowDb],
+    catalogo_principal: &[ObraOptionDb],
+    catalogo_respaldo: &[ObraOptionDb],
+) -> Option<String> {
+    let mut por_obra: BTreeMap<Uuid, (String, Option<NaiveDate>, Option<NaiveDate>, i32)> = BTreeMap::new();
+    for x in filas_grupo {
+        let Some(oid) = x.id_registro_obra else {
+            continue;
+        };
+        let entry = por_obra.entry(oid).or_insert_with(|| {
+            let obra_opt = catalogo_principal
+                .iter()
+                .find(|o| o.id == oid)
+                .or_else(|| catalogo_respaldo.iter().find(|o| o.id == oid));
+            let numero = if !x.obra_numero.trim().is_empty() {
+                x.obra_numero.trim().to_string()
+            } else {
+                obra_opt.map(|o| o.numero.trim().to_string()).unwrap_or_default()
+            };
+            let (fi, ff) = obra_opt.map_or((None, None), |o| (o.fecha_inicio, o.fecha_fin));
+            (numero, fi, ff, 0)
+        });
+        entry.3 += i32::from(x.dias_obra);
+    }
+
+    let tuplas: Vec<(String, Option<NaiveDate>, Option<NaiveDate>, i32)> =
+        por_obra.into_values().collect();
+    evaluar_discrepancia_fechas_obras(anio, mes, &tuplas)
 }
 
 /// Etiqueta de la columna RFC/CURP.
@@ -956,10 +1091,40 @@ pub fn apply_reporte_filtering(state: &mut ReporteSessionState) {
         None
     };
 
+    // Precalcular padres con discrepancia por fechas de obras si está activo el filtro rápido
+    let padres_con_discrepancia: HashSet<Uuid> = if state.filter_solo_discrepancias {
+        let mut por_padre: HashMap<Uuid, Vec<&ReporteLiquidacionRowDb>> = HashMap::new();
+        for r in &state.all_rows {
+            por_padre.entry(r.id_parent_reporte_liq).or_default().push(r);
+        }
+        por_padre
+            .into_iter()
+            .filter_map(|(parent_id, grupo)| {
+                let primero = grupo.first()?;
+                let mes = mes_num(primero) as i16;
+                evaluar_discrepancia_grupo_filas(
+                    primero.anio_periodo,
+                    mes,
+                    &grupo,
+                    &state.all_obras_options,
+                    &state.obras_options,
+                )
+                .map(|_| parent_id)
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
     state.filtered_rows = state
         .all_rows
         .iter()
         .filter(|r| {
+            // Filtro rápido toggle: Solo discrepancias (exclusivamente por fechas de obras)
+            if state.filter_solo_discrepancias && !padres_con_discrepancia.contains(&r.id_parent_reporte_liq) {
+                return false;
+            }
+
             // Filtro de búsqueda textual
             if !q.is_empty() {
                 let matches_name = r.nombre_trabajador.to_lowercase().contains(&q);
@@ -1254,7 +1419,40 @@ pub fn render_reporte_ui(ui: &MainWindow, state: &ReporteSessionState) {
     };
     app_data.set_reporte_kpi_diferencia_str(dif_str.into());
 
-    // 5. Paginación
+    // 5. Paginación y conteo de discrepancias (exclusivamente por fechas de obras)
+    let mut discrepancias_por_padre: HashMap<Uuid, Option<String>> = HashMap::new();
+    {
+        let mut por_padre: HashMap<Uuid, Vec<&ReporteLiquidacionRowDb>> = HashMap::new();
+        for r in &state.all_rows {
+            por_padre.entry(r.id_parent_reporte_liq).or_default().push(r);
+        }
+        for (parent_id, grupo) in por_padre {
+            if let Some(primero) = grupo.first() {
+                let mes = mes_num(primero) as i16;
+                let obs = evaluar_discrepancia_grupo_filas(
+                    primero.anio_periodo,
+                    mes,
+                    &grupo,
+                    &state.all_obras_options,
+                    &state.obras_options,
+                );
+                discrepancias_por_padre.insert(parent_id, obs);
+            }
+        }
+    }
+    let discrepancias_count = state
+        .all_rows
+        .iter()
+        .filter(|r| {
+            discrepancias_por_padre
+                .get(&r.id_parent_reporte_liq)
+                .and_then(|o| o.as_ref())
+                .is_some()
+        })
+        .count() as i32;
+    app_data.set_reporte_discrepancias_count(discrepancias_count);
+    app_data.set_reporte_filter_solo_discrepancias(state.filter_solo_discrepancias);
+
     let total_rows = state.filtered_rows.len();
     let page_size = if state.page_size == 0 { 100 } else { state.page_size };
     let total_pages = if total_rows == 0 { 1 } else { (total_rows + page_size - 1) / page_size };
@@ -1341,26 +1539,14 @@ pub fn render_reporte_ui(ui: &MainWindow, state: &ReporteSessionState) {
             format!("{}-{}", num, x.dias_obra)
         }).collect::<Vec<_>>().join(" ");
 
-        let dias_mismatch = if is_baja {
-            r.dias_obra > 0 || r.subtotal > 0.001
-        } else if is_assigned {
-            total_dias_obras != (r.dias_cedula as i32) || r.dias_obra < 0
-        } else {
-            false
-        };
-
-        let tiene_inconsistencia = r.tiene_inconsistencia || dias_mismatch;
-        let observacion_validacion = if !r.observacion_validacion.trim().is_empty() {
-            r.observacion_validacion.clone()
-        } else if dias_mismatch {
-            if is_baja {
-                "Movimiento de BAJA no debe tener días de obra ni importe asignado.".to_string()
-            } else {
-                format!("Suma de días asignados ({}) no coincide con los días de cédula ({}).", total_dias_obras, r.dias_cedula)
-            }
-        } else {
-            String::new()
-        };
+        // Regla única de discrepancia: exclusivamente cuando las fechas de las obras asignadas
+        // en el mes no abarcan los días asignados.
+        let obs_fechas = discrepancias_por_padre
+            .get(&r.id_parent_reporte_liq)
+            .and_then(|o| o.clone());
+        let tiene_inconsistencia = obs_fechas.is_some();
+        let dias_mismatch = tiene_inconsistencia;
+        let observacion_validacion = obs_fechas.unwrap_or_default();
 
         let is_expanded = state.expanded_row_id == Some(r.id_reporte_liq);
         let movimientos_resumen = if is_expanded {
@@ -1907,6 +2093,7 @@ pub fn sync_and_load_reporte_data(
         state.filter_obra_idx = 0;
         state.filter_periodo_idx = 0;
         state.filter_estado_idx = 0;
+        state.filter_solo_discrepancias = false;
 
         // Reset del filtro avanzado y de su modal
         state.filtro = FiltroAvanzado::default();
@@ -2536,6 +2723,21 @@ pub fn wire_reporte_liquidaciones_callbacks(
                 );
                 let mut state = session_clone.lock().unwrap();
                 state.filter_estado_idx = idx as usize;
+                apply_reporte_filtering(&mut state);
+                render_reporte_ui(&ui, &state);
+            }
+        });
+    }
+
+    // 6b. Filtro rápido toggle: Solo discrepancias
+    {
+        let ui_weak = main_window.as_weak();
+        let session_clone = reporte_session.clone();
+        app_logic.on_reporte_toggle_solo_discrepancias(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut state = session_clone.lock().unwrap();
+                state.filter_solo_discrepancias = !state.filter_solo_discrepancias;
+                state.current_page = 1;
                 apply_reporte_filtering(&mut state);
                 render_reporte_ui(&ui, &state);
             }
@@ -5426,6 +5628,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
                 state.filter_obra_idx = 0;
                 state.filter_periodo_idx = 0;
                 state.filter_estado_idx = 0;
+                state.filter_solo_discrepancias = false;
                 state.filtro = FiltroAvanzado::default();
                 state.filtro_activo = false;
                 state.filtro_aplicado_seleccion = false;
@@ -5445,6 +5648,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
                 app_data.set_reporte_filter_obra_idx(0);
                 app_data.set_reporte_filter_periodo_idx(0);
                 app_data.set_reporte_filter_estado_idx(0);
+                app_data.set_reporte_filter_solo_discrepancias(false);
                 app_data.set_reporte_unique_empleados_search("".into());
                 app_data.set_show_reporte_emp_modal(false);
 
@@ -6857,6 +7061,122 @@ mod tests {
         assert!(is_obra2_selected, "C0995853 debe estar seleccionada");
         assert!(!is_obra3_selected, "C0995860 NO debe estar seleccionada");
     }
+
+    #[test]
+    fn discrepancia_obra_abril_13_a_30_con_18_dias_y_30_cedula_no_es_discrepancia() {
+        let obras = vec![(
+            "C0100001".to_string(),
+            NaiveDate::from_ymd_opt(2026, 4, 13),
+            NaiveDate::from_ymd_opt(2026, 4, 30),
+            18,
+        )];
+        assert!(
+            evaluar_discrepancia_fechas_obras(2026, 4, &obras).is_none(),
+            "18 días asignados en obra vigente 13–30 abril (18 días cubiertos) NO debe marcar discrepancia aunque cédula tenga 30 días"
+        );
+    }
+
+    #[test]
+    fn discrepancia_obra_abril_13_a_30_con_25_dias_si_es_discrepancia() {
+        let obras = vec![(
+            "C0100001".to_string(),
+            NaiveDate::from_ymd_opt(2026, 4, 13),
+            NaiveDate::from_ymd_opt(2026, 4, 30),
+            25,
+        )];
+        let obs = evaluar_discrepancia_fechas_obras(2026, 4, &obras)
+            .expect("25 días asignados excede los 18 días cubiertos por la obra");
+        assert!(obs.contains("C0100001"));
+        assert!(obs.contains("18"));
+        assert!(obs.contains("25"));
+    }
+
+    #[test]
+    fn discrepancia_dos_obras_union_intervalos() {
+        // Obra A: 1–15 abril (15d), Obra B: 10–20 abril (11d), unión = 1–20 abril (20d).
+        let ok = vec![
+            (
+                "OBRA-A".to_string(),
+                NaiveDate::from_ymd_opt(2026, 4, 1),
+                NaiveDate::from_ymd_opt(2026, 4, 15),
+                10,
+            ),
+            (
+                "OBRA-B".to_string(),
+                NaiveDate::from_ymd_opt(2026, 4, 10),
+                NaiveDate::from_ymd_opt(2026, 4, 20),
+                10,
+            ),
+        ];
+        assert!(
+            evaluar_discrepancia_fechas_obras(2026, 4, &ok).is_none(),
+            "10d + 10d = 20d <= 20d unión -> NO discrepancia"
+        );
+
+        let excede = vec![
+            (
+                "OBRA-A".to_string(),
+                NaiveDate::from_ymd_opt(2026, 4, 1),
+                NaiveDate::from_ymd_opt(2026, 4, 15),
+                15,
+            ),
+            (
+                "OBRA-B".to_string(),
+                NaiveDate::from_ymd_opt(2026, 4, 10),
+                NaiveDate::from_ymd_opt(2026, 4, 20),
+                11,
+            ),
+        ];
+        let obs = evaluar_discrepancia_fechas_obras(2026, 4, &excede)
+            .expect("15d + 11d = 26d > 20d unión -> SÍ discrepancia");
+        assert!(obs.contains("20"));
+        assert!(obs.contains("26"));
+    }
+
+    #[test]
+    fn discrepancia_sin_vigencia_y_movimientos_baja_alta_ignorados() {
+        // Obra fuera del mes -> SÍ discrepancia
+        let fuera = vec![(
+            "OBRA-FUERA".to_string(),
+            NaiveDate::from_ymd_opt(2026, 5, 1),
+            NaiveDate::from_ymd_opt(2026, 5, 31),
+            5,
+        )];
+        let obs = evaluar_discrepancia_fechas_obras(2026, 4, &fuera)
+            .expect("Obra sin vigencia en abril con 5 días asignados -> SÍ discrepancia");
+        assert!(obs.contains("0 días cubiertos"));
+
+        // Grupo con movimientos ALTA/BAJA en abril pero obra vigente todo abril y 15 días asignados -> NO discrepancia
+        let obra_id = Uuid::now_v7();
+        let parent_id = Uuid::now_v7();
+        let cat = vec![ObraOptionDb {
+            id: obra_id,
+            numero: "OBRA-MES".to_string(),
+            tipo_obra: String::new(),
+            fecha_inicio: NaiveDate::from_ymd_opt(2026, 4, 1),
+            fecha_fin: NaiveDate::from_ymd_opt(2026, 4, 30),
+            label: "OBRA-MES".to_string(),
+            creado_usuario: true,
+            monto: 0.0,
+        }];
+        let mut fila_alta = super::tests_filtro_avanzado::fila(2026, 4, Some(obra_id), "JUAN", "123", "RFC", "CURP");
+        fila_alta.id_parent_reporte_liq = parent_id;
+        fila_alta.obra_numero = "OBRA-MES".to_string();
+        fila_alta.dias_cedula = 30;
+        fila_alta.dias_obra = 15;
+        fila_alta.clave = "ALTA".to_string();
+        fila_alta.tiene_inconsistencia = true; // falso positivo previo que debe ignorarse
+        let mut fila_baja = super::tests_filtro_avanzado::fila(2026, 4, None, "JUAN", "123", "RFC", "CURP");
+        fila_baja.id_parent_reporte_liq = parent_id;
+        fila_baja.clave = "BAJA".to_string();
+        fila_baja.subtotal = 100.0;
+        fila_baja.tiene_inconsistencia = true;
+
+        assert!(
+            evaluar_discrepancia_grupo_filas(2026, 4, &[&fila_alta, &fila_baja], &cat, &[]).is_none(),
+            "Movimientos ALTA/BAJA y banderas previas NO deben causar discrepancia si la obra abarca los días"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -6927,7 +7247,7 @@ mod tests_filtro_avanzado {
     use super::*;
 
     /// Fila de prueba con valores neutros; los campos relevantes se ajustan después.
-    fn fila(anio: i16, mes: u32, obra: Option<Uuid>, nombre: &str, nss: &str, rfc: &str, curp: &str) -> ReporteLiquidacionRowDb {
+    pub(super) fn fila(anio: i16, mes: u32, obra: Option<Uuid>, nombre: &str, nss: &str, rfc: &str, curp: &str) -> ReporteLiquidacionRowDb {
         ReporteLiquidacionRowDb {
             id_reporte_liq: Uuid::now_v7(),
             id_parent_reporte_liq: Uuid::now_v7(),
