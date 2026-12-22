@@ -1,6 +1,6 @@
 [package]
 name = "docu_ffacd"
-version = "0.6.15"
+version = "0.6.16"
 edition = "2024"
 authors = ["Firma Fiscal ACD <soporte@firmafiscalacd.com>"]
 description = "DocuUpload - Procesamiento concurrente y validación de nóminas CFDI (SAT SOAP) y cédulas SUA IMSS"
@@ -22,12 +22,12 @@ rust_decimal = "1.43"
 calamine = "0.40"
 slint = "1.19.1"
 chrono = "0.4"
-fancy-regex = "0.21"
+fancy-regex = "0.22"
 indexmap = "2.15"
 log = "0.4"
 rayon = "1.12"
 roxmltree = "0.21"
-rust_xlsxwriter = "0.106"
+rust_xlsxwriter = "0.107"
 unidecode = "0.3"
 walkdir = "3.1"
 zip = { version = "9.10", default-features = false, features = ["deflate", "deflate64"] }
@@ -50,6 +50,10 @@ tokio = { version = "1", default-features = false, features = ["rt", "sync", "ti
 # Verificación de librerías del sistema cargadas en tiempo de ejecución (dlopen)
 libloading = "0.9"
 
+[target.'cfg(windows)'.dependencies]
+# Diálogo nativo Win32 IFileOpenDialog y resolución de carpetas conocidas (FOLDERID_Documents / OneDrive)
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 # Las capturas de QA visual (src/captura_vistas_ui.rs) escriben PNG sin depender de ImageMagick (CI de Windows y macOS).
 png = "0.18"
@@ -65,7 +69,7 @@ winres = "0.1"
 name = "DocUpload"
 identifier = "com.docuffacd.docupload"
 icon = ["ui/assets/app_icon.png", "ui/assets/app_icon_256.png", "ui/assets/app_icon.ico", "ui/assets/app_icon.icns"]
-version = "0.6.15"
+version = "0.6.16"
 copyright = "Copyright © 2026 Firma Fiscal ACD. Todos los derechos reservados."
 category = "Business"
 short_description = "DocUpload Fiscal & Nóminas"

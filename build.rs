@@ -15,6 +15,25 @@ fn main() {
         res.set("ProductVersion", &ver);
         res.set("FileVersion", &ver);
         res.set("LegalCopyright", "Copyright © 2026 Firma Fiscal ACD");
+        // Habilita rutas largas (> 260 caracteres, habitual con OneDrive) y ejecución como usuario estándar.
+        res.set_manifest(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>
+"#,
+        );
         let _ = res.compile().unwrap();
     }
 }

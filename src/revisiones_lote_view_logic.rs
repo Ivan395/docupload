@@ -273,12 +273,18 @@ pub fn wire_revisiones_lote_callbacks(
         let estado = estado.clone();
         app_logic.on_revisiones_lote_elegir_archivo(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let Some(path) = rfd::FileDialog::new()
-                .set_title("Seleccionar archivo de revisiones")
-                .add_filter("CSV o Excel", &["csv", "xlsx"])
-                .pick_file()
-            else {
-                return;
+            let filtros = [crate::file_dialog::FiltroArchivo {
+                nombre: "CSV o Excel",
+                extensiones: &["csv", "xlsx"],
+            }];
+            let path = match crate::file_dialog::pick_file("Seleccionar archivo de revisiones", &filtros) {
+                crate::file_dialog::DialogResult::Seleccionado(path) => path,
+                crate::file_dialog::DialogResult::Cancelado => return,
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("No se pudo abrir el selector de archivo de revisiones: {msg}");
+                    show_toast_message(&ui, &msg);
+                    return;
+                }
             };
             ui.global::<AppData>().set_revisiones_lote_procesando(true);
             let ui_weak = ui.as_weak();

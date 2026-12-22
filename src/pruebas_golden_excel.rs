@@ -325,7 +325,8 @@ fn golden_borrador_solo_vista_filtrada_marca_encabezado() {
 #[test]
 fn golden_entregable_v3_protegido_y_sin_banner() {
     let salida = ArchivoTemporal::nuevo("golden_entregable");
-    generar(&salida.0, &meta_completo(), ModoEntregable::Entregable { version: 3 })
+    let meta = meta_completo();
+    generar(&salida.0, &meta, ModoEntregable::Entregable { version: 3 })
         .expect("el entregable con encabezado completo debe generarse");
     let partes = partes_xlsx(&salida.0);
 
@@ -334,8 +335,20 @@ fn golden_entregable_v3_protegido_y_sin_banner() {
     for (numero, xml) in &hojas {
         let cabecera = encabezado_impresion(xml);
         assert!(
-            cabecera.contains("ENTREGABLE IMSS v3"),
-            "hoja {numero} sin marca ENTREGABLE IMSS v3"
+            !cabecera.contains("ENTREGABLE IMSS"),
+            "hoja {numero} no debe contener la leyenda ENTREGABLE IMSS en la cabecera: {cabecera}"
+        );
+        assert!(
+            !cabecera.contains("&amp;C") && !cabecera.contains("&C"),
+            "hoja {numero} no debe incluir marcador central vacío &C en la cabecera: {cabecera}"
+        );
+        assert!(
+            cabecera.contains(&meta.cliente_nombre),
+            "hoja {numero} debe conservar la Razón Social en la cabecera: {cabecera}"
+        );
+        assert!(
+            cabecera.contains(&meta.revision_folio),
+            "hoja {numero} debe conservar el Folio en la cabecera: {cabecera}"
         );
         assert!(!cabecera.contains("BORRADOR"), "hoja {numero} con marca de borrador");
         assert!(xml.contains("<sheetProtection"), "hoja {numero} sin protección");

@@ -5498,6 +5498,27 @@
      "tipo_pg": "timestamp with time zone",
      "nulo": false,
      "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "inicia_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "revocado_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "id_registro_obra",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
     }
    ],
    "fks": [
@@ -5530,6 +5551,16 @@
       "id"
      ],
      "on_delete": "CASCADE"
+    },
+    {
+     "columnas": [
+      "id_registro_obra"
+     ],
+     "tabla_ref": "registros_obras",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
     }
    ],
    "indices": [

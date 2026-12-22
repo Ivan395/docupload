@@ -3,16 +3,20 @@
 //!
 //! Ejecutar:
 //!   cargo test captura_vistas -- --ignored --nocapture
-//! Variables de entorno: CAPTURA_DIR (por defecto /tmp/capturas_ui), CAPTURA_VISTAS (lista de vistas separadas
-//! por comas), CAPTURA_ALTO (alto fijo para todas), CAPTURA_PESTANA_NOMINAS (pestaña del resumen de la carga
+//! Variables de entorno: CAPTURA_DIR (por defecto /tmp/capturas_ui), CAPTURA_VISTAS (lista de vistas y escenas
+//! separadas por comas), CAPTURA_ALTO (alto fijo para todas), CAPTURA_PESTANA_NOMINAS (pestaña del resumen de la carga
 //! de nóminas, 0–3) y SLINT_SCALE_FACTOR (escala de pantalla; el flujo capturas-ui.yml usa 1.25 en Windows).
+//!
+//! Además de las vistas, las ESCENAS preparan un estado concreto sobre una vista: pestañas de Gestión de Permisos
+//! (view 12), modales de permisos y notificación sobre registros_obras (view 4) y la asignación por empleado y el
+//! reporte con discrepancias (view 7). Cada escena limpia el estado de la anterior antes de prepararse.
 //!
 //! Los tamaños son lógicos (lo que ve el layout de Slint): 1920×1080 al 125 % maximizado deja ≈ 1536×816 útiles
 //! (barra de tareas y título fuera), al 150 % ≈ 1280×680, una laptop de 1366×768 al 100 % ≈ 1366×728 y una
 //! MacBook Air de 13" ≈ 1440×860. Una laptop de 1366×768 al 125 % deja ≈ 1093×545.
 
 use crate::*;
-use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -47,6 +51,87 @@ const VISTAS: [(i32, &str); 11] = [
     (9, "nominas"),
     (10, "carga_nominas"),
 ];
+
+/// Paso de captura: nombre de archivo (sin tamaño), tamaño lógico, vista y estado a preparar antes de capturar.
+struct Paso {
+    nombre: String,
+    ancho: u32,
+    alto: u32,
+    vista: i32,
+    sidebar: bool,
+    preparar: fn(&AppData),
+}
+
+/// Escena con estado propio sobre una vista. Su nombre es el que se usa en CAPTURA_VISTAS.
+struct Escena {
+    nombre: &'static str,
+    vista: i32,
+    preparar: fn(&AppData),
+}
+
+/// Escenas de permisos, asignación y reporte. Se capturan en cada tamaño, igual que las vistas.
+const ESCENAS: [Escena; 9] = [
+    Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
+    Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
+    Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
+    Escena { nombre: "modal_solicitar", vista: 4, preparar: escena_modal_solicitar },
+    Escena { nombre: "modal_compartir", vista: 4, preparar: escena_modal_compartir },
+    Escena { nombre: "modal_conceder", vista: 4, preparar: escena_modal_conceder },
+    Escena { nombre: "permiso_notificacion", vista: 4, preparar: escena_permiso_notificacion },
+    Escena { nombre: "asig_discrepancias", vista: 7, preparar: escena_asig_discrepancias },
+    Escena { nombre: "reporte_discrepancias", vista: 7, preparar: escena_reporte_discrepancias },
+];
+
+/// Empleados falsos de la asignación por empleado (25) y de las filas con discrepancia.
+const NOMBRES_EMPLEADOS: [&str; 25] = [
+    "Juan Pérez López", "María Fernanda Gómez Ruiz", "José Luis Hernández Castro", "Ana Sofía Martínez",
+    "Carlos Alberto Ramírez Sánchez", "Luis Ángel Torres", "Patricia Morales Vega", "Miguel Ángel Flores Díaz",
+    "Rosa Elena Jiménez", "Francisco Javier Reyes Ortiz", "Laura Cristina Mendoza", "Pedro Antonio Guzmán Silva",
+    "Sergio Iván Cárdenas", "Verónica Lozano Pineda", "Ricardo Salinas Ortega", "Gabriela Aguirre Núñez",
+    "Hugo Alejandro Ibarra", "Claudia Patricia Sosa", "Eduardo Medina Rangel", "Adriana Beltrán Olvera",
+    "Arturo Villareal Cruz", "Diana Lizeth Valdés", "Jorge Armando Puente", "Silvia Ortiz Benavides",
+    "Oscar Rodolfo Tijerina",
+];
+
+/// Obras falsas de la asignación: (id, número, nombre, vigencia).
+const OBRAS_ASIG: [(&str, &str, &str, &str); 3] = [
+    ("ob0", "C1229500", "Edificio Corporativo Norte", "01/03/2026 - 31/12/2026"),
+    ("ob1", "C1229501", "Bodega Industrial Acuña", "15/03/2026 - 30/11/2026"),
+    ("ob2", "C1229502", "Carretera Federal 57 tramo 12", "15/05/2026 - 31/12/2026"),
+];
+
+/// Empleado cuya asignación se muestra con el detalle de 12 meses abierto.
+const EMP_SEL: usize = 4;
+
+const MESES_ASIG: [&str; 12] = [
+    "Ene 2026", "Feb 2026", "Mar 2026", "Abr 2026", "May 2026", "Jun 2026",
+    "Jul 2026", "Ago 2026", "Sep 2026", "Oct 2026", "Nov 2026", "Dic 2026",
+];
+const MESES_LARGOS: [&str; 12] = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre",
+    "Noviembre", "Diciembre",
+];
+
+/// Lista de textos para los `[string]` de AppData.
+fn lista(v: &[&str]) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(v.iter().map(|s| SharedString::from(*s)).collect::<Vec<SharedString>>()))
+}
+
+/// Permiso base falso; cada lista lo completa con los campos que cambian.
+fn permiso(id: &str, revision: &str, estado: &str, tipo: &str) -> PermisoUi {
+    PermisoUi {
+        id: id.into(),
+        id_revision: format!("rev-{id}").into(),
+        revision: revision.into(),
+        registro_patronal: "A4455667788".into(),
+        cliente: "CONSTRUCTORA DEMO DEL NORTE SA DE CV".into(),
+        dueno: "Anakaren Montserrat Beltran Sifuentes".into(),
+        tipo: tipo.into(),
+        estado: estado.into(),
+        creado: "21/12/2026 09:14".into(),
+        ..Default::default()
+    }
+}
 
 fn llenar_datos(w: &MainWindow) {
     let a = w.global::<AppData>();
@@ -156,6 +241,174 @@ fn llenar_datos(w: &MainWindow) {
         .collect();
     a.set_empleados_list(ModelRc::new(VecModel::from(emps)));
     llenar_resumen_nominas(&a);
+    llenar_permisos(&a);
+}
+
+/// Datos de Gestión de Permisos (view 12) y de los modales de permisos. Solo llena las listas y las fechas;
+/// qué modal o pestaña se ve lo decide cada escena.
+fn llenar_permisos(a: &AppData) {
+    // Pendientes recibidas: temporal con obra, permanente y transferencia con motivo largo.
+    let recibidos_pendientes = vec![
+        PermisoUi {
+            solicitante: "Juan Pablo Hernández Ortiz".into(),
+            obra_numero: "C1229502".into(),
+            motivo: "Necesito corregir las fechas de inicio de las obras C1229502 y C1229503 antes de la entrega \
+                     a IMSS, con la documentación del contrato firmado el 2 de marzo y las actas de inicio de obra."
+                .into(),
+            soy_dueno: true,
+            ..permiso("pr1", "0503/CCE/2026/0220S", "PENDIENTE", "TEMPORAL")
+        },
+        PermisoUi {
+            solicitante: "Lucía Fernanda Campos Rey".into(),
+            motivo: "Acompaño al área de nóminas en el cierre de la revisión; requiero edición permanente \
+                     mientras dure la revisión."
+                .into(),
+            es_permanente: true,
+            soy_dueno: true,
+            ..permiso("pr2", "0503/CCE/2026/0221S", "PENDIENTE", "PERMANENTE")
+        },
+        PermisoUi {
+            solicitante: "Ricardo Salinas Ortega".into(),
+            motivo: "Me asignaron esta revisión por cambio de cartera; solicito que pase a mi nombre para dar \
+                     seguimiento a la prórroga con el IMSS y a las observaciones de la revisión hasta su conclusión, \
+                     incluyendo la entrega de documentación complementaria."
+                .into(),
+            es_transferencia: true,
+            soy_dueno: true,
+            ..permiso("pr3", "0503/CCE/2026/0222S", "PENDIENTE", "TRANSFERENCIA")
+        },
+    ];
+    a.set_permisos_pendientes_recibidos(ModelRc::new(VecModel::from(recibidos_pendientes)));
+
+    // Pendientes enviadas: solicitud propia a otra dueña.
+    let enviados = vec![PermisoUi {
+        dueno: "Ana Patricia Ruiz Gómez".into(),
+        solicitante: "Anakaren Montserrat Beltran Sifuentes".into(),
+        obra_numero: "C1229500".into(),
+        motivo: "Solicito el permiso para ajustar los días de la obra C1229500 en la cédula de noviembre.".into(),
+        creado: "20/12/2026 16:40".into(),
+        ..permiso("pe1", "0503/CCE/2026/0223S", "PENDIENTE", "TEMPORAL")
+    }];
+    a.set_permisos_pendientes_enviados(ModelRc::new(VecModel::from(enviados)));
+
+    // Otorgados: un estado por fila (APROBADO, PROGRAMADO, REVOCADO, EXPIRADO, RECHAZADO) y mezcla de tipos.
+    let otorgados = vec![
+        PermisoUi {
+            solicitante: "Juan Pablo Hernández Ortiz".into(),
+            obra_numero: "C1229501".into(),
+            inicia: "01/12/2026 08:00".into(),
+            expira: "31/12/2026 18:00".into(),
+            vigencia: "Temporal · 01/12/2026 al 31/12/2026".into(),
+            motivo: "Corrección de fechas de obra.".into(),
+            puede_revocar: true,
+            ..permiso("o1", "0503/CCE/2026/0220S", "APROBADO", "TEMPORAL")
+        },
+        PermisoUi {
+            solicitante: "Lucía Fernanda Campos Rey".into(),
+            inicia: "10/10/2026 09:00".into(),
+            vigencia: "Permanente (revocable)".into(),
+            es_permanente: true,
+            puede_revocar: true,
+            ..permiso("o2", "0503/CCE/2026/0221S", "APROBADO", "PERMANENTE")
+        },
+        PermisoUi {
+            solicitante: "Ricardo Salinas Ortega".into(),
+            inicia: "02/01/2027 08:00".into(),
+            expira: "31/01/2027 18:00".into(),
+            vigencia: "Temporal · 02/01/2027 al 31/01/2027".into(),
+            puede_revocar: true,
+            ..permiso("o3", "0503/CCE/2026/0222S", "PROGRAMADO", "TEMPORAL")
+        },
+        PermisoUi {
+            solicitante: "Patricia Morales Vega".into(),
+            inicia: "01/09/2026 08:00".into(),
+            revocado: "15/11/2026 17:45".into(),
+            motivo: "Se revoca al cerrar la revisión.".into(),
+            es_permanente: true,
+            ..permiso("o4", "0503/CCE/2026/0223S", "REVOCADO", "PERMANENTE")
+        },
+        PermisoUi {
+            solicitante: "Miguel Ángel Flores Díaz".into(),
+            inicia: "01/10/2026 08:00".into(),
+            expira: "15/12/2026 18:00".into(),
+            vigencia: "Temporal · 01/10/2026 al 15/12/2026".into(),
+            ..permiso("o5", "0503/CCE/2026/0224S", "EXPIRADO", "TEMPORAL")
+        },
+        PermisoUi {
+            solicitante: "Rosa Elena Jiménez".into(),
+            motivo: "Rechazado: la revisión sigue vigente con el dueño.".into(),
+            es_transferencia: true,
+            ..permiso("o6", "0503/CCE/2026/0220S", "RECHAZADO", "TRANSFERENCIA")
+        },
+    ];
+    a.set_permisos_otorgados(ModelRc::new(VecModel::from(otorgados)));
+
+    // Recibidos: permisos que me concedieron otras dueñas.
+    let recibidos = vec![
+        PermisoUi {
+            dueno: "Anakaren Montserrat Beltran Sifuentes".into(),
+            obra_numero: "C1229502".into(),
+            inicia: "01/12/2026 08:00".into(),
+            expira: "31/12/2026 18:00".into(),
+            vigencia: "Temporal · 01/12/2026 al 31/12/2026".into(),
+            ..permiso("r1", "0503/CCE/2026/0220S", "APROBADO", "TEMPORAL")
+        },
+        PermisoUi {
+            dueno: "Ana Patricia Ruiz Gómez".into(),
+            inicia: "02/01/2027 08:00".into(),
+            expira: "31/01/2027 18:00".into(),
+            vigencia: "Temporal · 02/01/2027 al 31/01/2027".into(),
+            ..permiso("r2", "0503/CCE/2026/0224S", "PROGRAMADO", "TEMPORAL")
+        },
+        PermisoUi {
+            dueno: "Anakaren Montserrat Beltran Sifuentes".into(),
+            inicia: "01/11/2026 08:00".into(),
+            revocado: "18/12/2026 10:00".into(),
+            ..permiso("r3", "0503/CCE/2026/0221S", "REVOCADO", "TEMPORAL")
+        },
+        PermisoUi {
+            dueno: "Ana Patricia Ruiz Gómez".into(),
+            inicia: "05/10/2026 08:00".into(),
+            vigencia: "Permanente (revocable)".into(),
+            motivo: "Permiso de por vida para la carga de nóminas del registro patronal.".into(),
+            es_permanente: true,
+            ..permiso("r4", "0503/CCE/2026/0225S", "APROBADO", "PERMANENTE")
+        },
+    ];
+    a.set_permisos_recibidos(ModelRc::new(VecModel::from(recibidos)));
+
+    // Vigencia del formulario de aprobación en la pestaña de solicitudes.
+    a.set_permiso_aprob_permanente(false);
+    a.set_permiso_aprob_inicio_fecha("22/12/2026".into());
+    a.set_permiso_aprob_inicio_hora("08:00".into());
+    a.set_permiso_aprob_fin_fecha("31/12/2026".into());
+    a.set_permiso_aprob_fin_hora("18:00".into());
+
+    // Modales de la revisión abierta (view 4 y revisión seleccionada).
+    a.set_revision_dueno_nombre("Anakaren Montserrat Beltran Sifuentes".into());
+    a.set_selected_revision_nombre("0503/CCE/2026/0220S".into());
+    a.set_solicitud_obras(lista(&["Toda la revisión", "C1229500", "C1229501", "C1229502"]));
+    a.set_compartir_analistas(lista(&[
+        "Juan Pablo Hernández Ortiz",
+        "Lucía Fernanda Campos Rey",
+        "Ricardo Salinas Ortega",
+        "Patricia Morales Vega",
+    ]));
+    a.set_compartir_inicio_fecha("22/12/2026".into());
+    a.set_compartir_inicio_hora("08:00".into());
+    a.set_compartir_fin_fecha("31/12/2026".into());
+    a.set_compartir_fin_hora("18:00".into());
+    a.set_conceder_revisiones(lista(&["0503/CCE/2026/0220S", "0503/CCE/2026/0221S", "0503/CCE/2026/0222S"]));
+    a.set_conceder_analistas(lista(&[
+        "Juan Pablo Hernández Ortiz",
+        "Lucía Fernanda Campos Rey",
+        "Ricardo Salinas Ortega",
+        "Patricia Morales Vega",
+    ]));
+    a.set_conceder_inicio_fecha("22/12/2026".into());
+    a.set_conceder_inicio_hora("08:00".into());
+    a.set_conceder_fin_fecha("31/12/2026".into());
+    a.set_conceder_fin_hora("18:00".into());
 }
 
 /// Resumen de la carga de nóminas con el cálculo real (`resumir`) sobre nóminas falsas: 12 trabajadores,
@@ -199,6 +452,296 @@ fn llenar_resumen_nominas(a: &AppData) {
     a.set_nominas_view_state(2);
 }
 
+// ─── Escenas: estado previo a cada captura ───────────────────────────────────
+
+/// Vuelve al estado de llenar_datos en lo que tocan las escenas, para que una no herede a la anterior.
+fn limpiar_escena(a: &AppData) {
+    a.set_show_solicitar_permiso(false);
+    a.set_show_compartir_revision(false);
+    a.set_show_conceder_permiso_modal(false);
+    a.set_permiso_noti_visible(false);
+    a.set_reporte_tab_idx(0);
+    a.set_reporte_liquidaciones_access_allowed(false);
+    a.set_reporte_filter_solo_discrepancias(false);
+    a.set_reporte_discrepancias_count(0);
+    a.set_reporte_selected_count(0);
+    a.set_reporte_total_filtered(0);
+    a.set_reporte_liquidaciones_list(ModelRc::new(VecModel::from(Vec::<ReporteLiquidacionRow>::new())));
+    a.set_asig_filas(ModelRc::new(VecModel::from(Vec::<AsigEmpleadoFila>::new())));
+    a.set_asig_detalle(ModelRc::new(VecModel::from(Vec::<AsigCelda>::new())));
+    a.set_asig_empleado_sel_id("".into());
+    a.set_asig_empleado_sel_nombre("".into());
+}
+
+fn sin_preparar(_a: &AppData) {}
+
+fn escena_permisos_solicitudes(a: &AppData) {
+    a.set_permisos_vista_pestana(0);
+}
+
+fn escena_permisos_otorgados(a: &AppData) {
+    a.set_permisos_vista_pestana(1);
+}
+
+fn escena_permisos_recibidos(a: &AppData) {
+    a.set_permisos_vista_pestana(2);
+}
+
+fn escena_modal_solicitar(a: &AppData) {
+    a.set_solicitud_tipo(0);
+    a.set_solicitud_obra_indice(2);
+    a.set_solicitud_motivo(
+        "Necesito editar los días de la obra C1229501 de enero a marzo porque la bitácora de obra se corrigió \
+         con el residente; el cambio afecta la cédula de febrero."
+            .into(),
+    );
+    a.set_show_solicitar_permiso(true);
+}
+
+fn escena_modal_compartir(a: &AppData) {
+    a.set_compartir_indice(0);
+    a.set_compartir_tipo(0);
+    a.set_show_compartir_revision(true);
+}
+
+fn escena_modal_conceder(a: &AppData) {
+    a.set_conceder_rev_indice(0);
+    a.set_conceder_ana_indice(0);
+    a.set_conceder_tipo(0);
+    a.set_show_conceder_permiso_modal(true);
+}
+
+fn escena_permiso_notificacion(a: &AppData) {
+    a.set_permiso_noti_tipo("solicitud".into());
+    a.set_permiso_noti_titulo("Solicitud de permiso de edición".into());
+    a.set_permiso_noti_mensaje(
+        "Juan Pablo Hernández Ortiz solicita permiso temporal para editar la revisión 0503/CCE/2026/0220S, obra \
+         C1229502, del 01/01/2027 al 31/01/2027. Motivo: corregir las fechas de inicio de las obras antes de la \
+         entrega a IMSS. Revísala en Gestión de Permisos."
+            .into(),
+    );
+    a.set_permiso_noti_visible(true);
+}
+
+/// Observación de discrepancia por fechas de obra para la celda (empleado, mes). Vacía si no hay discrepancia.
+fn observacion(e: usize, m: usize) -> &'static str {
+    match (e, m) {
+        (EMP_SEL, 2) => {
+            "Discrepancia por fechas de obra: la obra C1229501 inicia el 15/03/2026, pero la cédula de marzo registra \
+             trabajo desde el 01/03/2026. Los 14 días previos al inicio de la obra no tienen obra vigente que los \
+             respalde y deben asignarse o justificarse antes de cerrar el mes."
+        }
+        (EMP_SEL, 5) => {
+            "Discrepancia por fechas de obra: la obra C1229502 vence el 20/05/2026 y la cédula de mayo registra \
+             trabajo hasta el 31/05/2026. Los 11 días posteriores al vencimiento quedan sin respaldo; revisa la \
+             prórroga o reasigna esos días a otra obra vigente."
+        }
+        (EMP_SEL, 8) => {
+            "Discrepancia por fechas de obra: en septiembre la obra C1229500 y la obra C1229501 se traslapan del 10 al \
+             18/09/2026, por lo que los mismos días aparecen asignados a dos obras. Ajusta los días de una de ellas \
+             para que la suma no supere los 30 días de la cédula."
+        }
+        (11, 3) => "Los días asignados superan los días de obra vigentes en el periodo.",
+        (19, 9) => "La fecha de fin de la obra es anterior al último día asignado.",
+        _ => "",
+    }
+}
+
+/// Dos obras en la misma celda: solo en algunas celdas del empleado seleccionado y de otro empleado.
+fn dos_obras(e: usize, m: usize) -> bool {
+    (e == EMP_SEL && m == 4) || (e == 11 && m == 6)
+}
+
+/// Días asignados en la celda (empleado, mes). Cero en las celdas sin obra.
+fn asignados(e: usize, m: usize) -> i32 {
+    if (e == 7 && m == 9) || (m == 3 && e % 6 == 2) {
+        0
+    } else if dos_obras(e, m) {
+        26
+    } else {
+        15 + ((e + m) % 4) as i32 * 3
+    }
+}
+
+fn opciones_asig() -> ModelRc<AsigObraOpcionCelda> {
+    let v: Vec<AsigObraOpcionCelda> = OBRAS_ASIG
+        .iter()
+        .enumerate()
+        .map(|(j, o)| AsigObraOpcionCelda { id_obra: o.0.into(), numero: o.1.into(), tope: 30, color_idx: j as i32 })
+        .collect();
+    ModelRc::new(VecModel::from(v))
+}
+
+fn chips_asig(e: usize, m: usize) -> Vec<AsigObraChip> {
+    let total = asignados(e, m);
+    if total == 0 {
+        return Vec::new();
+    }
+    let k = (e + m) % 3;
+    let mut v = vec![AsigObraChip {
+        id_obra: OBRAS_ASIG[k].0.into(),
+        numero: OBRAS_ASIG[k].1.into(),
+        dias: if dos_obras(e, m) { 18 } else { total },
+        color_idx: k as i32,
+        tope: 30,
+    }];
+    if dos_obras(e, m) {
+        let k2 = (k + 1) % 3;
+        v.push(AsigObraChip {
+            id_obra: OBRAS_ASIG[k2].0.into(),
+            numero: OBRAS_ASIG[k2].1.into(),
+            dias: 8,
+            color_idx: k2 as i32,
+            tope: 30,
+        });
+    }
+    v
+}
+
+fn celda_asig(e: usize, m: usize) -> AsigCelda {
+    let asignados_mes = asignados(e, m);
+    let obs = observacion(e, m);
+    AsigCelda {
+        existe: true,
+        id_reporte: format!("RL-{:04}", e * 12 + m + 1).into(),
+        etiqueta_mes: MESES_ASIG[m].into(),
+        dias_cedula: 30,
+        disponibles: 30 - asignados_mes,
+        asignados: asignados_mes,
+        obras: ModelRc::new(VecModel::from(chips_asig(e, m))),
+        opciones: opciones_asig(),
+        es_baja: e == 7 && m == 9,
+        sin_obra: asignados_mes == 0,
+        inconsistente: !obs.is_empty(),
+        observacion: obs.into(),
+        cedula_actualizada: e % 4 == 0 && m == 0,
+    }
+}
+
+fn fila_asig(e: usize) -> AsigEmpleadoFila {
+    let celdas: Vec<AsigCelda> = (0..MESES_ASIG.len()).map(|m| celda_asig(e, m)).collect();
+    AsigEmpleadoFila {
+        id_empleado: format!("EMP-{:03}", e + 1).into(),
+        nombre: NOMBRES_EMPLEADOS[e].into(),
+        nss: format!("{:011}", 52_017_898_700u64 + e as u64).into(),
+        rfc: format!("HEJL{:06}KL{}", 780304 + e, e % 10).into(),
+        num_obras: if (0..MESES_ASIG.len()).any(|m| dos_obras(e, m)) { 2 } else { 1 },
+        tiene_inconsistencia: (0..MESES_ASIG.len()).any(|m| !observacion(e, m).is_empty()),
+        cedula_actualizada: e % 4 == 0,
+        celdas: ModelRc::new(VecModel::from(celdas)),
+    }
+}
+
+/// Pestaña "Asignación por empleado" del reporte (reporte_tab_idx 1): 12 meses, 25 empleados, un empleado
+/// seleccionado con su detalle, 3 celdas con discrepancia y observación larga, y celdas con dos obras.
+fn escena_asig_discrepancias(a: &AppData) {
+    a.set_reporte_tab_idx(1);
+    a.set_reporte_liquidaciones_access_allowed(true);
+    a.set_asig_meses(lista(&MESES_ASIG));
+
+    let obras: Vec<AsigObraOpcion> = OBRAS_ASIG
+        .iter()
+        .enumerate()
+        .map(|(k, o)| AsigObraOpcion {
+            id_obra: o.0.into(),
+            numero: o.1.into(),
+            label: format!("{} · {}", o.1, o.2).into(),
+            vigencia: o.3.into(),
+            color_idx: k as i32,
+        })
+        .collect();
+    a.set_asig_obras(ModelRc::new(VecModel::from(obras)));
+
+    let filas: Vec<AsigEmpleadoFila> = (0..NOMBRES_EMPLEADOS.len()).map(fila_asig).collect();
+    let total = (NOMBRES_EMPLEADOS.len() * MESES_ASIG.len()) as i32;
+    let mut con_obra = 0i32;
+    let mut inconsistencias = 0i32;
+    for e in 0..NOMBRES_EMPLEADOS.len() {
+        for m in 0..MESES_ASIG.len() {
+            if asignados(e, m) > 0 {
+                con_obra += 1;
+            }
+            if !observacion(e, m).is_empty() {
+                inconsistencias += 1;
+            }
+        }
+    }
+    let cedula_actualizada = (0..NOMBRES_EMPLEADOS.len()).filter(|e| e % 4 == 0).count() as i32;
+
+    a.set_asig_filas(ModelRc::new(VecModel::from(filas)));
+    a.set_asig_total(total);
+    a.set_asig_con_obra(con_obra);
+    a.set_asig_sin_obra(total - con_obra);
+    a.set_asig_inconsistencias(inconsistencias);
+    a.set_asig_cedula_actualizada(cedula_actualizada);
+    a.set_asig_porcentaje(con_obra as f32 / total.max(1) as f32 * 100.0);
+    a.set_asig_escenario_texto("Escenario 2 · Discrepancias por fechas de obra".into());
+    a.set_asig_filtro_idx(0);
+    a.set_asig_busqueda("".into());
+    a.set_asig_puede_deshacer(false);
+    a.set_asig_procesando(false);
+
+    a.set_asig_empleado_sel_id(format!("EMP-{:03}", EMP_SEL + 1).into());
+    a.set_asig_empleado_sel_nombre(NOMBRES_EMPLEADOS[EMP_SEL].into());
+    let detalle: Vec<AsigCelda> = (0..MESES_ASIG.len()).map(|m| celda_asig(EMP_SEL, m)).collect();
+    a.set_asig_detalle(ModelRc::new(VecModel::from(detalle)));
+}
+
+/// Pestaña "Detalle de cuotas" del reporte con el filtro "Solo discrepancias" activo: las filas son las celdas con
+/// discrepancia de la asignación, algunas marcadas.
+fn escena_reporte_discrepancias(a: &AppData) {
+    a.set_reporte_tab_idx(0);
+    a.set_reporte_liquidaciones_access_allowed(true);
+
+    let mut filas: Vec<ReporteLiquidacionRow> = Vec::new();
+    for e in 0..NOMBRES_EMPLEADOS.len() {
+        for m in 0..MESES_ASIG.len() {
+            let obs = observacion(e, m);
+            if obs.is_empty() {
+                continue;
+            }
+            let n = filas.len();
+            let k = (e + m) % 3;
+            let dias = asignados(e, m);
+            filas.push(ReporteLiquidacionRow {
+                selected: n % 2 == 0,
+                tiene_inconsistencia: true,
+                observacion_validacion: obs.into(),
+                idx: n as i32 + 1,
+                id_reporte_liq: format!("RL-{:04}", e * 12 + m + 1).into(),
+                id_liquidacion: format!("LIQ-{:05}", 14000 + e * 12 + m).into(),
+                periodo: format!("2026/{:02} - {} 2026", m + 1, MESES_LARGOS[m]).into(),
+                nss: format!("{:011}", 52_017_898_700u64 + e as u64).into(),
+                rfc_curp: format!("HEJL{:06}KL{}", 780304 + e, e % 10).into(),
+                nombre_trabajador: NOMBRES_EMPLEADOS[e].into(),
+                pensionado: "NO".into(),
+                registro_patronal: "A4455667788".into(),
+                id_registro_obra: OBRAS_ASIG[k].0.into(),
+                obra_numero: OBRAS_ASIG[k].1.into(),
+                obra_label: format!("{} · {}", OBRAS_ASIG[k].1, OBRAS_ASIG[k].2).into(),
+                vinculaciones_resumen: format!("{}-{}", OBRAS_ASIG[k].1, dias).into(),
+                is_assigned: true,
+                dias_cedula: 30,
+                total_dias_obras: dias,
+                dias_mismatch: true,
+                ..Default::default()
+            });
+        }
+    }
+
+    let total = filas.len() as i32;
+    let seleccionadas = filas.iter().filter(|f| f.selected).count() as i32;
+    a.set_reporte_liquidaciones_list(ModelRc::new(VecModel::from(filas)));
+    a.set_reporte_filter_solo_discrepancias(true);
+    a.set_reporte_discrepancias_count(total);
+    a.set_reporte_selected_count(seleccionadas);
+    a.set_reporte_total_filtered(total);
+    a.set_reporte_page_current(1);
+    a.set_reporte_page_total(1);
+    a.set_reporte_page_start_row(1);
+    a.set_reporte_page_end_row(total);
+}
+
 fn guardar_png(dir: &Path, nombre: &str, buf: &SharedPixelBuffer<Rgba8Pixel>) -> std::io::Result<PathBuf> {
     let ruta = dir.join(format!("{nombre}.png"));
     let mut enc = png::Encoder::new(BufWriter::new(File::create(&ruta)?), buf.width(), buf.height());
@@ -210,8 +753,16 @@ fn guardar_png(dir: &Path, nombre: &str, buf: &SharedPixelBuffer<Rgba8Pixel>) ->
     Ok(ruta)
 }
 
-/// Pasos: (nombre de archivo, ancho, alto, vista, sidebar abierto).
-fn pasos() -> Vec<(String, u32, u32, i32, bool)> {
+/// Indica si la captura `nombre` está en CAPTURA_VISTAS (sin filtro, se capturan todas).
+fn incluida(filtro: Option<&str>, nombre: &str) -> bool {
+    match filtro {
+        None => true,
+        Some(f) => f.split(',').any(|x| x == nombre),
+    }
+}
+
+/// Pasos: vistas y escenas por cada tamaño, en ese orden.
+fn pasos() -> Vec<Paso> {
     let filtro = std::env::var("CAPTURA_VISTAS").ok();
     // CAPTURA_ALTO fija el alto de todas las capturas, para ver lo que queda abajo de la vista.
     let alto_fijo: Option<u32> = std::env::var("CAPTURA_ALTO").ok().and_then(|v| v.parse().ok());
@@ -219,10 +770,23 @@ fn pasos() -> Vec<(String, u32, u32, i32, bool)> {
     for (tn, ancho, alto) in TAMANOS {
         let alto = alto_fijo.unwrap_or(alto);
         for (id, vn) in VISTAS {
-            if filtro.as_deref().is_some_and(|f| !f.split(',').any(|x| x == vn)) {
+            if !incluida(filtro.as_deref(), vn) {
                 continue;
             }
-            v.push((format!("{vn}_{tn}"), ancho, alto, id, true));
+            v.push(Paso { nombre: format!("{vn}_{tn}"), ancho, alto, vista: id, sidebar: true, preparar: sin_preparar });
+        }
+        for esc in ESCENAS.iter() {
+            if !incluida(filtro.as_deref(), esc.nombre) {
+                continue;
+            }
+            v.push(Paso {
+                nombre: format!("{}_{tn}", esc.nombre),
+                ancho,
+                alto,
+                vista: esc.vista,
+                sidebar: true,
+                preparar: esc.preparar,
+            });
         }
     }
     v
@@ -271,7 +835,7 @@ fn captura_vistas() {
             if i > 0 {
                 match win.window().take_snapshot() {
                     Ok(buf) => {
-                        let (nombre, ancho, alto, ..) = &pasos[i - 1];
+                        let Paso { nombre, ancho, alto, .. } = &pasos[i - 1];
                         let escala = win.window().scale_factor();
                         // Si el sistema recorta la ventana (pantalla más chica), la captura no es del tamaño pedido.
                         println!(
@@ -284,7 +848,7 @@ fn captura_vistas() {
                             Err(e) => eprintln!("{nombre}: no se guardó: {e}"),
                         }
                     }
-                    Err(e) => eprintln!("{}: sin captura: {e}", pasos[i - 1].0),
+                    Err(e) => eprintln!("{}: sin captura: {e}", pasos[i - 1].nombre),
                 }
             }
             if i >= pasos.len() {
@@ -292,8 +856,11 @@ fn captura_vistas() {
                 let _ = slint::quit_event_loop();
                 return;
             }
-            let (_, ancho, alto, vista, sidebar) = &pasos[i];
+            let Paso { vista, sidebar, ancho, alto, preparar, .. } = &pasos[i];
             let a = win.global::<AppData>();
+            // Cierra modales y estado de la escena anterior (ya capturada) antes de preparar esta.
+            limpiar_escena(&a);
+            preparar(&a);
             a.set_is_sidebar_open(*sidebar);
             a.set_current_view(*vista);
             win.window().set_size(slint::LogicalSize::new(*ancho as f32, *alto as f32));

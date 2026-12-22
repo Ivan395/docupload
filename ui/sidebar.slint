@@ -649,6 +649,63 @@ export component Sidebar inherits Rectangle {
                     }
                 }
 
+                // Permisos de Edición -> View 12 (siempre habilitado)
+                Rectangle {
+                    height: 42px;
+                    border-radius: 8px;
+                    background: AppData.current_view == 12 ? #1e3a8a : (btn_permisos.has-hover ? #f8fafc : transparent);
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: space-between;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            Image { source: @image-url("assets/icons/lock.svg"); colorize: AppData.current_view == 12 ? #ffffff : #1e293b; width: 17px; height: 17px; }
+                            Text {
+                                text: "Permisos de Edición";
+                                font-size: 13px;
+                                overflow: elide;
+                                font-weight: 700;
+                                color: AppData.current_view == 12 ? #ffffff : #1e293b;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if AppData.permisos_pendientes_para_mi > 0 : Rectangle {
+                            height: 20px;
+                            min-width: 22px;
+                            border-radius: 10px;
+                            background: #dc2626;
+                            y: (parent.height - self.height) / 2;
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                alignment: center;
+                                Text {
+                                    text: "" + AppData.permisos_pendientes_para_mi;
+                                    font-size: 10.5px;
+                                    font-weight: 800;
+                                    color: #ffffff;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    btn_permisos := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            AppLogic.navigate_view(12);
+                        }
+                    }
+                }
+
             }
 
         }

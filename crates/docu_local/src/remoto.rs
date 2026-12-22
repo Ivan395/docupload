@@ -71,6 +71,60 @@ pub async fn conectar_pg(cfg: &ConfigRemota, cred: &CredencialesAnalista) -> Res
     Ok(pool)
 }
 
+/// Conecta un `PgListener` al PostgreSQL central y se suscribe al canal `docu_permisos`
+/// para recibir notificaciones en tiempo real de solicitudes, aprobaciones, rechazos y revocaciones.
+pub async fn conectar_listener_permisos(
+    cfg: &ConfigRemota,
+    cred: &CredencialesAnalista,
+) -> Resultado<sqlx::postgres::PgListener> {
+    let ssl = PgSslMode::from_str(&cfg.pg_ssl_mode).unwrap_or(PgSslMode::Prefer);
+    let opciones = PgConnectOptions::new()
+        .host(&cfg.pg_host)
+        .port(cfg.pg_puerto)
+        .database(&cfg.pg_base)
+        .username(&cred.usuario)
+        .password(&cred.contrasena)
+        .ssl_mode(ssl)
+        .application_name("docupload-permisos-rt")
+        .log_slow_statements(log::LevelFilter::Debug, Duration::from_secs(5));
+    let limite = Duration::from_secs(cfg.timeout_s.max(1) as u64 + 15);
+    let mut listener = con_limite_de(limite, "la conexión de escucha de permisos", async {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .max_lifetime(None)
+            .idle_timeout(None)
+            .acquire_timeout(Duration::from_secs(cfg.timeout_s.max(1) as u64))
+            .connect_with(opciones)
+            .await
+            .map_err(|e| Error::SinConexion(describir_error_conexion(&e)))?;
+        let mut l = sqlx::postgres::PgListener::connect_with(&pool)
+            .await
+            .map_err(|e| Error::SinConexion(describir_error_conexion(&e)))?;
+        l.ignore_pool_close_event(true);
+        Ok::<_, Error>(l)
+    })
+    .await?;
+    con_limite_de(limite, "la suscripción al canal docu_permisos", async {
+        listener
+            .listen("docu_permisos")
+            .await
+            .map_err(|e| Error::SinConexion(describir_error_conexion(&e)))
+    })
+    .await?;
+    Ok(listener)
+}
+
+/// Comprueba que la conexión de escucha sigue viva con un `SELECT 1` sobre la propia conexión.
+///
+/// Con una VPN cortada sin cerrar el TCP, `recv` se queda mudo para siempre; esta consulta falla o expira
+/// (10 s) y el llamador reconecta.
+pub async fn comprobar_listener(listener: &mut sqlx::postgres::PgListener) -> Resultado<()> {
+    con_limite_de(Duration::from_secs(10), "la comprobación de la escucha de permisos", async {
+        sqlx::query("SELECT 1").execute(listener).await.map(|_| ())
+    })
+    .await
+}
+
 /// Cambia la contraseña del usuario del analista en el servidor con `ALTER ROLE CURRENT_USER`.
 ///
 /// Se conecta con la contraseña actual y manda solo el verificador SCRAM-SHA-256 de la nueva: la contraseña en

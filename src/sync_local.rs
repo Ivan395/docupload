@@ -15,8 +15,9 @@
 //!   [`actualizar_contrasena_local`] (ya cambiada en otro equipo; solo guarda la nueva si el servidor la acepta).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use docu_local::motor;
 use docu_local::perfil::RutasPerfil;
@@ -24,8 +25,34 @@ use docu_local::perfil::RutasPerfil;
 /// Disparador global para despertar al hilo de sincronización inmediatamente tras cambios locales.
 static DISPARADOR_SYNC: OnceLock<Arc<(Mutex<bool>, Condvar)>> = OnceLock::new();
 
+type ObservadorRemoto = Arc<dyn Fn() + Send + Sync + 'static>;
+static OBSERVADORES_REMOTOS: OnceLock<Mutex<Vec<ObservadorRemoto>>> = OnceLock::new();
+static ESCUCHA_RT_INICIADA: AtomicBool = AtomicBool::new(false);
+
 fn disparador_sync() -> &'static Arc<(Mutex<bool>, Condvar)> {
     DISPARADOR_SYNC.get_or_init(|| Arc::new((Mutex::new(false), Condvar::new())))
+}
+
+fn observadores_remotos() -> &'static Mutex<Vec<ObservadorRemoto>> {
+    OBSERVADORES_REMOTOS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registra un callback que se invocará cuando lleguen cambios remotos desde PostgreSQL
+/// (especialmente en `revisiones_permisos` y `alertas`). Seguro para llamar desde cualquier hilo.
+pub fn registrar_observador_remoto(cb: Box<dyn Fn() + Send + Sync + 'static>) {
+    if let Ok(mut lista) = observadores_remotos().lock() {
+        lista.push(Arc::from(cb));
+    }
+}
+
+fn notificar_observadores_remotos() {
+    let callbacks: Vec<ObservadorRemoto> = {
+        let lista = observadores_remotos().lock().unwrap_or_else(|e| e.into_inner());
+        lista.clone()
+    };
+    for cb in callbacks {
+        cb();
+    }
 }
 
 /// Avisa al hilo de sincronización en segundo plano que existen cambios locales listos para subir.
@@ -89,7 +116,7 @@ pub fn configurado() -> bool {
 /// Un ciclo: crea la base local si falta y sincroniza. Devuelve un resumen legible.
 pub fn sincronizar_ahora() -> Result<String, String> {
     let r = rutas();
-    let inicio = std::time::Instant::now();
+    let inicio = Instant::now();
     match motor::ciclo(&r, &mut |_: &str| contrasena_del_archivo(), &|_| {}) {
         Ok(res) => {
             let mut texto = String::new();
@@ -100,6 +127,9 @@ pub fn sincronizar_ahora() -> Result<String, String> {
             log::info!("{texto}");
             recalcular_reportes_pendientes();
             crate::analista_view_logic::refrescar_analista_del_equipo();
+            if res.sync.bajados > 0 || res.base_creada {
+                notificar_observadores_remotos();
+            }
             Ok(texto)
         }
         Err(docu_local::Error::EnCurso) => Ok("Otra parte del programa ya está sincronizando.".into()),
@@ -107,6 +137,175 @@ pub fn sincronizar_ahora() -> Result<String, String> {
             log::warn!("Sincronización con el servidor central: {e}");
             Err(e.to_string())
         }
+    }
+}
+
+/// Espera máxima a que otro ciclo libere el candado antes de rendirse y dejar el cambio al hilo en segundo plano.
+const ESPERA_CANDADO_MAX: Duration = Duration::from_secs(15);
+/// Pausa entre reintentos mientras otro ciclo tiene el candado.
+const PAUSA_CANDADO: Duration = Duration::from_millis(400);
+
+/// Sincronización rápida de BD con espera: si otro ciclo tiene el candado (`EnCurso`), reintenta cada 400 ms
+/// hasta 15 s. Si se agota, avisa al hilo de sincronización en segundo plano y devuelve `Ok(None)`: así un cambio
+/// de permisos no se queda esperando al siguiente ciclo (hasta 60 s).
+fn sincronizar_bd_rapida_con_espera() -> Result<Option<docu_local::sync::ResumenSync>, docu_local::Error> {
+    let r = rutas();
+    let inicio = Instant::now();
+    loop {
+        match motor::sincronizar_bd_rapida(&r, &mut |_: &str| contrasena_del_archivo()) {
+            Ok(res) => return Ok(Some(res)),
+            Err(docu_local::Error::EnCurso) if inicio.elapsed() < ESPERA_CANDADO_MAX => {
+                std::thread::sleep(PAUSA_CANDADO);
+            }
+            Err(docu_local::Error::EnCurso) => {
+                notificar_cambios_locales();
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Sincronización rápida solo de base de datos (sin listar ni sincronizar RustFS), pensada para propagar
+/// y recibir cambios de permisos y alertas en menos de 0.5 s.
+///
+/// Bloqueante (hasta 15 s si otro ciclo tiene el candado): llamarla solo desde hilos secundarios.
+pub fn sincronizar_permisos_rapido() -> Result<String, String> {
+    let inicio = Instant::now();
+    match sincronizar_bd_rapida_con_espera() {
+        Ok(Some(res)) => {
+            let texto = format!("Sincronización rápida BD: {} ({:.2} s).", res.texto(), inicio.elapsed().as_secs_f64());
+            log::info!("{texto}");
+            if res.bajados > 0 {
+                recalcular_reportes_pendientes();
+                crate::analista_view_logic::refrescar_analista_del_equipo();
+                notificar_observadores_remotos();
+            }
+            Ok(texto)
+        }
+        Ok(None) => Ok("Otra parte del programa ya está sincronizando.".into()),
+        Err(e) => {
+            log::warn!("Sincronización rápida de permisos: {e}");
+            Err(e.to_string())
+        }
+    }
+}
+
+/// Lanza un hilo dedicado (`docu-permisos-rt`) que escucha el canal `docu_permisos` de PostgreSQL
+/// mediante `PgListener` y ejecuta [`sincronizar_permisos_rapido`] al instante cuando llega un evento.
+///
+/// Si se pierde la conexión (p. ej. VPN caída/reiniciada), reintenta con backoff exponencial
+/// (2 s, 5 s, 10 s, máx. 30 s) y ejecuta un fallback ligero de sincronización BD cada 10 s mientras
+/// no haya listener conectado.
+pub fn iniciar_escucha_permisos_tiempo_real() {
+    if ESCUCHA_RT_INICIADA.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let res = std::thread::Builder::new().name("docu-permisos-rt".into()).spawn(|| {
+        const BACKOFF_SEGS: [u64; 5] = [2, 5, 10, 20, 30];
+        const INTERVALO_FALLBACK_DESCONECTADO: Duration = Duration::from_secs(10);
+        const ESPERA_RECV: Duration = Duration::from_secs(30);
+
+        let mut intento_backoff: usize = 0;
+        let mut ultimo_fallback = Instant::now() - INTERVALO_FALLBACK_DESCONECTADO;
+
+        // Mismo camino que los avisos de permisos (espera al candado y reprocesa si hace falta).
+        let ejecutar_sync_rapido_con_reintento = || sincronizar_permisos_rapido().map(|_| ());
+
+        loop {
+            let r = rutas();
+            if !motor::configurado(&r) || crate::db::client::get_global_pool().is_none() {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+
+            let (cfg, cred) = match motor::leer_config_para_listener(&r, &mut |_: &str| contrasena_del_archivo()) {
+                Ok(par) => par,
+                Err(e) => {
+                    log::debug!("Escucha de permisos en tiempo real esperando configuración: {e}");
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                }
+            };
+
+            match docu_local::runtime::bloquear(docu_local::remoto::conectar_listener_permisos(&cfg, &cred)) {
+                Ok(mut listener) => {
+                    log::info!("Escucha en tiempo real conectada al canal PostgreSQL 'docu_permisos'.");
+                    intento_backoff = 0;
+                    // Ponerse al día con cualquier permiso emitido antes de conectar el listener.
+                    let _ = ejecutar_sync_rapido_con_reintento();
+
+                    loop {
+                        let recibido = docu_local::runtime::bloquear(async {
+                            tokio::time::timeout(ESPERA_RECV, listener.try_recv()).await
+                        });
+                        match recibido {
+                            Ok(Ok(Some(notif))) => {
+                                log::info!(
+                                    "Evento en tiempo real en '{}' recibido: {}",
+                                    notif.channel(),
+                                    notif.payload()
+                                );
+                                // Agrupar ráfagas cortas antes de bajar cambios.
+                                std::thread::sleep(Duration::from_millis(120));
+                                if let Err(e) = ejecutar_sync_rapido_con_reintento() {
+                                    log::warn!("Error al bajar permisos tras evento en tiempo real: {e}");
+                                }
+                            }
+                            Ok(Ok(None)) => {
+                                // `try_recv()` devuelve Ok(None) cuando el listener perdió conexión y la restableció:
+                                // sincronizamos inmediatamente por si se perdió algún NOTIFY durante el corte.
+                                log::info!("Listener 'docu_permisos' reconectado; sincronizando cambios perdidos.");
+                                if let Err(e) = ejecutar_sync_rapido_con_reintento() {
+                                    log::warn!("Error al sincronizar tras reconexión de listener: {e}");
+                                }
+                            }
+                            Ok(Err(e)) => {
+                                log::warn!("Conexión de escucha 'docu_permisos' interrumpida: {e}");
+                                break;
+                            }
+                            Err(_) => {
+                                // Silencio de 30 s: comprobamos que la conexión sigue viva. Con la VPN cortada sin
+                                // cerrar el TCP, `recv` no devuelve nada nunca; si la comprobación falla, reconectamos.
+                                let viva = docu_local::runtime::bloquear(docu_local::remoto::comprobar_listener(&mut listener));
+                                if let Err(e) = viva {
+                                    log::warn!("Escucha 'docu_permisos' sin respuesta ({e}); se reconecta.");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    // Salida del bucle por error: esperar antes de reconectar para no girar en vacío.
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                Err(e) => {
+                    let espera_s = BACKOFF_SEGS[intento_backoff.min(BACKOFF_SEGS.len() - 1)];
+                    intento_backoff = (intento_backoff + 1).min(BACKOFF_SEGS.len() - 1);
+                    log::debug!(
+                        "No se pudo conectar el listener 'docu_permisos' ({e}); reintento en {espera_s} s."
+                    );
+                    if ultimo_fallback.elapsed() >= INTERVALO_FALLBACK_DESCONECTADO {
+                        ultimo_fallback = Instant::now();
+                        let _ = ejecutar_sync_rapido_con_reintento();
+                    }
+                    // Dormir en tramos cortos para poder correr el fallback ligero cada 10 s si el backoff es mayor.
+                    let mut restante = Duration::from_secs(espera_s);
+                    while !restante.is_zero() {
+                        let tramo = restante.min(Duration::from_secs(5));
+                        std::thread::sleep(tramo);
+                        restante = restante.saturating_sub(tramo);
+                        if ultimo_fallback.elapsed() >= INTERVALO_FALLBACK_DESCONECTADO {
+                            ultimo_fallback = Instant::now();
+                            let _ = ejecutar_sync_rapido_con_reintento();
+                        }
+                    }
+                }
+            }
+        }
+    });
+    if let Err(e) = res {
+        ESCUCHA_RT_INICIADA.store(false, Ordering::SeqCst);
+        log::warn!("No se pudo iniciar el hilo de escucha de permisos en tiempo real: {e}");
     }
 }
 
@@ -508,5 +707,17 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(ejecutar_desde_argumentos(&s(&["app", ARG_SYNC_ONCE, ARG_PERFIL])), Some(2));
         assert_eq!(ejecutar_desde_argumentos(&s(&["app", ARG_SYNC_ONCE, ARG_PERFIL, "/tmp"])), Some(2));
+    }
+
+    #[test]
+    fn observador_remoto_se_notifica() {
+        use std::sync::atomic::AtomicUsize;
+        let contador = Arc::new(AtomicUsize::new(0));
+        let c2 = Arc::clone(&contador);
+        registrar_observador_remoto(Box::new(move || {
+            c2.fetch_add(1, Ordering::SeqCst);
+        }));
+        notificar_observadores_remotos();
+        assert!(contador.load(Ordering::SeqCst) >= 1);
     }
 }

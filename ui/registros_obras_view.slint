@@ -214,7 +214,8 @@ export component RegistrosObrasView inherits Rectangle {
                     height: 38px;
                     cross-axis-self-alignment: center;
                     border-radius: 6px;
-                    background: btn_varias_obras.has-hover ? #047857 : #065f46;
+                    background: (!AppData.revision_solo_lectura && btn_varias_obras.has-hover) ? #047857 : #065f46;
+                    opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
 
                     HorizontalLayout {
                         padding-left: 16px;
@@ -230,8 +231,13 @@ export component RegistrosObrasView inherits Rectangle {
                     }
 
                     btn_varias_obras := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppLogic.obras_lote_abrir(); }
+                        enabled: !AppData.revision_solo_lectura;
+                        mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
+                        clicked => {
+                            if !AppData.revision_solo_lectura {
+                                AppLogic.obras_lote_abrir();
+                            }
+                        }
                     }
                 }
 
@@ -240,9 +246,10 @@ export component RegistrosObrasView inherits Rectangle {
                     height: 38px;
                     cross-axis-self-alignment: center;
                     border-radius: 6px;
-                    background: btn_adoptar_cedula.has-hover ? #e2e8f0 : #ffffff;
+                    background: (!AppData.revision_solo_lectura && btn_adoptar_cedula.has-hover) ? #e2e8f0 : #ffffff;
                     border-width: 1px;
                     border-color: #cbd5e1;
+                    opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
 
                     HorizontalLayout {
                         padding-left: 16px;
@@ -258,8 +265,13 @@ export component RegistrosObrasView inherits Rectangle {
                     }
 
                     btn_adoptar_cedula := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppLogic.obras_lote_adoptar_detectadas(); }
+                        enabled: !AppData.revision_solo_lectura;
+                        mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
+                        clicked => {
+                            if !AppData.revision_solo_lectura {
+                                AppLogic.obras_lote_adoptar_detectadas();
+                            }
+                        }
                     }
                 }
 
@@ -268,7 +280,8 @@ export component RegistrosObrasView inherits Rectangle {
                     height: 38px;
                     cross-axis-self-alignment: center;
                     border-radius: 6px;
-                    background: btn_new_obra.has-hover ? #047857 : #065f46;
+                    background: (!AppData.revision_solo_lectura && btn_new_obra.has-hover) ? #047857 : #065f46;
+                    opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
 
                     HorizontalLayout {
                         padding-left: 16px;
@@ -285,8 +298,13 @@ export component RegistrosObrasView inherits Rectangle {
                     }
 
                     btn_new_obra := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppLogic.open_new_obra_dialog(); }
+                        enabled: !AppData.revision_solo_lectura;
+                        mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
+                        clicked => {
+                            if !AppData.revision_solo_lectura {
+                                AppLogic.open_new_obra_dialog();
+                            }
+                        }
                     }
                 }
             }
@@ -781,9 +799,10 @@ export component RegistrosObrasView inherits Rectangle {
                                 height: 34px;
                                 cross-axis-self-alignment: center;
                                 border-radius: 6px;
-                                background: btn_edit_obra.has-hover ? #eff6ff : #ffffff;
+                                background: (!AppData.revision_solo_lectura && btn_edit_obra.has-hover) ? #eff6ff : #ffffff;
                                 border-width: 1px;
                                 border-color: #bfdbfe;
+                                opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
 
                                 HorizontalLayout {
                                     padding-left: 12px;
@@ -801,9 +820,12 @@ export component RegistrosObrasView inherits Rectangle {
                                 }
 
                                 btn_edit_obra := TouchArea {
-                                    mouse-cursor: pointer;
+                                    enabled: !AppData.revision_solo_lectura;
+                                    mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
                                     clicked => {
-                                        AppLogic.select_obra_for_edit(obra.id);
+                                        if !AppData.revision_solo_lectura {
+                                            AppLogic.select_obra_for_edit(obra.id);
+                                        }
                                     }
                                 }
                             }
@@ -814,9 +836,10 @@ export component RegistrosObrasView inherits Rectangle {
                                 cross-axis-self-alignment: center;
                                 width: 36px;
                                 border-radius: 6px;
-                                background: btn_del_obra.has-hover ? #fef2f2 : #ffffff;
+                                background: (!AppData.revision_solo_lectura && btn_del_obra.has-hover) ? #fef2f2 : #ffffff;
                                 border-width: 1px;
                                 border-color: #fecaca;
+                                opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
 
                                 Text {
                                     text: "🗑";
@@ -827,9 +850,12 @@ export component RegistrosObrasView inherits Rectangle {
                                 }
 
                                 btn_del_obra := TouchArea {
-                                    mouse-cursor: pointer;
+                                    enabled: !AppData.revision_solo_lectura;
+                                    mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
                                     clicked => {
-                                        AppLogic.open_delete_obra_dialog(obra.id, obra.numero);
+                                        if !AppData.revision_solo_lectura {
+                                            AppLogic.open_delete_obra_dialog(obra.id, obra.numero);
+                                        }
                                     }
                                 }
                             }
@@ -843,7 +869,7 @@ export component RegistrosObrasView inherits Rectangle {
     // ==========================================
     // MODAL: NUEVA / EDITAR OBRA
     // ==========================================
-    if AppData.show_obra_modal : Rectangle {
+    if AppData.show_obra_modal && !AppData.revision_solo_lectura : Rectangle {
         background: #00000077;
         width: 100%;
         height: 100%;
@@ -1282,12 +1308,12 @@ export component RegistrosObrasView inherits Rectangle {
     }
 
     // Alta masiva de obras (ADD-01/ADD-02)
-    if AppData.show_obras_lote_modal : ObrasLoteModal { }
+    if AppData.show_obras_lote_modal && !AppData.revision_solo_lectura : ObrasLoteModal { }
 
     // ==========================================
     // MODAL CARD: CONFIRMAR ELIMINACIÓN OBRA
     // ==========================================
-    if AppData.show_delete_obra_modal : Rectangle {
+    if AppData.show_delete_obra_modal && !AppData.revision_solo_lectura : Rectangle {
         background: #00000077;
         width: 100%;
         height: 100%;

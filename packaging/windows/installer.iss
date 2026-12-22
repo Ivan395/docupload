@@ -68,7 +68,7 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--asignar-equipo ""{code:Archivo
 ; Archivo de conexión del analista (cred-server-remote-*.json o conexion_docu_*.json) junto al instalador: se importa como el usuario
 ; que instala (no como administrador), para que quede en su %APPDATA%\DocUpload.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--importar-conexion ""{code:ArchivoConexion}"""; StatusMsg: "Configurando la conexión al servidor..."; Flags: runasoriginaluser runhidden waituntilterminated; Check: HayArchivoConexion
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: DebeRelanzar
 
 [UninstallRun]
