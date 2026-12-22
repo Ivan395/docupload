@@ -261,12 +261,18 @@ pub fn wire_obras_lote_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                 show_toast_message(&ui, "Sin conexión a la base de datos.");
                 return;
             };
-            let Some(path) = rfd::FileDialog::new()
-                .set_title("Seleccionar archivo de obras")
-                .add_filter("CSV o Excel", &["csv", "xlsx"])
-                .pick_file()
-            else {
-                return;
+            let filtros = [crate::file_dialog::FiltroArchivo {
+                nombre: "CSV o Excel",
+                extensiones: &["csv", "xlsx"],
+            }];
+            let path = match crate::file_dialog::pick_file("Seleccionar archivo de obras", &filtros) {
+                crate::file_dialog::DialogResult::Seleccionado(path) => path,
+                crate::file_dialog::DialogResult::Cancelado => return,
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("No se pudo abrir el selector de archivo de obras: {msg}");
+                    show_toast_message(&ui, &msg);
+                    return;
+                }
             };
             match tabla_desde_archivo(&path) {
                 Ok(tabla) => iniciar_vista_previa(&ui, pool, &estado, &tabla),

@@ -223,8 +223,17 @@ LANGUAGE sql STABLE AS $$
                    WHERE p.id_revision = p_revision AND p.id_analista_solicitante = p_analista
                      AND p.estado IN ('APROBADO', 'EXPIRADO', 'REVOCADO')
                      AND p.aprobado_at IS NOT NULL
-                     AND (p.tipo = 'TRANSFERENCIA_PERMANENTE' OR public.sync_hlc_a_fecha(p_hlc) < p.expira_at)
-                     AND (p.estado <> 'REVOCADO' OR public.sync_hlc_a_fecha(p_hlc) < p.updated_at))
+                     AND (
+                         -- Una transferencia no da edición: el beneficiario ya edita como dueño, y si la pasa
+                         -- a otro, su fila vieja no debe seguir valiendo (nadie podría revocarla).
+                         p.tipo = 'PERMANENTE'
+                         OR (
+                             p.tipo = 'TEMPORAL'
+                             AND (p.inicia_at IS NULL OR public.sync_hlc_a_fecha(p_hlc) >= p.inicia_at)
+                             AND public.sync_hlc_a_fecha(p_hlc) < p.expira_at
+                         )
+                     )
+                     AND (p.estado <> 'REVOCADO' OR public.sync_hlc_a_fecha(p_hlc) < COALESCE(p.revocado_at, p.updated_at)))
 $$;
 
 -- Forma normalizada de un texto de clave natural (9.4): sin espacios al inicio ni al final, espacios internos
@@ -314,6 +323,16 @@ BEGIN
                    p_tabla, cols, (SELECT string_agg('r.' || x, ', ') FROM unnest(string_to_array(cols, ', ')) x))
         USING p_campos;
 END $$;
+
+-- ¿Cambia la clave `p_clave` de un permiso al aplicar `p_campos` sobre la fila `p_actual`? Las fechas se comparan
+-- como timestamptz: un reintento con '...Z' y otro con '...+00:00' son el mismo valor, no un cambio.
+CREATE OR REPLACE FUNCTION public.sync_permiso_cambia(p_actual jsonb, p_campos jsonb, p_clave text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+    SELECT CASE WHEN p_clave IN ('aprobado_at', 'inicia_at', 'expira_at', 'revocado_at')
+        THEN NULLIF(p_actual ->> p_clave, '')::timestamptz IS DISTINCT FROM NULLIF(p_campos ->> p_clave, '')::timestamptz
+        ELSE (p_actual -> p_clave) IS DISTINCT FROM (p_campos -> p_clave)
+    END
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 4. Subida: sync_aplicar_lote
@@ -425,26 +444,84 @@ BEGIN
             IF v_tabla = 'revisiones' AND v_actual IS NULL THEN
                 v_rev := NULL;   -- revisión nueva: la crea quien la sube
             END IF;
+            -- Robo de dueño: quien tiene un permiso no puede quedarse con la revisión subiendo su propio nombre como
+            -- responsable. Sin dueño, cualquiera puede asignársela (como hoy). Una fusión por clave natural (INSERT)
+            -- no se rechaza: se quita el responsable y se conserva el del servidor.
+            IF v_tabla = 'revisiones' AND v_actual IS NOT NULL AND v_campos ? 'id_analista_responsable'
+               AND (v_actual ->> 'id_analista_responsable') IS NOT NULL
+               AND (v_campos ->> 'id_analista_responsable')::uuid IS DISTINCT FROM (v_actual ->> 'id_analista_responsable')::uuid
+               AND (v_actual ->> 'id_analista_responsable')::uuid <> v_analista THEN
+                IF v_op = 'UPDATE' THEN
+                    RAISE EXCEPTION 'insufficient_privilege: solo el dueño de la revisión puede cambiar su dueño';
+                END IF;
+                v_campos := v_campos - 'id_analista_responsable';
+            END IF;
             IF v_tabla = 'revisiones_permisos' THEN
-                -- Alta: el solicitante crea su solicitud PENDIENTE, o el dueño de la revisión concede un permiso ya
-                -- APROBADO sin solicitud previa (2026-12-09). Nadie más da de alta permisos.
-                IF v_actual IS NULL AND (v_campos ->> 'id_analista_solicitante')::uuid = v_analista
-                   AND v_analista IS DISTINCT FROM (v_campos ->> 'id_analista_dueno')::uuid
-                   AND COALESCE(v_campos ->> 'estado', 'PENDIENTE') <> 'PENDIENTE' THEN
-                    RAISE EXCEPTION 'insufficient_privilege: una solicitud nueva debe quedar pendiente';
-                ELSIF v_actual IS NULL AND (v_campos ->> 'id_analista_solicitante')::uuid IS DISTINCT FROM v_analista
-                      AND NOT ((v_campos ->> 'id_analista_dueno')::uuid = v_analista
-                               AND EXISTS (SELECT 1 FROM public.revisiones r
-                                            WHERE r.id = (v_campos ->> 'id_revision')::uuid
-                                              AND r.id_analista_responsable = v_analista)) THEN
-                    RAISE EXCEPTION 'insufficient_privilege: solo el solicitante pide permiso y solo el dueño lo concede';
-                ELSIF v_actual IS NOT NULL AND v_analista NOT IN ((v_actual ->> 'id_analista_dueno')::uuid,
-                                                                  (v_actual ->> 'id_analista_solicitante')::uuid) THEN
-                    RAISE EXCEPTION 'insufficient_privilege: permiso ajeno';
-                ELSIF v_actual IS NOT NULL AND v_analista = (v_actual ->> 'id_analista_solicitante')::uuid
-                      AND v_analista <> (v_actual ->> 'id_analista_dueno')::uuid
-                      AND COALESCE(v_campos ->> 'estado', v_actual ->> 'estado') NOT IN ('PENDIENTE', v_actual ->> 'estado') THEN
-                    RAISE EXCEPTION 'insufficient_privilege: solo el dueño aprueba o revoca';
+                -- Reglas de permisos. Cada incumplimiento aborta el cambio con «insufficient_privilege» (el equipo lo
+                -- registra como rechazado). El dueño real es el de la revisión en el servidor, no el que diga la fila.
+                SELECT r.id_analista_responsable INTO v_dueno FROM public.revisiones r
+                 WHERE r.id = COALESCE((v_actual ->> 'id_revision')::uuid, (v_campos ->> 'id_revision')::uuid);
+                IF v_op = 'DELETE' AND v_actual IS NULL THEN
+                    NULL;   -- ya no existe: borrar otra vez no hace nada (idempotente)
+                ELSIF v_actual IS NULL AND v_op = 'UPDATE' THEN
+                    NULL;   -- la fila ya no existe: más abajo se descarta sin aplicar nada
+                ELSIF v_actual IS NULL THEN
+                    -- Alta. El solicitante crea su propia solicitud PENDIENTE, o el dueño ACTUAL de la revisión concede un
+                    -- permiso. Nadie puede darse un permiso aprobado a sí mismo (solicitante = dueño no se admite).
+                    IF (v_campos ->> 'id_analista_solicitante') IS NULL OR (v_campos ->> 'id_analista_dueno') IS NULL
+                       OR (v_campos ->> 'id_analista_solicitante')::uuid = (v_campos ->> 'id_analista_dueno')::uuid THEN
+                        RAISE EXCEPTION 'insufficient_privilege: el solicitante y el dueño de un permiso deben ser analistas distintos';
+                    END IF;
+                    IF (v_campos ->> 'id_analista_dueno')::uuid IS DISTINCT FROM v_dueno THEN
+                        RAISE EXCEPTION 'insufficient_privilege: el dueño del permiso debe ser el dueño actual de la revisión';
+                    END IF;
+                    IF NOT (
+                        (v_analista = (v_campos ->> 'id_analista_solicitante')::uuid
+                         AND COALESCE(v_campos ->> 'estado', 'PENDIENTE') = 'PENDIENTE')
+                        OR v_analista = (v_campos ->> 'id_analista_dueno')::uuid
+                    ) THEN
+                        RAISE EXCEPTION 'insufficient_privilege: solo el solicitante pide permiso y solo el dueño lo concede';
+                    END IF;
+                ELSE
+                    -- Fila existente (INSERT, UPDATE o DELETE): solo la tocan su dueño o su solicitante.
+                    IF v_analista NOT IN ((v_actual ->> 'id_analista_dueno')::uuid, (v_actual ->> 'id_analista_solicitante')::uuid) THEN
+                        RAISE EXCEPTION 'insufficient_privilege: permiso ajeno';
+                    END IF;
+                    IF v_op <> 'DELETE' THEN
+                        -- La revisión y los analistas de un permiso no cambian después de creado.
+                        IF (COALESCE(v_campos ? 'id_revision', false)
+                            AND (v_campos ->> 'id_revision')::uuid IS DISTINCT FROM (v_actual ->> 'id_revision')::uuid)
+                           OR (COALESCE(v_campos ? 'id_analista_dueno', false)
+                            AND (v_campos ->> 'id_analista_dueno')::uuid IS DISTINCT FROM (v_actual ->> 'id_analista_dueno')::uuid)
+                           OR (COALESCE(v_campos ? 'id_analista_solicitante', false)
+                            AND (v_campos ->> 'id_analista_solicitante')::uuid IS DISTINCT FROM (v_actual ->> 'id_analista_solicitante')::uuid) THEN
+                            RAISE EXCEPTION 'insufficient_privilege: la revisión y los analistas de un permiso no cambian';
+                        END IF;
+                        IF v_analista = (v_actual ->> 'id_analista_dueno')::uuid THEN
+                            -- Dueño del permiso. Aprobar (o cambiar una aprobación) exige seguir siendo el dueño actual de la
+                            -- revisión: así el dueño anterior de una transferencia no puede reactivar nada. Revocar y
+                            -- rechazar siguen permitidos. Un reintento idéntico no cuenta como cambio (fechas como timestamptz).
+                            IF COALESCE(v_campos ->> 'estado', v_actual ->> 'estado') = 'APROBADO'
+                               AND v_dueno IS DISTINCT FROM v_analista
+                               AND EXISTS (SELECT 1 FROM jsonb_object_keys(COALESCE(v_campos, '{}'::jsonb)) x
+                                           WHERE x NOT IN ('updated_at', 'inserted_at', 'motivo', 'id_registro_obra')
+                                             AND public.sync_permiso_cambia(v_actual, v_campos, x)) THEN
+                                RAISE EXCEPTION 'insufficient_privilege: solo el dueño actual de la revisión aprueba permisos';
+                            END IF;
+                        ELSE
+                            -- Solicitante. Solo edita su solicitud PENDIENTE (motivo, tipo, obra). Nunca toca estado, fechas
+                            -- ni vigencia: así no puede alargar un permiso, cambiarlo a permanente ni mover una revocación.
+                            IF EXISTS (SELECT 1 FROM jsonb_object_keys(COALESCE(v_campos, '{}'::jsonb)) x
+                                       WHERE x NOT IN ('updated_at', 'inserted_at', 'motivo', 'tipo', 'id_registro_obra')
+                                         AND public.sync_permiso_cambia(v_actual, v_campos, x))
+                               OR (v_actual ->> 'estado' <> 'PENDIENTE'
+                                   AND EXISTS (SELECT 1 FROM jsonb_object_keys(COALESCE(v_campos, '{}'::jsonb)) x
+                                               WHERE x IN ('motivo', 'tipo', 'id_registro_obra')
+                                                 AND public.sync_permiso_cambia(v_actual, v_campos, x))) THEN
+                                RAISE EXCEPTION 'insufficient_privilege: el solicitante solo cambia su solicitud pendiente';
+                            END IF;
+                        END IF;
+                    END IF;
                 END IF;
             ELSIF v_tabla = 'alertas' THEN
                 IF v_op <> 'UPDATE' OR v_actual IS NULL OR (v_actual ->> 'id_analista_destino')::uuid IS DISTINCT FROM v_analista
@@ -508,6 +585,45 @@ BEGIN
                                                                  'vigente', v_actual -> x, 'perdio', true))
                              FROM unnest(v_descartados) x)));
                 END IF;
+            END IF;
+
+            -- Alertas persistidas por cambios en revisiones_permisos (solicitud, aprobación, rechazo, revocación).
+            IF v_tabla = 'revisiones_permisos' AND v_op IN ('INSERT', 'UPDATE') AND v_estado IN ('aplicado', 'parcial') THEN
+                DECLARE
+                    v_p_dueno uuid := COALESCE(NULLIF(v_campos ->> 'id_analista_dueno', '')::uuid, (v_actual ->> 'id_analista_dueno')::uuid);
+                    v_p_sol   uuid := COALESCE(NULLIF(v_campos ->> 'id_analista_solicitante', '')::uuid, (v_actual ->> 'id_analista_solicitante')::uuid);
+                    v_p_rev   uuid := COALESCE(NULLIF(v_campos ->> 'id_revision', '')::uuid, (v_actual ->> 'id_revision')::uuid);
+                    v_p_obra  uuid := COALESCE(NULLIF(v_campos ->> 'id_registro_obra', '')::uuid, (v_actual ->> 'id_registro_obra')::uuid);
+                    v_p_tipo  text := COALESCE(v_campos ->> 'tipo', v_actual ->> 'tipo');
+                    v_p_est   text := COALESCE(v_campos ->> 'estado', v_actual ->> 'estado', 'PENDIENTE');
+                    v_p_prev  text := CASE WHEN v_actual IS NULL THEN NULL ELSE v_actual ->> 'estado' END;
+                    v_p_det   jsonb := jsonb_strip_nulls(jsonb_build_object(
+                        'id_permiso', v_id,
+                        'id_revision', v_p_rev,
+                        'id_registro_obra', v_p_obra,
+                        'tipo', v_p_tipo,
+                        'estado', v_p_est
+                    ));
+                BEGIN
+                    IF v_actual IS NULL AND v_p_est = 'PENDIENTE' THEN
+                        PERFORM public.sync_alerta('PERMISO_SOLICITADO', v_p_dueno, v_analista, v_p_rev, NULL,
+                            'Recibiste una nueva solicitud de permiso de edición.', v_p_det);
+                    ELSIF v_p_est IS DISTINCT FROM v_p_prev THEN
+                        IF v_p_est = 'APROBADO' THEN
+                            PERFORM public.sync_alerta('PERMISO_APROBADO', v_p_sol, v_analista, v_p_rev, NULL,
+                                CASE WHEN v_p_tipo = 'PERMANENTE' THEN 'Te otorgaron un permiso permanente de edición.'
+                                     WHEN v_p_tipo = 'TRANSFERENCIA_PERMANENTE' THEN 'Te transfirieron la titularidad de la revisión.'
+                                     ELSE 'Tu permiso temporal de edición fue aprobado.' END,
+                                v_p_det);
+                        ELSIF v_p_est = 'RECHAZADO' THEN
+                            PERFORM public.sync_alerta('PERMISO_RECHAZADO', v_p_sol, v_analista, v_p_rev, NULL,
+                                'Tu solicitud de permiso de edición fue rechazada.', v_p_det);
+                        ELSIF v_p_est = 'REVOCADO' THEN
+                            PERFORM public.sync_alerta('PERMISO_REVOCADO', v_p_sol, v_analista, v_p_rev, NULL,
+                                'Tu permiso de edición fue revocado por el dueño de la revisión.', v_p_det);
+                        END IF;
+                    END IF;
+                END;
             END IF;
 
             -- Cambio en revisión ajena (con permiso): una alerta por revisión y lote (9.5).
@@ -610,8 +726,24 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 -- ---------------------------------------------------------------------------
--- 6. Permisos de ejecución
+-- 6. Restricciones de alertas y permisos de ejecución
 -- ---------------------------------------------------------------------------
+ALTER TABLE public.alertas DROP CONSTRAINT IF EXISTS alertas_tipo_check;
+ALTER TABLE public.alertas
+    ADD CONSTRAINT alertas_tipo_check
+    CHECK (tipo::text = ANY (ARRAY[
+        'CAMBIO_AJENO'::character varying::text,
+        'CONFLICTO_CAMPO'::character varying::text,
+        'FUSION_AUTOMATICA'::character varying::text,
+        'CARGA_EN_RP_COMPARTIDO'::character varying::text,
+        'BORRADO_AJENO'::character varying::text,
+        'CAMBIO_RECHAZADO'::character varying::text,
+        'PERMISO_SOLICITADO'::character varying::text,
+        'PERMISO_APROBADO'::character varying::text,
+        'PERMISO_RECHAZADO'::character varying::text,
+        'PERMISO_REVOCADO'::character varying::text
+    ]));
+
 REVOKE ALL ON FUNCTION public.sync_aplicar_lote(uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sync_cambios_desde(xid8, bigint, uuid, int) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.sync_aplicar_lote(uuid, jsonb) TO docu_analistas;

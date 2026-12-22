@@ -771,7 +771,7 @@ export struct AsigCelda {
     existe: bool, id_reporte: string, etiqueta_mes: string,
     dias_cedula: int, disponibles: int, asignados: int,
     obras: [AsigObraChip], opciones: [AsigObraOpcionCelda],
-    es_baja: bool, sin_obra: bool, inconsistente: bool, cedula_actualizada: bool }
+    es_baja: bool, sin_obra: bool, inconsistente: bool, observacion: string, cedula_actualizada: bool }
 export struct AsigEmpleadoFila {
     id_empleado: string, nombre: string, nss: string, rfc: string,
     num_obras: int, tiene_inconsistencia: bool, cedula_actualizada: bool, celdas: [AsigCelda] }
@@ -798,7 +798,28 @@ export struct ObraLoteFilaUi { renglon: int, numero: string, inicio: string, fin
 export struct RevisionLoteFilaUi { renglon: int, nombre: string, folio: string, periodo: string, aprobacion: string, estado: string, es_error: bool, errores: string, incluir: bool, puede_incluir: bool }
 
 // Permisos de edición por revisión (9.3) y alertas (9.5) para el modal de colaboración
-export struct PermisoUi { id: string, revision: string, registro_patronal: string, cliente: string, dueno: string, solicitante: string, tipo: string, estado: string, vigencia: string, expira: string, motivo: string, creado: string, soy_dueno: bool }
+export struct PermisoUi {
+    id: string,
+    id_revision: string,
+    revision: string,
+    registro_patronal: string,
+    cliente: string,
+    dueno: string,
+    solicitante: string,
+    obra_numero: string,
+    tipo: string,
+    estado: string,
+    vigencia: string,
+    inicia: string,
+    expira: string,
+    revocado: string,
+    motivo: string,
+    creado: string,
+    soy_dueno: bool,
+    es_permanente: bool,
+    es_transferencia: bool,
+    puede_revocar: bool,
+}
 export struct AlertaUi { id: string, tipo: string, resumen: string, detalle: string, autor: string, revision: string, fecha: string, leida: bool }
 
 export global AppData {
@@ -1438,6 +1459,8 @@ export global AppData {
     in-out property <int> reporte_filter_obra_idx: 0; // 0 = Todos
     in-out property <int> reporte_filter_periodo_idx: 0; // 0 = Todos
     in-out property <int> reporte_filter_estado_idx: 0; // 0 = Todos, 1 = Asignados, 2 = Sin Asignar
+    in-out property <bool> reporte_filter_solo_discrepancias: false;
+    in-out property <int> reporte_discrepancias_count: 0;
     in-out property <bool> reporte_sin_ro: false; // true si la revisión no tiene Registros de Obra del usuario con fechas
 
     // Paginación (100 en 100)
@@ -1793,18 +1816,56 @@ export global AppData {
     in-out property <bool> revision_solo_lectura: false;
     in-out property <string> revision_dueno_nombre: "";
     in-out property <string> revision_permiso_vence: "";
+    in-out property <bool> revision_permiso_permanente: false;
     in-out property <bool> revision_solicitud_pendiente: false;
     in-out property <bool> revision_soy_dueno: false;
     in-out property <bool> revision_sin_dueno: false;
+    // Vista dedicada de Gestión de Permisos (view == 12)
+    in-out property <int> permisos_vista_pestana: 0; // 0 = Pendientes, 1 = Otorgados, 2 = Recibidos
+    in-out property <[PermisoUi]> permisos_pendientes_recibidos: [];
+    in-out property <[PermisoUi]> permisos_pendientes_enviados: [];
+    in-out property <[PermisoUi]> permisos_otorgados: [];
+    in-out property <[PermisoUi]> permisos_recibidos: [];
+    // Vigencia al aprobar solicitud pendiente en PermisosView
+    in-out property <bool> permiso_aprob_permanente: false;
+    in-out property <string> permiso_aprob_inicio_fecha: "";
+    in-out property <string> permiso_aprob_inicio_hora: "";
+    in-out property <string> permiso_aprob_fin_fecha: "";
+    in-out property <string> permiso_aprob_fin_hora: "";
+    // Modal Conceder permiso desde PermisosView
+    in-out property <bool> show_conceder_permiso_modal: false;
+    in-out property <[string]> conceder_revisiones: [];
+    in-out property <int> conceder_rev_indice: 0;
+    in-out property <[string]> conceder_analistas: [];
+    in-out property <int> conceder_ana_indice: 0;
+    // 0 = temporal, 1 = de por vida, 2 = transferencia (la revisión pasa a ser del beneficiario)
+    in-out property <int> conceder_tipo: 0;
+    in-out property <string> conceder_inicio_fecha: "";
+    in-out property <string> conceder_inicio_hora: "";
+    in-out property <string> conceder_fin_fecha: "";
+    in-out property <string> conceder_fin_hora: "";
+    // Notificación flotante en tiempo real de permisos
+    in-out property <bool> permiso_noti_visible: false;
+    in-out property <string> permiso_noti_titulo: "";
+    in-out property <string> permiso_noti_mensaje: "";
+    in-out property <string> permiso_noti_tipo: "info"; // "solicitud" | "aprobado" | "revocado" | "info"
     // Compartir la revisión propia (el dueño concede sin solicitud)
     in-out property <bool> show_compartir_revision: false;
     in-out property <[string]> compartir_analistas: [];
     in-out property <int> compartir_indice: -1;
-    in-out property <bool> compartir_transferencia: false;
-    in-out property <string> compartir_horas: "8";
+    // 0 = temporal, 1 = de por vida, 2 = transferencia
+    in-out property <int> compartir_tipo: 0;
+    in-out property <string> compartir_inicio_fecha: "";
+    in-out property <string> compartir_inicio_hora: "";
+    in-out property <string> compartir_fin_fecha: "";
+    in-out property <string> compartir_fin_hora: "";
     // Solicitud de permiso
     in-out property <bool> show_solicitar_permiso: false;
-    in-out property <bool> solicitud_transferencia: false;
+    // 0 = temporal, 1 = de por vida, 2 = transferencia
+    in-out property <int> solicitud_tipo: 0;
+    // Obras de la revisión abierta: primera entrada "Toda la revisión" (sin obra), luego los números
+    in-out property <[string]> solicitud_obras: [];
+    in-out property <int> solicitud_obra_indice: 0;
     in-out property <string> solicitud_motivo: "";
     in-out property <string> aprobacion_horas: "8";
 
@@ -2057,6 +2118,7 @@ callback recargar_cedulas_view();
     callback reporte_seleccionar_obra_usuario(string);
     callback reporte_filtrar_periodo(int);
     callback reporte_filtrar_estado(int);
+    callback reporte_toggle_solo_discrepancias();
     callback reporte_limpiar_todos_filtros();
     callback reporte_cambiar_pagina(int);
     callback reporte_toggle_select_row(string);
@@ -2245,7 +2307,17 @@ callback recargar_cedulas_view();
     callback permiso_compartir_enviar();
     callback revision_asignarme();
     callback permiso_aprobar(string);
+    callback permiso_aprobar_con_vigencia(string);
+    callback permiso_preset_temporal(int);
     callback permiso_rechazar(string);
     callback permiso_revocar(string);
     callback permiso_cancelar(string);
+    callback permisos_vista_refrescar();
+    callback conceder_permiso_abrir();
+    callback conceder_permiso_cerrar();
+    callback conceder_permiso_enviar();
+    callback conceder_preset_temporal(int);
+    callback compartir_preset_temporal(int);
+    callback permiso_noti_cerrar();
+    callback permiso_noti_ir_permisos();
 }

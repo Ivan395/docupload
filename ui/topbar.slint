@@ -112,7 +112,7 @@ export component TopBar inherits Rectangle {
                 }
             }
 
-            if AppData.current_view >= 2 && AppData.current_view != 11 : HorizontalLayout {
+            if AppData.current_view >= 2 && AppData.current_view != 11 && AppData.current_view != 12 : HorizontalLayout {
                 cross-axis-alignment: center;
                 spacing: 10px;
                 alignment: center;
@@ -154,6 +154,21 @@ export component TopBar inherits Rectangle {
                             overflow: elide;
                         }
                     }
+                }
+            }
+
+            if AppData.current_view == 12 : HorizontalLayout {
+                cross-axis-alignment: center;
+                spacing: 8px;
+                alignment: center;
+                Text {
+                    text: "SISTEMA  ›  GESTIÓN DE PERMISOS DE EDICIÓN";
+                    font-size: 12px;
+                    font-weight: 800;
+                    color: #475569;
+                    letter-spacing: 0.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
 
@@ -230,6 +245,61 @@ export component TopBar inherits Rectangle {
                 update_badge_touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { AppLogic.open_update_modal(); }
+                }
+            }
+
+            // Acceso rápido a Gestión de Permisos de Edición (View 12)
+            Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: AppData.current_view == 12 ? #1e3a8a : (perm_nav_touch.has-hover ? #eff6ff : #f8fafc);
+                border-width: 1px;
+                border-color: AppData.current_view == 12 ? #1e3a8a : (perm_nav_touch.has-hover ? #3b82f6 : #cbd5e1);
+
+                HorizontalLayout {
+                    cross-axis-alignment: center;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 5px;
+                    alignment: center;
+
+                    Image {
+                        source: @image-url("assets/icons/lock.svg");
+                        colorize: AppData.current_view == 12 ? #ffffff : #1e3a8a;
+                        width: 14px;
+                        height: 14px;
+                    }
+                    if root.ancho_barra >= 1360px : Text {
+                        text: "Permisos";
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: AppData.current_view == 12 ? #ffffff : #1e3a8a;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if AppData.permisos_pendientes_para_mi > 0 : Rectangle {
+                    width: Math.max(18px, perm_badge_txt.preferred-width + 10px);
+                    x: parent.width - self.width + 6px;
+                    y: -6px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: #dc2626;
+                    border-width: 1.5px;
+                    border-color: #ffffff;
+                    perm_badge_txt := Text {
+                        text: "" + AppData.permisos_pendientes_para_mi;
+                        font-size: 10px;
+                        font-weight: 800;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                perm_nav_touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { AppLogic.navigate_view(12); }
                 }
             }
 

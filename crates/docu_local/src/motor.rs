@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::boveda::Boveda;
-use crate::config::{self, ArchivoConexion, CredencialesAnalista};
+use crate::config::{self, ArchivoConexion, ConfigRemota, CredencialesAnalista};
 use crate::crypto::ParamsArgon;
 use crate::hidratacion::Avance;
 use crate::inicio::{self, Candado, Preparacion};
@@ -25,7 +25,7 @@ use crate::maquina::{self, DirMaquina};
 use crate::perfil::{self, FuenteContrasena, RutasPerfil};
 use crate::remoto::{self, AlmacenS3};
 use crate::sync::ResumenSync;
-use crate::{Error, Resultado};
+use crate::{BaseLocal, Error, Resultado};
 
 /// Intervalo predeterminado entre sincronizaciones del servicio del sistema con la app cerrada (antes 60, D16).
 pub const INTERVALO_PREDETERMINADO_MIN: u32 = 5;
@@ -168,6 +168,54 @@ pub struct ResultadoCiclo {
     /// Filas que bajaron en la creación de la base.
     pub filas_hidratadas: u64,
     pub sync: ResumenSync,
+}
+
+/// Lee la configuración remota y las credenciales del analista para el canal en tiempo real (`PgListener`).
+pub fn leer_config_para_listener(
+    rutas: &RutasPerfil,
+    fuente: &mut dyn FuenteContrasena,
+) -> Resultado<(ConfigRemota, CredencialesAnalista)> {
+    if !configurado(rutas) {
+        return Err(Error::otro("Este equipo aún no tiene el archivo de conexión al servidor."));
+    }
+    let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
+    let cfg = config::leer_config_remota_perfil(rutas, &dek)?;
+    let cred = config::leer_credenciales(rutas, &dek)?;
+    Ok((cfg, cred))
+}
+
+/// Sincronización rápida solo de base de datos (subida + bajada contra PostgreSQL) **sin listar ni sincronizar RustFS**.
+///
+/// Toma el mismo candado `sync` que [`ciclo`]; si ya hay una sincronización en curso devuelve [`Error::EnCurso`].
+/// Pensada para reaccionar en < 0.5 s ante eventos de `docu_permisos` sin saturar RustFS.
+pub fn sincronizar_bd_rapida(rutas: &RutasPerfil, fuente: &mut dyn FuenteContrasena) -> Resultado<ResumenSync> {
+    if !configurado(rutas) {
+        return Err(Error::otro("Este equipo aún no tiene el archivo de conexión al servidor."));
+    }
+    let db = rutas.db();
+    if !db.exists() {
+        return Err(Error::otro("La base local aún no existe."));
+    }
+    let _candado = Candado::tomar(rutas.candado("sync"))?;
+    let dek = perfil::obtener_o_crear_dek(rutas, &LlaveroSistema, fuente, ParamsArgon::default())?;
+    let cfg = config::leer_config_remota_perfil(rutas, &dek)?;
+    let cred = config::leer_credenciales(rutas, &dek)?;
+    let llave = crate::sqlite::llave_de_base(&dek);
+    crate::runtime::bloquear(async {
+        let base = BaseLocal::abrir(&db, &llave, false).await?;
+        let r = async {
+            if inicio::es_local(&base).await? {
+                return Err(Error::otro("La base local aún no se ha unido al servidor central."));
+            }
+            let pg = remoto::conectar_pg(&cfg, &cred).await?;
+            let res = crate::sync::sincronizar_solo_bd(&base, &pg).await;
+            remoto::cerrar_pg(&pg).await;
+            res
+        }
+        .await;
+        base.cerrar().await;
+        r
+    })
 }
 
 /// Un ciclo completo para el perfil: prepara la base local (la crea e hidrata si falta) y sincroniza.

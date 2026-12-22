@@ -6,18 +6,19 @@ component ObraBoton inherits Rectangle {
     in property <string> texto;
     in property <bool> primario: false;
     in property <bool> habilitado: true;
+    in property <bool> solo_consulta: false;
     callback clicked();
 
-    property <bool> activo: root.habilitado && !AppData.asig_procesando;
+    property <bool> activo: root.habilitado && !AppData.asig_procesando && (root.solo_consulta || !AppData.revision_solo_lectura);
 
     height: 30px;
     border-radius: 6px;
     background: root.primario
-        ? (boton_touch.has-hover ? #1e40af : #1d4ed8)
+        ? (boton_touch.has-hover && root.activo ? #1e40af : #1d4ed8)
         : (boton_touch.has-hover && root.activo ? #e2e8f0 : #ffffff);
     border-width: 1px;
     border-color: root.primario ? #1d4ed8 : #cbd5e1;
-    opacity: root.activo ? 1 : 0.5;
+    opacity: root.activo ? 1.0 : 0.45;
 
     HorizontalLayout {
         alignment: center;
@@ -35,7 +36,7 @@ component ObraBoton inherits Rectangle {
     }
 
     boton_touch := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: root.activo ? pointer : not-allowed;
         clicked => {
             if (root.activo) {
                 root.clicked();
@@ -473,7 +474,7 @@ export component AsignacionObraView inherits FocusScope {
     }
 
     // Modal: agregar empleados a la obra seleccionada
-    if AppData.show_asig_obra_agregar_modal : Rectangle {
+    if AppData.show_asig_obra_agregar_modal && !AppData.revision_solo_lectura : Rectangle {
         width: 100%;
         height: 100%;
         background: #00000088;
@@ -567,6 +568,7 @@ export component AsignacionObraView inherits FocusScope {
 
                     ObraBoton {
                         texto: "Cancelar";
+                        solo_consulta: true;
                         clicked => { AppLogic.asig_obra_cerrar_agregar(); }
                     }
 

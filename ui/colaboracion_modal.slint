@@ -110,19 +110,24 @@ component OpcionSolicitud inherits Rectangle {
     HorizontalLayout {
         padding: 10px;
         spacing: 10px;
-        Rectangle {
+        // El círculo va en un VerticalLayout con padding-top para no quedar pegado al borde superior
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
             width: 16px;
-            height: 16px;
-            y: 2px;
-            border-radius: 8px;
-            border-width: 2px;
-            border-color: root.seleccionada ? #1e3a8a : #94a3b8;
-            background: #ffffff;
-            if root.seleccionada : Rectangle {
-                width: 8px;
-                height: 8px;
-                border-radius: 4px;
-                background: #1e3a8a;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: 2px;
+                border-color: root.seleccionada ? #1e3a8a : #94a3b8;
+                background: #ffffff;
+                if root.seleccionada : Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: #1e3a8a;
+                }
             }
         }
         VerticalLayout {
@@ -364,11 +369,25 @@ export component ColaboracionModal inherits ModalOverlay {
             vertical-stretch: 1;
             spacing: 10px;
 
-            Text {
-                text: "Permisos que pediste o que te pidieron sobre tus revisiones.";
-                font-size: 12px;
-                color: #475569;
-                wrap: word-wrap;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: space-between;
+                Text {
+                    text: "Permisos que pediste o que te pidieron sobre tus revisiones.";
+                    font-size: 12px;
+                    color: #475569;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                BotonCol {
+                    texto: "Abrir gestión completa";
+                    estilo: "primario";
+                    clicked => {
+                        AppLogic.colaboracion_cerrar();
+                        AppLogic.navigate_view(12);
+                    }
+                }
             }
 
             if AppData.colaboracion_permisos.length == 0 : Rectangle {
@@ -403,7 +422,8 @@ export component ColaboracionModal inherits ModalOverlay {
                             HorizontalLayout {
                                 spacing: 8px;
                                 Text {
-                                    text: permiso.revision + "  (" + permiso.cliente + " · RP " + permiso.registro_patronal + ")";
+                                    text: permiso.revision + "  (" + permiso.cliente + " · RP " + permiso.registro_patronal + ")"
+                                        + (permiso.obra_numero != "" ? (" · Obra " + permiso.obra_numero) : "");
                                     font-size: 13px;
                                     font-weight: 800;
                                     color: #0f172a;
@@ -416,18 +436,20 @@ export component ColaboracionModal inherits ModalOverlay {
                                     border-radius: 4px;
                                     background: permiso.estado == "PENDIENTE" ? #fef3c7
                                         : permiso.estado == "APROBADO" ? #dcfce7
-                                        : (permiso.estado == "RECHAZADO" || permiso.estado == "CANCELADO") ? #fee2e2
+                                        : permiso.estado == "PROGRAMADO" ? #dbeafe
+                                        : (permiso.estado == "RECHAZADO" || permiso.estado == "REVOCADO" || permiso.estado == "CANCELADO") ? #fee2e2
                                         : #f1f5f9;
                                     HorizontalLayout {
                                         padding-left: 7px;
                                         padding-right: 7px;
                                         Text {
-                                            text: permiso.estado;
+                                            text: permiso.estado == "APROBADO" ? "ACTIVO" : permiso.estado;
                                             font-size: 10px;
                                             font-weight: 800;
                                             color: permiso.estado == "PENDIENTE" ? #92400e
                                                 : permiso.estado == "APROBADO" ? #166534
-                                                : (permiso.estado == "RECHAZADO" || permiso.estado == "CANCELADO") ? #991b1b
+                                                : permiso.estado == "PROGRAMADO" ? #1d4ed8
+                                                : (permiso.estado == "RECHAZADO" || permiso.estado == "REVOCADO" || permiso.estado == "CANCELADO") ? #991b1b
                                                 : #475569;
                                             vertical-alignment: center;
                                         }
@@ -435,7 +457,6 @@ export component ColaboracionModal inherits ModalOverlay {
                                 }
                             }
 
-                            // Los textos coinciden con `tipo_legible` en colaboracion_view_logic.rs
                             Text {
                                 text: "Tipo: " + permiso.tipo + "   ·   " + permiso.solicitante + " → " + permiso.dueno;
                                 font-size: 11px;
@@ -450,10 +471,11 @@ export component ColaboracionModal inherits ModalOverlay {
                             }
                             Text {
                                 text: permiso.expira != ""
-                                    ? "Vigencia " + permiso.vigencia + " · expira " + permiso.expira
-                                    : "Solicitado el " + permiso.creado;
+                                    ? ((permiso.inicia != "" ? ("Inicia " + permiso.inicia + " · ") : "") + "Expira " + permiso.expira)
+                                    : (permiso.es_transferencia ? ("Transferida · " + permiso.creado) : permiso.es_permanente ? ("Permanente (de por vida) · " + permiso.creado) : ("Solicitado el " + permiso.creado));
                                 font-size: 11px;
                                 color: #64748b;
+                                wrap: word-wrap;
                             }
 
                             // Acciones según quién eres y el estado
@@ -481,7 +503,7 @@ export component ColaboracionModal inherits ModalOverlay {
                                     clicked => { AppLogic.permiso_rechazar(permiso.id); }
                                 }
                             }
-                            if permiso.soy_dueno && permiso.estado == "APROBADO" && permiso.tipo == "Temporal" : HorizontalLayout {
+                            if permiso.puede_revocar : HorizontalLayout {
                                 alignment: end;
                                 BotonCol {
                                     texto: "Revocar";
@@ -509,10 +531,10 @@ export component ColaboracionModal inherits ModalOverlay {
     }
 }
 
-// Solicitud de permiso para editar una revisión ajena (temporal o transferencia permanente).
+// Solicitud de permiso para editar una revisión ajena (temporal o permanente de por vida).
 export component SolicitarPermisoModal inherits ModalOverlay {
-    ancho-max: 520px;
-    alto-contenido: 460px;
+    ancho-max: 540px;
+    alto-contenido: 630px;
 
     VerticalLayout {
         padding: 20px;
@@ -524,39 +546,79 @@ export component SolicitarPermisoModal inherits ModalOverlay {
             font-weight: 800;
             color: #0f172a;
         }
-        Text {
-            text: "Esta revisión es de " + AppData.revision_dueno_nombre + ". Puedes pedir permiso temporal para editarla o pedir que pase a ser tuya. El dueño decide si lo aprueba.";
-            font-size: 12px;
-            color: #475569;
-            wrap: word-wrap;
+
+        // Contenido desplazable: si la ventana es baja, la tarjeta no se sale de la pantalla
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width - 14px;
+
+            VerticalLayout {
+                alignment: start;
+                spacing: 12px;
+                padding-right: 6px;
+
+            Text {
+                text: "Esta revisión es de " + AppData.revision_dueno_nombre + ". Puedes pedir permiso temporal, permanente (de por vida, revocable) o que la revisión pase a ser tuya. El dueño decide si lo aprueba.";
+                font-size: 12px;
+                color: #475569;
+                wrap: word-wrap;
+            }
+
+            OpcionSolicitud {
+                titulo: "Temporal (rango de fechas)";
+                detalle: "Puedes editar la revisión durante el periodo que defina el dueño; al expirar vuelve a solo lectura.";
+                seleccionada: AppData.solicitud_tipo == 0;
+                clicked => { AppData.solicitud_tipo = 0; }
+            }
+            OpcionSolicitud {
+                titulo: "De por vida (Permanente, revocable)";
+                detalle: "Puedes editar la revisión sin vencimiento mientras el dueño mantenga activo el permiso.";
+                seleccionada: AppData.solicitud_tipo == 1;
+                clicked => { AppData.solicitud_tipo = 1; }
+            }
+            OpcionSolicitud {
+                titulo: "Transferencia permanente (la revisión pasa a ser tuya)";
+                detalle: "Si el dueño la aprueba, la revisión cambia de dueño de forma permanente.";
+                seleccionada: AppData.solicitud_tipo == 2;
+                clicked => { AppData.solicitud_tipo = 2; }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: "Obra (opcional)";
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #334155;
+                }
+                ComboBox {
+                    model: AppData.solicitud_obras;
+                    current-index <=> AppData.solicitud_obra_indice;
+                }
+                Text {
+                    text: "El permiso aplica a toda la revisión; la obra solo le indica al dueño qué necesitas editar.";
+                    font-size: 10.5px;
+                    color: #64748b;
+                    wrap: word-wrap;
+                }
+            }
+
+            Text {
+                text: "Motivo";
+                font-size: 12px;
+                font-weight: 700;
+                color: #334155;
+            }
+            TextEdit {
+                height: 90px;
+                font-size: 12px;
+                wrap: word-wrap;
+                text <=> AppData.solicitud_motivo;
+            }
+            }
         }
 
-        OpcionSolicitud {
-            titulo: "Temporal";
-            detalle: "Puedes editar la revisión por un tiempo; el dueño define cuántas horas.";
-            seleccionada: !AppData.solicitud_transferencia;
-            clicked => { AppData.solicitud_transferencia = false; }
-        }
-        OpcionSolicitud {
-            titulo: "Transferencia permanente (la revisión pasa a ser tuya)";
-            detalle: "Si el dueño la aprueba, la revisión cambia de dueño de forma permanente.";
-            seleccionada: AppData.solicitud_transferencia;
-            clicked => { AppData.solicitud_transferencia = true; }
-        }
-
-        Text {
-            text: "Motivo";
-            font-size: 12px;
-            font-weight: 700;
-            color: #334155;
-        }
-        TextEdit {
-            height: 90px;
-            font-size: 12px;
-            wrap: word-wrap;
-            text <=> AppData.solicitud_motivo;
-        }
-
+        // Botones fijos abajo (siempre visibles)
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
@@ -575,8 +637,8 @@ export component SolicitarPermisoModal inherits ModalOverlay {
 
 // Compartir la edición de una revisión propia: el dueño concede permiso sin solicitud previa.
 export component CompartirRevisionModal inherits ModalOverlay {
-    ancho-max: 520px;
-    alto-contenido: 470px;
+    ancho-max: 600px;
+    alto-contenido: 620px;
 
     VerticalLayout {
         padding: 20px;
@@ -588,54 +650,101 @@ export component CompartirRevisionModal inherits ModalOverlay {
             font-weight: 800;
             color: #0f172a;
         }
-        Text {
-            text: "Elige a quién le das permiso para editar " + AppData.selected_revision_nombre + ". Los demás analistas pueden verla en solo lectura.";
-            font-size: 12px;
-            color: #475569;
-            wrap: word-wrap;
-        }
 
-        Text {
-            text: "Analista";
-            font-size: 12px;
-            font-weight: 700;
-            color: #334155;
-        }
-        ComboBox {
-            model: AppData.compartir_analistas;
-            current-index <=> AppData.compartir_indice;
-        }
+        // Contenido desplazable: si la ventana es baja, la tarjeta no se sale de la pantalla
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width - 14px;
 
-        OpcionSolicitud {
-            titulo: "Temporal";
-            detalle: "Puede editarla durante las horas que indiques; después vuelve a ser de solo lectura.";
-            seleccionada: !AppData.compartir_transferencia;
-            clicked => { AppData.compartir_transferencia = false; }
-        }
-        OpcionSolicitud {
-            titulo: "Transferencia permanente (la revisión pasa a ser suya)";
-            detalle: "Dejas de ser el dueño: para volver a editarla tendrás que pedirle permiso.";
-            seleccionada: AppData.compartir_transferencia;
-            clicked => { AppData.compartir_transferencia = true; }
-        }
+            VerticalLayout {
+                alignment: start;
+                spacing: 12px;
+                padding-right: 6px;
 
-        if !AppData.compartir_transferencia : HorizontalLayout {
-            spacing: 8px;
             Text {
-                text: "Horas (1 a 720)";
+                text: "Elige a quién le das permiso para editar " + AppData.selected_revision_nombre + ". Puedes revocarlo en cualquier momento desde Gestión de Permisos.";
+                font-size: 12px;
+                color: #475569;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: "Analista";
                 font-size: 12px;
                 font-weight: 700;
                 color: #334155;
-                vertical-alignment: center;
             }
-            LineEdit {
-                width: 90px;
-                font-size: 12px;
-                text <=> AppData.compartir_horas;
+            ComboBox {
+                model: AppData.compartir_analistas;
+                current-index <=> AppData.compartir_indice;
             }
-            Rectangle { }
+
+            OpcionSolicitud {
+                titulo: "Temporal (rango de fechas)";
+                detalle: "Puede editarla entre la fecha/hora de inicio y expiración; al vencer vuelve a solo lectura automáticamente.";
+                seleccionada: AppData.compartir_tipo == 0;
+                clicked => { AppData.compartir_tipo = 0; }
+            }
+            OpcionSolicitud {
+                titulo: "De por vida (Permanente, revocable)";
+                detalle: "Conservas la titularidad de la revisión; el analista podrá editarla hasta que revoques el permiso.";
+                seleccionada: AppData.compartir_tipo == 1;
+                clicked => { AppData.compartir_tipo = 1; }
+            }
+            OpcionSolicitud {
+                titulo: "Transferencia permanente (la revisión pasa a ser suya)";
+                detalle: "Dejas de ser el dueño: para volver a editarla tendrás que pedirle permiso.";
+                seleccionada: AppData.compartir_tipo == 2;
+                clicked => { AppData.compartir_tipo = 2; }
+            }
+
+            if AppData.compartir_tipo == 0 : VerticalLayout {
+                spacing: 8px;
+
+                FlexboxLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+                    Text { text: "Atajos:"; font-size: 11px; font-weight: 700; color: #64748b; vertical-alignment: center; }
+                    BotonCol { texto: "+8 h"; clicked => { AppLogic.compartir_preset_temporal(8); } }
+                    BotonCol { texto: "+24 h"; clicked => { AppLogic.compartir_preset_temporal(24); } }
+                    BotonCol { texto: "+7 días"; clicked => { AppLogic.compartir_preset_temporal(168); } }
+                }
+
+                FlexboxLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        spacing: 3px;
+                        width: 135px;
+                        Text { text: "Inicio (DD/MM/AAAA)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                        LineEdit { width: parent.width; placeholder-text: "DD/MM/AAAA"; text <=> AppData.compartir_inicio_fecha; }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        width: 95px;
+                        Text { text: "Hora (HH:MM)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                        LineEdit { width: parent.width; placeholder-text: "HH:MM"; text <=> AppData.compartir_inicio_hora; }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        width: 145px;
+                        Text { text: "Expira (DD/MM/AAAA)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                        LineEdit { width: parent.width; placeholder-text: "DD/MM/AAAA"; text <=> AppData.compartir_fin_fecha; }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        width: 95px;
+                        Text { text: "Hora (HH:MM)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                        LineEdit { width: parent.width; placeholder-text: "HH:MM"; text <=> AppData.compartir_fin_hora; }
+                    }
+                }
+            }
+            }
         }
 
+        // Botones fijos abajo (siempre visibles)
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
@@ -644,9 +753,136 @@ export component CompartirRevisionModal inherits ModalOverlay {
                 clicked => { AppLogic.permiso_compartir_cerrar(); }
             }
             BotonCol {
-                texto: "Compartir";
+                texto: AppData.compartir_tipo == 2 ? "Transferir revisión" : "Conceder permiso";
                 estilo: "primario";
                 clicked => { AppLogic.permiso_compartir_enviar(); }
+            }
+        }
+    }
+}
+
+// Modal "+ Conceder permiso" desde la vista Gestión de Permisos (permite elegir revisión propia y analista).
+export component ConcederPermisoModal inherits ModalOverlay {
+    ancho-max: 620px;
+    alto-contenido: 680px;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        Text {
+            text: "Conceder permiso de edición";
+            font-size: 17px;
+            font-weight: 800;
+            color: #0f172a;
+        }
+
+        // Contenido desplazable: si la ventana es baja, la tarjeta no se sale de la pantalla
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width - 14px;
+
+            VerticalLayout {
+                alignment: start;
+                spacing: 12px;
+                padding-right: 6px;
+
+            Text {
+                text: "Selecciona una de tus revisiones, el analista beneficiario y define si el permiso es temporal, permanente (de por vida) o una transferencia de la revisión.";
+                font-size: 12px;
+                color: #475569;
+                wrap: word-wrap;
+            }
+
+            Text { text: "Tu revisión"; font-size: 12px; font-weight: 700; color: #334155; }
+            ComboBox {
+                model: AppData.conceder_revisiones;
+                current-index <=> AppData.conceder_rev_indice;
+            }
+
+            Text { text: "Analista beneficiario"; font-size: 12px; font-weight: 700; color: #334155; }
+            ComboBox {
+                model: AppData.conceder_analistas;
+                current-index <=> AppData.conceder_ana_indice;
+            }
+
+            OpcionSolicitud {
+                titulo: "Temporal (rango de fechas)";
+                detalle: "Habilita edición dentro del rango de fecha y hora indicado; al vencer regresa automáticamente a solo lectura.";
+                seleccionada: AppData.conceder_tipo == 0;
+                clicked => { AppData.conceder_tipo = 0; }
+            }
+            OpcionSolicitud {
+                titulo: "De por vida (Permanente, revocable)";
+                detalle: "Habilita edición sin fecha de vencimiento; puedes revocarlo en cualquier momento.";
+                seleccionada: AppData.conceder_tipo == 1;
+                clicked => { AppData.conceder_tipo = 1; }
+            }
+            OpcionSolicitud {
+                titulo: "Transferencia permanente (la revisión pasa a ser suya)";
+                detalle: "Dejas de ser el dueño: para volver a editarla tendrás que pedirle permiso.";
+                seleccionada: AppData.conceder_tipo == 2;
+                clicked => { AppData.conceder_tipo = 2; }
+            }
+
+            if AppData.conceder_tipo == 0 : VerticalLayout {
+                spacing: 8px;
+
+                FlexboxLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+                    Text { text: "Atajos rápidos:"; font-size: 11px; font-weight: 700; color: #64748b; vertical-alignment: center; }
+                    BotonCol { texto: "+8 h"; clicked => { AppLogic.conceder_preset_temporal(8); } }
+                    BotonCol { texto: "+24 h"; clicked => { AppLogic.conceder_preset_temporal(24); } }
+                    BotonCol { texto: "+7 días"; clicked => { AppLogic.conceder_preset_temporal(168); } }
+                }
+
+                FlexboxLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        spacing: 3px;
+                        width: 135px;
+                        Text { text: "Inicio (DD/MM/AAAA)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                        LineEdit { width: parent.width; placeholder-text: "DD/MM/AAAA"; text <=> AppData.conceder_inicio_fecha; }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        width: 95px;
+                        Text { text: "Hora (HH:MM)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                        LineEdit { width: parent.width; placeholder-text: "HH:MM"; text <=> AppData.conceder_inicio_hora; }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        width: 145px;
+                        Text { text: "Expira (DD/MM/AAAA)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                        LineEdit { width: parent.width; placeholder-text: "DD/MM/AAAA"; text <=> AppData.conceder_fin_fecha; }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        width: 95px;
+                        Text { text: "Hora (HH:MM)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                        LineEdit { width: parent.width; placeholder-text: "HH:MM"; text <=> AppData.conceder_fin_hora; }
+                    }
+                }
+            }
+            }
+        }
+
+        // Botones fijos abajo (siempre visibles)
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            BotonCol {
+                texto: "Cancelar";
+                clicked => { AppLogic.conceder_permiso_cerrar(); }
+            }
+            BotonCol {
+                texto: AppData.conceder_tipo == 2 ? "Transferir revisión" : "Conceder permiso";
+                estilo: "primario";
+                clicked => { AppLogic.conceder_permiso_enviar(); }
             }
         }
     }

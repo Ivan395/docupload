@@ -20,6 +20,7 @@ import { ReporteLiquidacionesView } from "reporte_liquidaciones_view.slint";
 import { CalendarioView } from "calendario_view.slint";
 import { NominasView } from "nominas_view.slint";
 import { NominasUploadView } from "nominas_upload_view.slint";
+import { PermisosView } from "permisos_view.slint";
 
 import { UploadCard } from "upload_card.slint";
 import { ActionPanel } from "action_panel.slint";
@@ -28,7 +29,7 @@ import { UpdateModal } from "update_modal.slint";
 import { ContrasenaModal } from "contrasena_modal.slint";
 import { CargaAdvertenciasModal } from "carga_advertencias_modal.slint";
 import { DuplicadosModal, AvisoDuplicados } from "duplicados_modal.slint";
-import { ColaboracionModal, SolicitarPermisoModal, CompartirRevisionModal } from "colaboracion_modal.slint";
+import { ColaboracionModal, SolicitarPermisoModal, CompartirRevisionModal, ConcederPermisoModal } from "colaboracion_modal.slint";
 export { AppData, AppLogic, DateHelper, DateDmy, FileItemData, UnprocessedItemData, MismatchDetailItem, ProcessingSummary, ClienteCardData, RegistroPatronalData, EmpleadoData, RevisionData, RegistroObraData, CedulaFileItem, CedulaDetalleRow, CedulaSumatoriaRow, ReporteObraItem, ReporteLiquidacionRow, CalendarDayCell, CalendarHolidayItem, CalendarRevisionItem } from "models.slint";
 import { AppData, AppLogic } from "models.slint";
 import { OperacionEnCursoOverlay } from "operacion_overlay.slint";
@@ -98,13 +99,13 @@ export component MainWindow inherits Window {
 
             // Franjas de permisos sobre la revisión abierta (9.3)
             if AppData.selected_revision_id != "" && AppData.revision_solo_lectura : Rectangle {
-                height: 34px;
+                height: 36px;
                 background: #fef3c7;
                 border-width: 0px;
                 HorizontalLayout {
                     padding-left: 24px;
                     padding-right: 24px;
-                    spacing: 12px;
+                    spacing: 10px;
                     alignment: space-between;
                     Text {
                         text: "Solo lectura: esta revisión es de " + AppData.revision_dueno_nombre + ". Puedes consultarla, pero no modificarla.";
@@ -115,56 +116,99 @@ export component MainWindow inherits Window {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if !AppData.revision_solicitud_pendiente : Rectangle {
-                        height: 24px;
-                        cross-axis-self-alignment: center;
-                        border-radius: 6px;
-                        background: solicitar_perm_touch.has-hover ? #fde68a : #ffffff;
-                        border-width: 1px;
-                        border-color: #d97706;
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            Text { text: "Solicitar permiso"; font-size: 11px; font-weight: 800; color: #92400e; vertical-alignment: center; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        if !AppData.revision_solicitud_pendiente : Rectangle {
+                            height: 24px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: solicitar_perm_touch.has-hover ? #fde68a : #ffffff;
+                            border-width: 1px;
+                            border-color: #d97706;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text { text: "Solicitar permiso"; font-size: 11px; font-weight: 800; color: #92400e; vertical-alignment: center; }
+                            }
+                            solicitar_perm_touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.permiso_solicitar_abrir(); }
+                            }
                         }
-                        solicitar_perm_touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { AppLogic.permiso_solicitar_abrir(); }
+                        if AppData.revision_solicitud_pendiente : Text {
+                            text: "Solicitud enviada; esperando respuesta";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: #92400e;
+                            vertical-alignment: center;
                         }
-                    }
-                    if AppData.revision_solicitud_pendiente : Text {
-                        text: "Solicitud enviada; esperando respuesta";
-                        font-size: 11px;
-                        font-weight: 700;
-                        color: #92400e;
-                        vertical-alignment: center;
+                        Rectangle {
+                            height: 24px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: ir_perm_ro_touch.has-hover ? #fde68a : transparent;
+                            border-width: 1px;
+                            border-color: #d97706;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text { text: "Gestionar permisos"; font-size: 11px; font-weight: 700; color: #92400e; vertical-alignment: center; }
+                            }
+                            ir_perm_ro_touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.navigate_view(12); }
+                            }
+                        }
                     }
                 }
             }
-            if AppData.selected_revision_id != "" && !AppData.revision_solo_lectura && AppData.revision_permiso_vence != "" : Rectangle {
-                height: 34px;
+            if AppData.selected_revision_id != "" && !AppData.revision_solo_lectura && (AppData.revision_permiso_permanente || AppData.revision_permiso_vence != "") : Rectangle {
+                height: 36px;
                 background: #dbeafe;
                 HorizontalLayout {
                     padding-left: 24px;
                     padding-right: 24px;
+                    spacing: 10px;
+                    alignment: space-between;
                     Text {
-                        text: "Editando con permiso de " + AppData.revision_dueno_nombre + " hasta " + AppData.revision_permiso_vence + ".";
+                        text: AppData.revision_permiso_permanente
+                            ? ("Editando con permiso permanente de " + AppData.revision_dueno_nombre + ".")
+                            : ("Editando con permiso temporal de " + AppData.revision_dueno_nombre + " hasta " + AppData.revision_permiso_vence + ".");
                         font-size: 12px;
                         font-weight: 700;
                         color: #1e40af;
                         vertical-alignment: center;
                         overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        height: 24px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: ir_perm_edit_touch.has-hover ? #bfdbfe : #ffffff;
+                        border-width: 1px;
+                        border-color: #2563eb;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text { text: "Gestionar permisos"; font-size: 11px; font-weight: 800; color: #1e40af; vertical-alignment: center; }
+                        }
+                        ir_perm_edit_touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.navigate_view(12); }
+                        }
                     }
                 }
             }
             if AppData.selected_revision_id != "" && AppData.revision_soy_dueno : Rectangle {
-                height: 34px;
+                height: 36px;
                 background: #ecfdf5;
                 border-width: 0px;
                 HorizontalLayout {
                     padding-left: 24px;
                     padding-right: 24px;
-                    spacing: 12px;
+                    spacing: 10px;
                     alignment: space-between;
                     Text {
                         text: "Esta revisión es tuya. Los demás analistas la ven en solo lectura.";
@@ -175,21 +219,42 @@ export component MainWindow inherits Window {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    Rectangle {
-                        height: 24px;
-                        cross-axis-self-alignment: center;
-                        border-radius: 6px;
-                        background: compartir_perm_touch.has-hover ? #d1fae5 : #ffffff;
-                        border-width: 1px;
-                        border-color: #059669;
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            Text { text: "Compartir edición"; font-size: 11px; font-weight: 800; color: #065f46; vertical-alignment: center; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Rectangle {
+                            height: 24px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: compartir_perm_touch.has-hover ? #d1fae5 : #ffffff;
+                            border-width: 1px;
+                            border-color: #059669;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text { text: "Compartir edición"; font-size: 11px; font-weight: 800; color: #065f46; vertical-alignment: center; }
+                            }
+                            compartir_perm_touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.permiso_compartir_abrir(); }
+                            }
                         }
-                        compartir_perm_touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { AppLogic.permiso_compartir_abrir(); }
+                        Rectangle {
+                            height: 24px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: ir_perm_owner_touch.has-hover ? #d1fae5 : transparent;
+                            border-width: 1px;
+                            border-color: #059669;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text { text: "Gestionar permisos"; font-size: 11px; font-weight: 700; color: #065f46; vertical-alignment: center; }
+                            }
+                            ir_perm_owner_touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.navigate_view(12); }
+                            }
                         }
                     }
                 }
@@ -459,6 +524,13 @@ export component MainWindow inherits Window {
                 min-width: 0px;
             }
 
+            // VISTA 12: Gestión de Permisos de Edición
+            if AppData.current_view == 12 : PermisosView {
+                vertical-stretch: 1;
+                horizontal-stretch: 1;
+                min-width: 0px;
+            }
+
             // 3. Barra Inferior de Estado Global (BottomBar)
             BottomBar {}
         }
@@ -573,6 +645,133 @@ export component MainWindow inherits Window {
         width: parent.width;
         height: parent.height;
         z: 9450;
+    }
+    if AppData.show_conceder_permiso_modal : ConcederPermisoModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 9450;
+    }
+
+    // NOTIFICACIÓN EN TIEMPO REAL DE PERMISOS (arriba a la derecha, z: 9600)
+    if AppData.permiso_noti_visible : Rectangle {
+        width: Math.min(parent.width - 36px, 420px);
+        height: noti_perm_lay.preferred-height;
+        x: parent.width - self.width - 20px;
+        y: 72px;
+        z: 9600;
+        border-radius: 12px;
+        background: AppData.permiso_noti_tipo == "aprobado" ? #ecfdf5
+            : AppData.permiso_noti_tipo == "revocado" ? #fef2f2
+            : AppData.permiso_noti_tipo == "solicitud" ? #fffbeb
+            : #eff6ff;
+        border-width: 1.5px;
+        border-color: AppData.permiso_noti_tipo == "aprobado" ? #10b981
+            : AppData.permiso_noti_tipo == "revocado" ? #ef4444
+            : AppData.permiso_noti_tipo == "solicitud" ? #f59e0b
+            : #3b82f6;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #0f172a40;
+        drop-shadow-offset-y: 6px;
+
+        noti_perm_lay := VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: space-between;
+                cross-axis-alignment: start;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    cross-axis-alignment: center;
+
+                    Image {
+                        source: AppData.permiso_noti_tipo == "aprobado" ? @image-url("assets/icons/check.svg")
+                            : AppData.permiso_noti_tipo == "revocado" ? @image-url("assets/icons/lock.svg")
+                            : AppData.permiso_noti_tipo == "solicitud" ? @image-url("assets/icons/circle-alert.svg")
+                            : @image-url("assets/icons/info.svg");
+                        colorize: AppData.permiso_noti_tipo == "aprobado" ? #059669
+                            : AppData.permiso_noti_tipo == "revocado" ? #dc2626
+                            : AppData.permiso_noti_tipo == "solicitud" ? #d97706
+                            : #1d4ed8;
+                        width: 18px;
+                        height: 18px;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: AppData.permiso_noti_titulo;
+                        font-size: 13px;
+                        font-weight: 800;
+                        color: AppData.permiso_noti_tipo == "aprobado" ? #065f46
+                            : AppData.permiso_noti_tipo == "revocado" ? #991b1b
+                            : AppData.permiso_noti_tipo == "solicitud" ? #92400e
+                            : #1e3a8a;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: noti_close_ta.has-hover ? #0f172a18 : transparent;
+                    Text {
+                        text: "✕";
+                        font-size: 11px;
+                        font-weight: 800;
+                        color: #475569;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    noti_close_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.permiso_noti_cerrar(); }
+                    }
+                }
+            }
+
+            Text {
+                text: AppData.permiso_noti_mensaje;
+                font-size: 12px;
+                font-weight: 600;
+                color: #334155;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                Rectangle {
+                    height: 28px;
+                    border-radius: 6px;
+                    background: noti_ver_ta.has-hover ? #1d4ed8 : #1e3a8a;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: center;
+                        Text {
+                            text: "Ver en Permisos";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                        }
+                    }
+                    noti_ver_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.permiso_noti_ir_permisos(); }
+                    }
+                }
+            }
+        }
     }
 
     // AVISO Y MODAL DE POSIBLES EMPLEADOS DUPLICADOS

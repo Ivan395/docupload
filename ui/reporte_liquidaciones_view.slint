@@ -15,15 +15,17 @@ component BotonAccion inherits Rectangle {
     // Color de borde transparente = sin borde
     in property <color> borde: transparent;
     in property <bool> solo-icono: false;
+    in property <bool> habilitado: true;
     callback clicked();
 
     min-width: lay.min-width;
     preferred-width: lay.preferred-width;
     height: 38px;
     border-radius: 6px;
-    background: ta.has-hover ? root.fondo-hover : root.fondo;
+    background: (root.habilitado && ta.has-hover) ? root.fondo-hover : root.fondo;
     border-width: root.borde.alpha > 0 ? 1px : 0px;
     border-color: root.borde;
+    opacity: root.habilitado ? 1.0 : 0.45;
 
     lay := HorizontalLayout {
         padding-left: root.solo-icono ? 11px : 12px;
@@ -49,8 +51,13 @@ component BotonAccion inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        enabled: root.habilitado;
+        mouse-cursor: root.habilitado ? pointer : not-allowed;
+        clicked => {
+            if (root.habilitado) {
+                root.clicked();
+            }
+        }
     }
 }
 
@@ -959,7 +966,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
     // Atajo Ctrl/Cmd+Shift+A: abre el asistente de asignación (mismo código que su botón de cabecera)
     KeyBinding {
         keys: @keys(Control + Shift + A);
-        enabled: !root.modal_abierto && !AppData.operacion_en_curso;
+        enabled: !root.modal_abierto && !AppData.operacion_en_curso && !AppData.revision_solo_lectura;
         activated => {
             AppData.reporte_tab_idx = 1;
             AppLogic.asig_asistente_abrir();
@@ -968,7 +975,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
     // Atajo Ctrl/Cmd+Z: deshacer asignación (solo en la pestaña de asignación por empleado)
     KeyBinding {
         keys: @keys(Control + Z);
-        enabled: AppData.reporte_tab_idx == 1 && AppData.asig_puede_deshacer && !AppData.asig_procesando && !AppData.operacion_en_curso && !root.modal_abierto;
+        enabled: AppData.reporte_tab_idx == 1 && AppData.asig_puede_deshacer && !AppData.asig_procesando && !AppData.operacion_en_curso && !root.modal_abierto && !AppData.revision_solo_lectura;
         activated => { AppLogic.asig_deshacer(); }
     }
     // Escape: cierra el modal superior abierto; si no hay ninguno, limpia la búsqueda de la pestaña 0.
@@ -1124,6 +1131,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     fondo: #7c3aed;
                     fondo-hover: #6d28d9;
                     color-texto: #ffffff;
+                    habilitado: !AppData.revision_solo_lectura;
 
                     solo-icono: root.ancho_vista < 1000px;
                     clicked => { AppData.reporte_tab_idx = 1;
@@ -1137,6 +1145,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     fondo-hover: #e2e8f0;
                     color-texto: #475569;
                     borde: #cbd5e1;
+                    habilitado: !AppData.revision_solo_lectura;
                     solo-icono: root.ancho_vista < 1000px;
                     clicked => { AppLogic.revertir_reporte_liquidaciones(); }
                 }
@@ -1546,14 +1555,15 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                             // 3. Lista visual scrollable de periodos faltantes con vinculación a ROs del usuario
                             ScrollView {
-                                height: 250px;
+                                height: Math.min(260px, Math.max(88px, missing_list_layout.preferred-height + 12px));
+                                content-width: self.width;
 
-                                VerticalLayout {
+                                missing_list_layout := VerticalLayout {
                                     spacing: 6px;
                                     padding-right: 8px;
 
                                     for item[i] in AppData.reporte_inconsistencias_detalles : Rectangle {
-                                        height: 36px;
+                                        min-height: 38px;
                                         background: #ffffff;
                                         border-width: 1px;
                                         border-color: #fed7aa;
@@ -1562,6 +1572,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         HorizontalLayout {
                                             padding-left: 12px;
                                             padding-right: 12px;
+                                            padding-top: 6px;
+                                            padding-bottom: 6px;
                                             spacing: 10px;
                                             cross-axis-alignment: center;
 
@@ -1603,6 +1615,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             HorizontalLayout {
                                                 spacing: 6px;
                                                 horizontal-stretch: 1;
+                                                min-width: 0px;
                                                 cross-axis-alignment: center;
 
                                                 Text {
@@ -1614,6 +1627,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 }
 
                                                 Rectangle {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
                                                     background: #fef3c7;
                                                     border-radius: 4px;
                                                     border-width: 1px;
@@ -1622,16 +1637,18 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                     HorizontalLayout {
                                                         padding-left: 8px;
                                                         padding-right: 8px;
-                                                        padding-top: 2px;
-                                                        padding-bottom: 2px;
+                                                        padding-top: 3px;
+                                                        padding-bottom: 3px;
                                                         cross-axis-alignment: center;
 
                                                         Text {
+                                                            horizontal-stretch: 1;
+                                                            min-width: 0px;
                                                             text: item.obras_vinculadas != "" ? item.obras_vinculadas : "Sin RO específico";
                                                             font-size: 11px;
                                                             font-weight: 700;
                                                             color: #92400e;
-                                                            overflow: elide;
+                                                            wrap: word-wrap;
                                                             vertical-alignment: center;
                                                         }
                                                     }
@@ -1973,9 +1990,57 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         }
                     }
 
+                    // Filtro rápido toggle: Solo discrepancias (exclusivamente por fechas de obras)
+                    Rectangle {
+                        height: 38px;
+                        border-radius: 6px;
+                        background: AppData.reporte_filter_solo_discrepancias
+                            ? (btn_solo_disc.has-hover ? #b91c1c : #dc2626)
+                            : (AppData.reporte_discrepancias_count > 0
+                                ? (btn_solo_disc.has-hover ? #fecaca : #fef2f2)
+                                : (btn_solo_disc.has-hover ? #f1f5f9 : #ffffff));
+                        border-width: AppData.reporte_filter_solo_discrepancias || AppData.reporte_discrepancias_count > 0 ? 1.5px : 1px;
+                        border-color: AppData.reporte_filter_solo_discrepancias
+                            ? #b91c1c
+                            : (AppData.reporte_discrepancias_count > 0 ? #f87171 : #cbd5e1);
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 6px;
+                            alignment: center;
+                            cross-axis-alignment: center;
+
+                            Image {
+                                source: @image-url("assets/icons/alert-triangle.svg");
+                                colorize: AppData.reporte_filter_solo_discrepancias
+                                    ? #ffffff
+                                    : (AppData.reporte_discrepancias_count > 0 ? #dc2626 : #64748b);
+                                width: 15px;
+                                height: 15px;
+                            }
+                            Text {
+                                text: "Solo discrepancias (" + AppData.reporte_discrepancias_count + ")";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: AppData.reporte_filter_solo_discrepancias
+                                    ? #ffffff
+                                    : (AppData.reporte_discrepancias_count > 0 ? #b91c1c : #475569);
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        btn_solo_disc := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                AppLogic.reporte_toggle_solo_discrepancias();
+                            }
+                        }
+                    }
+
                     // Botón Limpiar Todos los Filtros
                     btn_clean_rect := Rectangle {
-                        property <bool> has_active_filters: AppData.reporte_search_query != "" || AppData.reporte_filter_obra_idx != 0 || AppData.reporte_filter_periodo_idx != 0 || AppData.reporte_filter_estado_idx != 0 || AppData.reporte_filtro_activo || AppData.reporte_unique_empleados_filter_active;
+                        property <bool> has_active_filters: AppData.reporte_search_query != "" || AppData.reporte_filter_obra_idx != 0 || AppData.reporte_filter_periodo_idx != 0 || AppData.reporte_filter_estado_idx != 0 || AppData.reporte_filter_solo_discrepancias || AppData.reporte_filtro_activo || AppData.reporte_unique_empleados_filter_active;
                         height: 38px;
                         border-radius: 6px;
                         background: self.has_active_filters ? (btn_clear_all_f.has-hover ? #fecaca : #fee2e2) : (btn_clear_all_f.has-hover ? #f8fafc : #ffffff);
@@ -2205,7 +2270,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         Rectangle {
                             height: 34px;
                             border-radius: 5px;
-                            background: btn_batch_edit_modal.has-hover ? #1d4ed8 : #2563eb;
+                            background: (!AppData.revision_solo_lectura && btn_batch_edit_modal.has-hover) ? #1d4ed8 : #2563eb;
+                            opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
                             drop-shadow-blur: 4px;
                             drop-shadow-color: #2563eb40;
 
@@ -2218,7 +2284,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                                 Image {
                                     source: @image-url("assets/icons/edit.svg");
-                                    colorize: #0f172a;
+                                    colorize: #ffffff;
                                     width: 14px;
                                     height: 14px;
                                 }
@@ -2233,9 +2299,12 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             }
 
                             btn_batch_edit_modal := TouchArea {
-                                mouse-cursor: pointer;
+                                enabled: !AppData.revision_solo_lectura;
+                                mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
                                 clicked => {
-                                    AppLogic.reporte_open_batch_edit_modal();
+                                    if !AppData.revision_solo_lectura {
+                                        AppLogic.reporte_open_batch_edit_modal();
+                                    }
                                 }
                             }
                         }
@@ -2244,9 +2313,10 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         Rectangle {
                             height: 34px;
                             border-radius: 5px;
-                            background: btn_batch_igualar.has-hover ? #f0fdf4 : #ffffff;
+                            background: (!AppData.revision_solo_lectura && btn_batch_igualar.has-hover) ? #f0fdf4 : #ffffff;
                             border-width: 1px;
                             border-color: #86efac;
+                            opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
 
                             HorizontalLayout {
                                 padding-left: 8px;
@@ -2257,7 +2327,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                                 Image {
                                     source: @image-url("assets/icons/zap.svg");
-                                    colorize: #0f172a;
+                                    colorize: #16a34a;
                                     width: 14px;
                                     height: 14px;
                                 }
@@ -2272,9 +2342,12 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             }
 
                             btn_batch_igualar := TouchArea {
-                                mouse-cursor: pointer;
+                                enabled: !AppData.revision_solo_lectura;
+                                mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
                                 clicked => {
-                                    AppLogic.reporte_request_confirm_igualar_dias();
+                                    if !AppData.revision_solo_lectura {
+                                        AppLogic.reporte_request_confirm_igualar_dias();
+                                    }
                                 }
                             }
                         }
@@ -2283,9 +2356,10 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         if AppData.reporte_selected_count > 0 : Rectangle {
                             height: 34px;
                             border-radius: 5px;
-                            background: btn_batch_desvincular.has-hover ? #fef2f2 : #ffffff;
+                            background: (!AppData.revision_solo_lectura && btn_batch_desvincular.has-hover) ? #fef2f2 : #ffffff;
                             border-width: 1px;
                             border-color: #fca5a5;
+                            opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
 
                             HorizontalLayout {
                                 padding-left: 8px;
@@ -2294,7 +2368,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 alignment: center;
                                 cross-axis-alignment: center;
 
-                                Image { source: @image-url("assets/icons/link.svg"); colorize: #475569; width: 13px; height: 13px; }
+                                Image { source: @image-url("assets/icons/link.svg"); colorize: #dc2626; width: 13px; height: 13px; }
                                 Text {
                                         
                                     text: "Desvincular";
@@ -2306,9 +2380,12 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             }
 
                             btn_batch_desvincular := TouchArea {
-                                mouse-cursor: pointer;
+                                enabled: !AppData.revision_solo_lectura;
+                                mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
                                 clicked => {
-                                    AppLogic.reporte_batch_desvincular_obra();
+                                    if !AppData.revision_solo_lectura {
+                                        AppLogic.reporte_batch_desvincular_obra();
+                                    }
                                 }
                             }
                         }
@@ -2454,7 +2531,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                             Rectangle {
                                 x: table_scroll.content-x;
-                                width: 3405px;
+                                width: 3450px;
                                 height: 40px;
 
                                 HorizontalLayout {
@@ -2494,7 +2571,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                     }
 
                                     Text { width: 35px; text: "#"; font-size: 12px; font-weight: 800; color: #475569; vertical-alignment: center; }
-                                    Text { width: 135px; text: "Mes / Año"; font-size: 12px; font-weight: 800; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
+                                    Text { width: 180px; text: "Mes / Año"; font-size: 12px; font-weight: 800; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
                                     Text { width: 105px; text: "NSS"; font-size: 12px; font-weight: 800; color: #475569; vertical-alignment: center; }
                                     Text { width: 175px; text: "RFC / CURP"; font-size: 12px; font-weight: 800; color: #475569; vertical-alignment: center; }
                                     Text { width: 330px; text: "Nombre del Trabajador"; font-size: 12px; font-weight: 800; color: #475569; vertical-alignment: center; }
@@ -2530,19 +2607,19 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         // Línea divisoria
                         Rectangle { height: 1px; background: #cbd5e1; }
 
-                        // Cuerpo de la tabla con scroll vertical y horizontal
+                        // Cuerpo de la tabla con scroll vertical y horizontal (altura natural para no ocultar empleados al expandir filas)
                         table_scroll := ScrollView {
                             vertical-stretch: 1;
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            content-width: 3405px;
-                            content-height: AppData.reporte_liquidaciones_list.length > 0 ? ((AppData.reporte_liquidaciones_list.length * 40px) + (AppData.reporte_expanded_row_id != "" ? 100px : 0px) + 20px) : 180px;
+                            content-width: 3450px;
+                            content-height: Math.max(180px, tabla_rows_layout.preferred-height + 24px);
 
                             Rectangle {
-                                width: 3405px;
-                                height: AppData.reporte_liquidaciones_list.length > 0 ? ((AppData.reporte_liquidaciones_list.length * 40px) + (AppData.reporte_expanded_row_id != "" ? 100px : 0px) + 20px) : 180px;
+                                width: 3450px;
+                                height: Math.max(180px, tabla_rows_layout.preferred-height + 24px);
 
-                                VerticalLayout {
+                                tabla_rows_layout := VerticalLayout {
                                     alignment: start;
                                     spacing: 0px;
                                     padding: 0px;
@@ -2614,7 +2691,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                                         // 3. Periodo
                                         TextInput {
-                                            width: 135px;
+                                            width: 180px;
                                             text: item.periodo;
                                             read-only: true;
                                             single-line: true;
@@ -2821,7 +2898,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 }
                                             }
 
-                                            if !item.is_baja : TouchArea {
+                                            if !item.is_baja && !AppData.revision_solo_lectura : TouchArea {
                                                 mouse-cursor: pointer;
                                                 clicked => {
                                                     AppLogic.reporte_open_unified_modal(item.id_reporte_liq);
@@ -2834,7 +2911,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             width: 65px;
                                             height: 26px;
                                             border-radius: 4px;
-                                            background: item.is_baja ? #f5f5f5 : #f1f5f9;
+                                            background: item.is_baja ? #f5f5f9 : #f1f5f9;
                                             border-width: 1px;
                                             border-color: item.is_baja ? #e0e0e0 : #cbd5e1;
                                             y: (parent.height - self.height) / 2;
@@ -2848,7 +2925,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 vertical-alignment: center;
                                             }
 
-                                            if !item.is_baja : TouchArea {
+                                            if !item.is_baja && !AppData.revision_solo_lectura : TouchArea {
                                                 mouse-cursor: pointer;
                                                 clicked => {
                                                     AppLogic.reporte_open_unified_modal(item.id_reporte_liq);
@@ -2875,7 +2952,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 vertical-alignment: center;
                                             }
 
-                                            if !item.is_baja : TouchArea {
+                                            if !item.is_baja && !AppData.revision_solo_lectura : TouchArea {
                                                 mouse-cursor: pointer;
                                                 clicked => {
                                                     AppLogic.reporte_open_unified_modal(item.id_reporte_liq);
@@ -2902,7 +2979,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 vertical-alignment: center;
                                             }
 
-                                            if !item.is_baja : TouchArea {
+                                            if !item.is_baja && !AppData.revision_solo_lectura : TouchArea {
                                                 mouse-cursor: pointer;
                                                 clicked => {
                                                     AppLogic.reporte_open_unified_modal(item.id_reporte_liq);
@@ -3105,19 +3182,20 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 width: 26px;
                                                 height: 26px;
                                                 border-radius: 4px;
-                                                background: (!item.is_baja && btn_act_obra.has-hover) ? #e2e8f0 : transparent;
+                                                background: (!item.is_baja && !AppData.revision_solo_lectura && btn_act_obra.has-hover) ? #e2e8f0 : transparent;
+                                                opacity: (item.is_baja || AppData.revision_solo_lectura) ? 0.45 : 1.0;
 
                                                 Image {
-                                                    source: item.is_baja ? @image-url("assets/icons/lock.svg") : @image-url("assets/icons/edit.svg");
-                                                    colorize: item.is_baja ? #94a3b8 : #0f172a;
-                                                    width: (item.is_baja ? 11px : 13px) + 2px;
-                                                    height: (item.is_baja ? 11px : 13px) + 2px;
+                                                    source: (item.is_baja || AppData.revision_solo_lectura) ? @image-url("assets/icons/lock.svg") : @image-url("assets/icons/edit.svg");
+                                                    colorize: (item.is_baja || AppData.revision_solo_lectura) ? #94a3b8 : #0f172a;
+                                                    width: ((item.is_baja || AppData.revision_solo_lectura) ? 11px : 13px) + 2px;
+                                                    height: ((item.is_baja || AppData.revision_solo_lectura) ? 11px : 13px) + 2px;
                                                 }
                                                 btn_act_obra := TouchArea {
-                                                    enabled: !item.is_baja;
-                                                    mouse-cursor: !item.is_baja ? pointer : default;
+                                                    enabled: !item.is_baja && !AppData.revision_solo_lectura;
+                                                    mouse-cursor: (!item.is_baja && !AppData.revision_solo_lectura) ? pointer : not-allowed;
                                                     clicked => {
-                                                        if !item.is_baja {
+                                                        if !item.is_baja && !AppData.revision_solo_lectura {
                                                             AppLogic.reporte_open_unified_modal(item.id_reporte_liq);
                                                         }
                                                     }
@@ -3129,7 +3207,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 width: 26px;
                                                 height: 26px;
                                                 border-radius: 4px;
-                                                background: btn_act_add.has-hover ? #dbeafe : transparent;
+                                                background: (!AppData.revision_solo_lectura && btn_act_add.has-hover) ? #dbeafe : transparent;
+                                                opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
 
                                                 Image {
                                                     source: @image-url("assets/icons/plus.svg");
@@ -3138,9 +3217,12 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                     height: 13px;
                                                 }
                                                 btn_act_add := TouchArea {
-                                                    mouse-cursor: pointer;
+                                                    enabled: !AppData.revision_solo_lectura;
+                                                    mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
                                                     clicked => {
-                                                        AppLogic.reporte_open_add_obra_modal(item.id_reporte_liq);
+                                                        if !AppData.revision_solo_lectura {
+                                                            AppLogic.reporte_open_add_obra_modal(item.id_reporte_liq);
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3150,7 +3232,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 width: 26px;
                                                 height: 26px;
                                                 border-radius: 4px;
-                                                background: btn_act_del.has-hover ? #fee2e2 : transparent;
+                                                background: (!AppData.revision_solo_lectura && btn_act_del.has-hover) ? #fee2e2 : transparent;
+                                                opacity: AppData.revision_solo_lectura ? 0.45 : 1.0;
 
                                                 Image {
                                                     source: @image-url("assets/icons/trash.svg");
@@ -3159,9 +3242,12 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                     height: 13px;
                                                 }
                                                 btn_act_del := TouchArea {
-                                                    mouse-cursor: pointer;
+                                                    enabled: !AppData.revision_solo_lectura;
+                                                    mouse-cursor: AppData.revision_solo_lectura ? not-allowed : pointer;
                                                     clicked => {
-                                                        AppLogic.reporte_delete_split_row(item.id_reporte_liq);
+                                                        if !AppData.revision_solo_lectura {
+                                                            AppLogic.reporte_delete_split_row(item.id_reporte_liq);
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3170,20 +3256,19 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 }
 
                                 if item.is_expanded : Rectangle {
-                                        height: (item.tiene_inconsistencia && item.observacion_validacion != "") ? 100px : 75px;
+                                        min-height: 76px;
                                         background: item.tiene_inconsistencia ? #fef2f2 : #f8fafc;
                                         border-width: 1px;
                                         border-color: item.tiene_inconsistencia ? #fca5a5 : #cbd5e1;
-                                        clip: true;
 
                                         HorizontalLayout {
                                             padding-left: 20px;
                                             padding-right: 20px;
-                                            padding-top: 8px;
-                                            padding-bottom: 8px;
+                                            padding-top: 10px;
+                                            padding-bottom: 10px;
                                             spacing: 14px;
                                             alignment: start;
-                                            cross-axis-alignment: center;
+                                            cross-axis-alignment: start;
 
                                             Rectangle {
                                                 width: 36px;
@@ -3199,13 +3284,15 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             }
 
                                             VerticalLayout {
-                                                spacing: 4px;
-                                                alignment: center;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                spacing: 6px;
+                                                alignment: start;
                                                 HorizontalLayout {
                                                     spacing: 8px;
                                                     Text {
                                                         vertical-alignment: center;
-                                                        text: item.tiene_inconsistencia ? "Inconsistencia de Negocio Detectada:" : "Historial de Movimientos y Salarios en el Periodo:";
+                                                        text: item.tiene_inconsistencia ? "Discrepancia en Fechas de Obra Detectada:" : "Historial de Movimientos y Salarios en el Periodo:";
                                                         font-size: 12px;
                                                         font-weight: 800;
                                                         color: item.tiene_inconsistencia ? #991b1b : #1e3a8a;
@@ -3220,24 +3307,29 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 }
                                                 if item.tiene_inconsistencia && item.observacion_validacion != "" : Rectangle {
                                                     background: #fee2e2;
-                                                    border-radius: 3px;
+                                                    border-radius: 4px;
                                                     border-width: 1px;
                                                     border-color: #fca5a5;
                                                     HorizontalLayout {
-                                                        padding-left: 8px;
-                                                        padding-right: 8px;
-                                                        padding-top: 2px;
-                                                        padding-bottom: 2px;
+                                                        padding-left: 10px;
+                                                        padding-right: 10px;
+                                                        padding-top: 5px;
+                                                        padding-bottom: 5px;
                                                         Text {
+                                                            horizontal-stretch: 1;
+                                                            min-width: 0px;
                                                             vertical-alignment: center;
                                                             text: "" + item.observacion_validacion;
                                                             font-size: 11.5px;
                                                             font-weight: 700;
                                                             color: #b91c1c;
+                                                            wrap: word-wrap;
                                                         }
                                                     }
                                                 }
                                                 Text {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
                                                     text: item.movimientos_resumen;
                                                     font-size: 11.5px;
                                                     color: #1e293b;
@@ -3290,7 +3382,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                         Rectangle {
                             x: table_scroll.content-x;
-                            width: 3405px;
+                            width: 3450px;
                             height: 40px;
 
                             HorizontalLayout {
