@@ -786,9 +786,13 @@ CREATE TABLE IF NOT EXISTS revisiones_permisos (
     motivo TEXT,
     inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    inicia_at TEXT,
+    revocado_at TEXT,
+    id_registro_obra BLOB,
     FOREIGN KEY (id_analista_dueno) REFERENCES analistas(id) ON UPDATE CASCADE ON DELETE NO ACTION,
     FOREIGN KEY (id_analista_solicitante) REFERENCES analistas(id) ON UPDATE CASCADE ON DELETE NO ACTION,
-    FOREIGN KEY (id_revision) REFERENCES revisiones(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (id_revision) REFERENCES revisiones(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    FOREIGN KEY (id_registro_obra) REFERENCES registros_obras(id) ON UPDATE CASCADE ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_revisiones_permisos_revision ON revisiones_permisos(id_revision, estado);
 
