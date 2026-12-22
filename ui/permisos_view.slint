@@ -1,0 +1,892 @@
+// Vista dedicada de Gestión de Permisos de Edición (current_view == 12).
+// Muestra solicitudes pendientes (recibidas y enviadas), permisos otorgados y permisos recibidos
+// con actualizaciones en tiempo real y aprobación permanente o temporal con rango de fechas.
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { AppData, AppLogic, PermisoUi } from "models.slint";
+
+// Botón reutilizable para la vista de permisos.
+component PermBoton inherits Rectangle {
+    in property <string> texto;
+    in property <string> estilo: "neutro"; // neutro | primario | peligro | chip
+    in property <bool> activo: false;
+    callback clicked();
+
+    height: root.estilo == "chip" ? 28px : 34px;
+    border-radius: root.estilo == "chip" ? 14px : 6px;
+    background: root.estilo == "primario"
+        ? (ta.has-hover ? #1d4ed8 : #1e3a8a)
+        : root.estilo == "peligro"
+            ? (ta.has-hover ? #b91c1c : #dc2626)
+            : root.estilo == "chip"
+                ? (root.activo ? #1e3a8a : (ta.has-hover ? #dbeafe : #eff6ff))
+                : (ta.has-hover ? #f1f5f9 : #ffffff);
+    border-width: (root.estilo == "neutro" || root.estilo == "chip") ? 1px : 0px;
+    border-color: root.estilo == "chip" ? (root.activo ? #1e3a8a : #bfdbfe) : #cbd5e1;
+
+    HorizontalLayout {
+        padding-left: root.estilo == "chip" ? 10px : 14px;
+        padding-right: root.estilo == "chip" ? 10px : 14px;
+        alignment: center;
+        Text {
+            text: root.texto;
+            font-size: root.estilo == "chip" ? 11px : 12px;
+            font-weight: 700;
+            color: (root.estilo == "primario" || root.estilo == "peligro" || (root.estilo == "chip" && root.activo))
+                ? #ffffff
+                : (root.estilo == "chip" ? #1d4ed8 : #334155);
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Insignia de estado en vivo de un permiso.
+component BadgeEstadoPermiso inherits Rectangle {
+    in property <string> estado;
+
+    property <string> etiqueta: root.estado == "APROBADO" ? "ACTIVO" : root.estado;
+
+    height: 22px;
+    border-radius: 11px;
+    background: root.estado == "APROBADO" ? #dcfce7
+        : root.estado == "PROGRAMADO" ? #dbeafe
+        : root.estado == "PENDIENTE" ? #fef3c7
+        : (root.estado == "REVOCADO" || root.estado == "RECHAZADO") ? #fee2e2
+        : #f1f5f9;
+    border-width: 1px;
+    border-color: root.estado == "APROBADO" ? #86efac
+        : root.estado == "PROGRAMADO" ? #93c5fd
+        : root.estado == "PENDIENTE" ? #fcd34d
+        : (root.estado == "REVOCADO" || root.estado == "RECHAZADO") ? #fca5a5
+        : #cbd5e1;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        alignment: center;
+        Text {
+            text: root.etiqueta;
+            font-size: 10.5px;
+            font-weight: 800;
+            color: root.estado == "APROBADO" ? #166534
+                : root.estado == "PROGRAMADO" ? #1d4ed8
+                : root.estado == "PENDIENTE" ? #92400e
+                : (root.estado == "REVOCADO" || root.estado == "RECHAZADO") ? #991b1b
+                : #475569;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Pestaña superior con contador en vivo.
+component PestanaPermisos inherits Rectangle {
+    in property <string> texto;
+    in property <int> contador: 0;
+    in property <bool> alerta_roja: false;
+    in property <bool> activa: false;
+    callback clicked();
+
+    height: 40px;
+    min-width: 160px;
+    horizontal-stretch: 1;
+    border-radius: 8px;
+    background: root.activa ? #ffffff : (ta.has-hover ? #e2e8f0 : transparent);
+    border-width: root.activa ? 1px : 0px;
+    border-color: #cbd5e1;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.texto;
+            font-size: 12.5px;
+            font-weight: 800;
+            color: root.activa ? #1e3a8a : #64748b;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.contador > 0 : Rectangle {
+            height: 20px;
+            min-width: 22px;
+            border-radius: 10px;
+            background: root.alerta_roja ? #dc2626 : (root.activa ? #dbeafe : #e2e8f0);
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                alignment: center;
+                Text {
+                    text: "" + root.contador;
+                    font-size: 10.5px;
+                    font-weight: 800;
+                    color: root.alerta_roja ? #ffffff : (root.activa ? #1d4ed8 : #475569);
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PermisosView inherits Rectangle {
+    background: #f8fafc;
+
+    // Ancho copiado por callback para responsividad sin ciclos de layout
+    property <length> ancho_vista: 1200px;
+    changed width => { root.ancho_vista = root.width; }
+    init => { root.ancho_vista = root.width; }
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 16px;
+
+        // 1. Encabezado principal
+        FlexboxLayout {
+            spacing: 12px;
+            alignment: space-between;
+            cross-axis-alignment: center;
+
+            VerticalLayout {
+                spacing: 4px;
+                min-width: 260px;
+                horizontal-stretch: 1;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 8px;
+                        background: #eff6ff;
+                        border-width: 1px;
+                        border-color: #bfdbfe;
+                        Image {
+                            source: @image-url("assets/icons/lock.svg");
+                            colorize: #1e3a8a;
+                            width: 18px;
+                            height: 18px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: "Gestión de Permisos de Edición";
+                            font-size: 21px;
+                            font-weight: 800;
+                            color: #0f172a;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Administra solicitudes pendientes, permisos otorgados y permisos recibidos en tiempo real.";
+                            font-size: 12.5px;
+                            color: #64748b;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                cross-axis-alignment: center;
+
+                PermBoton {
+                    texto: AppData.colaboracion_cargando ? "Actualizando…" : "Actualizar";
+                    estilo: "neutro";
+                    clicked => { AppLogic.permisos_vista_refrescar(); }
+                }
+
+                PermBoton {
+                    texto: "+ Conceder permiso";
+                    estilo: "primario";
+                    clicked => { AppLogic.conceder_permiso_abrir(); }
+                }
+            }
+        }
+
+        // 2. Barra de 3 pestañas con contadores en vivo
+        Rectangle {
+            background: #f1f5f9;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #e2e8f0;
+
+            FlexboxLayout {
+                padding: 4px;
+                spacing: 6px;
+
+                PestanaPermisos {
+                    texto: "Solicitudes pendientes";
+                    contador: AppData.permisos_pendientes_recibidos.length > 0
+                        ? AppData.permisos_pendientes_recibidos.length
+                        : AppData.permisos_pendientes_enviados.length;
+                    alerta_roja: AppData.permisos_pendientes_recibidos.length > 0;
+                    activa: AppData.permisos_vista_pestana == 0;
+                    clicked => { AppData.permisos_vista_pestana = 0; }
+                }
+
+                PestanaPermisos {
+                    texto: "Permisos otorgados";
+                    contador: AppData.permisos_otorgados.length;
+                    alerta_roja: false;
+                    activa: AppData.permisos_vista_pestana == 1;
+                    clicked => { AppData.permisos_vista_pestana = 1; }
+                }
+
+                PestanaPermisos {
+                    texto: "Permisos recibidos";
+                    contador: AppData.permisos_recibidos.length;
+                    alerta_roja: false;
+                    activa: AppData.permisos_vista_pestana == 2;
+                    clicked => { AppData.permisos_vista_pestana = 2; }
+                }
+            }
+        }
+
+        // 3. Contenido de la pestaña activa
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width;
+
+            VerticalLayout {
+                spacing: 16px;
+                padding-right: 8px;
+                padding-bottom: 16px;
+
+                // =========================================================
+                // PESTAÑA 0: SOLICITUDES PENDIENTES (Recibidas y Enviadas)
+                // =========================================================
+                if AppData.permisos_vista_pestana == 0 : VerticalLayout {
+                    spacing: 18px;
+
+                    // Sección A: Recibidas (requieren tu respuesta)
+                    VerticalLayout {
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: "Recibidas (requieren tu respuesta)";
+                                font-size: 14.5px;
+                                font-weight: 800;
+                                color: #0f172a;
+                                vertical-alignment: center;
+                            }
+                            if AppData.permisos_pendientes_recibidos.length > 0 : Rectangle {
+                                height: 20px;
+                                min-width: 22px;
+                                border-radius: 10px;
+                                background: #fee2e2;
+                                border-width: 1px;
+                                border-color: #fca5a5;
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    Text {
+                                        text: "" + AppData.permisos_pendientes_recibidos.length;
+                                        font-size: 10.5px;
+                                        font-weight: 800;
+                                        color: #b91c1c;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        if AppData.permisos_pendientes_recibidos.length == 0 : Rectangle {
+                            border-radius: 10px;
+                            background: #f0fdf4;
+                            border-width: 1px;
+                            border-color: #bbf7d0;
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+                                Image { source: @image-url("assets/icons/check.svg"); colorize: #15803d; width: 16px; height: 16px; }
+                                Text {
+                                    text: "No tienes solicitudes pendientes por responder.";
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    color: #166534;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+
+                        for p in AppData.permisos_pendientes_recibidos : Rectangle {
+                            border-radius: 10px;
+                            background: #ffffff;
+                            border-width: 1.5px;
+                            border-color: #fcd34d;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+
+                                // Encabezado de la tarjeta
+                                FlexboxLayout {
+                                    spacing: 10px;
+                                    alignment: space-between;
+                                    cross-axis-alignment: center;
+
+                                    VerticalLayout {
+                                        spacing: 3px;
+                                        min-width: 240px;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: p.solicitante + " solicita permiso de edición";
+                                            font-size: 14px;
+                                            font-weight: 800;
+                                            color: #0f172a;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: p.cliente + " · RP " + p.registro_patronal + " · Revisión: " + p.revision
+                                                + (p.obra_numero != "" ? (" · Obra: " + p.obra_numero) : "");
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: #334155;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: "Tipo solicitado: " + p.tipo;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            color: #1e3a8a;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        cross-axis-alignment: center;
+                                        Text {
+                                            text: "Solicitado: " + p.creado;
+                                            font-size: 11px;
+                                            color: #64748b;
+                                            vertical-alignment: center;
+                                        }
+                                        BadgeEstadoPermiso { estado: p.estado; }
+                                    }
+                                }
+
+                                if p.motivo != "" : Rectangle {
+                                    border-radius: 6px;
+                                    background: #f8fafc;
+                                    border-width: 1px;
+                                    border-color: #e2e8f0;
+                                    HorizontalLayout {
+                                        padding: 10px;
+                                        Text {
+                                            text: "Motivo: " + p.motivo;
+                                            font-size: 12px;
+                                            color: #334155;
+                                            wrap: word-wrap;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+                                }
+
+                                // Solicitud de transferencia: no tiene vigencia, la revisión cambia de dueño
+                                if p.es_transferencia : Rectangle {
+                                    border-radius: 8px;
+                                    background: #fff7ed;
+                                    border-width: 1px;
+                                    border-color: #fdba74;
+
+                                    HorizontalLayout {
+                                        padding: 12px;
+                                        Text {
+                                            text: "Si la apruebas, la revisión pasa a ser de " + p.solicitante + " y dejas de ser el dueño.";
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            color: #9a3412;
+                                            wrap: word-wrap;
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+                                }
+
+                                // Panel de configuración de vigencia para aprobar
+                                if !p.es_transferencia : Rectangle {
+                                    border-radius: 8px;
+                                    background: #f8fafc;
+                                    border-width: 1px;
+                                    border-color: #cbd5e1;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 10px;
+
+                                        FlexboxLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+                                            cross-axis-alignment: center;
+
+                                            Text {
+                                                text: "Vigencia al aprobar:";
+                                                font-size: 12px;
+                                                font-weight: 800;
+                                                color: #1e293b;
+                                                vertical-alignment: center;
+                                            }
+
+                                            PermBoton {
+                                                texto: "De por vida (Permanente)";
+                                                estilo: "chip";
+                                                activo: AppData.permiso_aprob_permanente;
+                                                clicked => { AppData.permiso_aprob_permanente = true; }
+                                            }
+
+                                            PermBoton {
+                                                texto: "Temporal (rango de fechas)";
+                                                estilo: "chip";
+                                                activo: !AppData.permiso_aprob_permanente;
+                                                clicked => { AppData.permiso_aprob_permanente = false; }
+                                            }
+                                        }
+
+                                        if !AppData.permiso_aprob_permanente : VerticalLayout {
+                                            spacing: 8px;
+
+                                            FlexboxLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                cross-axis-alignment: center;
+                                                Text {
+                                                    text: "Atajos rápidos:";
+                                                    font-size: 11px;
+                                                    font-weight: 700;
+                                                    color: #64748b;
+                                                    vertical-alignment: center;
+                                                }
+                                                PermBoton {
+                                                    texto: "+8 h";
+                                                    estilo: "chip";
+                                                    clicked => { AppLogic.permiso_preset_temporal(8); }
+                                                }
+                                                PermBoton {
+                                                    texto: "+24 h";
+                                                    estilo: "chip";
+                                                    clicked => { AppLogic.permiso_preset_temporal(24); }
+                                                }
+                                                PermBoton {
+                                                    texto: "+7 días";
+                                                    estilo: "chip";
+                                                    clicked => { AppLogic.permiso_preset_temporal(168); }
+                                                }
+                                            }
+
+                                            FlexboxLayout {
+                                                spacing: 10px;
+                                                alignment: start;
+
+                                                VerticalLayout {
+                                                    spacing: 3px;
+                                                    width: 158px;
+                                                    Text { text: "Fecha inicio (DD/MM/AAAA)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                                                    LineEdit {
+                                                        width: parent.width;
+                                                        placeholder-text: "DD/MM/AAAA";
+                                                        text <=> AppData.permiso_aprob_inicio_fecha;
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    spacing: 3px;
+                                                    width: 125px;
+                                                    Text { text: "Hora inicio (HH:MM)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                                                    LineEdit {
+                                                        width: parent.width;
+                                                        placeholder-text: "HH:MM";
+                                                        text <=> AppData.permiso_aprob_inicio_hora;
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    spacing: 3px;
+                                                    width: 182px;
+                                                    Text { text: "Fecha expiración (DD/MM/AAAA)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                                                    LineEdit {
+                                                        width: parent.width;
+                                                        placeholder-text: "DD/MM/AAAA";
+                                                        text <=> AppData.permiso_aprob_fin_fecha;
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    spacing: 3px;
+                                                    width: 145px;
+                                                    Text { text: "Hora expiración (HH:MM)"; font-size: 10.5px; font-weight: 700; color: #475569; }
+                                                    LineEdit {
+                                                        width: parent.width;
+                                                        placeholder-text: "HH:MM";
+                                                        text <=> AppData.permiso_aprob_fin_hora;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Botones Aprobar / Rechazar
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: end;
+
+                                    PermBoton {
+                                        texto: "Rechazar";
+                                        estilo: "peligro";
+                                        clicked => { AppLogic.permiso_rechazar(p.id); }
+                                    }
+                                    if !p.es_transferencia : PermBoton {
+                                        texto: AppData.permiso_aprob_permanente ? "Aprobar permanente" : "Aprobar temporal";
+                                        estilo: "primario";
+                                        clicked => { AppLogic.permiso_aprobar_con_vigencia(p.id); }
+                                    }
+                                    if p.es_transferencia : PermBoton {
+                                        texto: "Aprobar transferencia";
+                                        estilo: "primario";
+                                        clicked => { AppLogic.permiso_aprobar(p.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Separador
+                    Rectangle { height: 1px; background: #e2e8f0; }
+
+                    // Sección B: Enviadas por mí (en espera)
+                    VerticalLayout {
+                        spacing: 10px;
+
+                        Text {
+                            text: "Enviadas por mí (en espera)";
+                            font-size: 14.5px;
+                            font-weight: 800;
+                            color: #0f172a;
+                        }
+
+                        if AppData.permisos_pendientes_enviados.length == 0 : Rectangle {
+                            border-radius: 10px;
+                            background: #ffffff;
+                            border-width: 1px;
+                            border-color: #e2e8f0;
+                            HorizontalLayout {
+                                padding: 14px;
+                                Text {
+                                    text: "No tienes solicitudes enviadas en espera de respuesta.";
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    color: #64748b;
+                                }
+                            }
+                        }
+
+                        for p in AppData.permisos_pendientes_enviados : Rectangle {
+                            border-radius: 10px;
+                            background: #ffffff;
+                            border-width: 1px;
+                            border-color: #e2e8f0;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+
+                                FlexboxLayout {
+                                    spacing: 10px;
+                                    alignment: space-between;
+                                    cross-axis-alignment: center;
+
+                                    VerticalLayout {
+                                        spacing: 3px;
+                                        min-width: 240px;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: p.cliente + " · RP " + p.registro_patronal + " · Revisión: " + p.revision
+                                                + (p.obra_numero != "" ? (" · Obra: " + p.obra_numero) : "");
+                                            font-size: 13.5px;
+                                            font-weight: 800;
+                                            color: #0f172a;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: "Propietario: " + p.dueno + " · Tipo solicitado: " + p.tipo + " · Enviada: " + p.creado;
+                                            font-size: 11.5px;
+                                            color: #475569;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        cross-axis-alignment: center;
+                                        BadgeEstadoPermiso { estado: p.estado; }
+                                        PermBoton {
+                                            texto: "Cancelar solicitud";
+                                            estilo: "neutro";
+                                            clicked => { AppLogic.permiso_cancelar(p.id); }
+                                        }
+                                    }
+                                }
+
+                                if p.motivo != "" : Text {
+                                    text: "Motivo: " + p.motivo;
+                                    font-size: 11.5px;
+                                    color: #64748b;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =========================================================
+                // PESTAÑA 1: PERMISOS OTORGADOS
+                // =========================================================
+                if AppData.permisos_vista_pestana == 1 : VerticalLayout {
+                    spacing: 10px;
+
+                    if AppData.permisos_otorgados.length == 0 : Rectangle {
+                        border-radius: 10px;
+                        background: #ffffff;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+                        HorizontalLayout {
+                            padding: 18px;
+                            Text {
+                                text: "Aún no has otorgado permisos a otros analistas. Usa «+ Conceder permiso» para compartir una revisión propia.";
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                color: #64748b;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+
+                    for p in AppData.permisos_otorgados : Rectangle {
+                        border-radius: 10px;
+                        background: #ffffff;
+                        border-width: 1px;
+                        border-color: p.estado == "APROBADO" ? #86efac : (p.estado == "PROGRAMADO" ? #93c5fd : #e2e8f0);
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+
+                            FlexboxLayout {
+                                spacing: 10px;
+                                alignment: space-between;
+                                cross-axis-alignment: center;
+
+                                VerticalLayout {
+                                    spacing: 3px;
+                                    min-width: 260px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: p.solicitante + "  —  " + p.revision;
+                                        font-size: 14px;
+                                        font-weight: 800;
+                                        color: #0f172a;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: p.cliente + " · RP " + p.registro_patronal
+                                            + (p.obra_numero != "" ? (" · Obra: " + p.obra_numero) : "");
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: #334155;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    BadgeEstadoPermiso { estado: p.estado; }
+                                    if p.puede_revocar : PermBoton {
+                                        texto: "Revocar permiso";
+                                        estilo: "peligro";
+                                        clicked => { AppLogic.permiso_revocar(p.id); }
+                                    }
+                                }
+                            }
+
+                            FlexboxLayout {
+                                spacing: 14px;
+                                alignment: start;
+
+                                Text {
+                                    text: "Tipo: " + p.tipo;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: p.es_permanente ? #1e3a8a : #0369a1;
+                                }
+                                if p.inicia != "" : Text {
+                                    text: "Inicio: " + p.inicia;
+                                    font-size: 11.5px;
+                                    color: #475569;
+                                }
+                                if p.expira != "" : Text {
+                                    text: "Expira: " + p.expira;
+                                    font-size: 11.5px;
+                                    color: #475569;
+                                }
+                                if p.revocado != "" : Text {
+                                    text: "Revocado: " + p.revocado;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: #b91c1c;
+                                }
+                                Text {
+                                    text: "Registrado: " + p.creado;
+                                    font-size: 11px;
+                                    color: #64748b;
+                                }
+                            }
+
+                            if p.motivo != "" : Text {
+                                text: "Nota: " + p.motivo;
+                                font-size: 11.5px;
+                                color: #64748b;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // =========================================================
+                // PESTAÑA 2: PERMISOS RECIBIDOS
+                // =========================================================
+                if AppData.permisos_vista_pestana == 2 : VerticalLayout {
+                    spacing: 10px;
+
+                    if AppData.permisos_recibidos.length == 0 : Rectangle {
+                        border-radius: 10px;
+                        background: #ffffff;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+                        HorizontalLayout {
+                            padding: 18px;
+                            Text {
+                                text: "No has recibido permisos de edición de otros analistas.";
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                color: #64748b;
+                            }
+                        }
+                    }
+
+                    for p in AppData.permisos_recibidos : Rectangle {
+                        border-radius: 10px;
+                        background: #ffffff;
+                        border-width: 1px;
+                        border-color: p.estado == "APROBADO" ? #86efac : (p.estado == "PROGRAMADO" ? #93c5fd : #e2e8f0);
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+
+                            FlexboxLayout {
+                                spacing: 10px;
+                                alignment: space-between;
+                                cross-axis-alignment: center;
+
+                                VerticalLayout {
+                                    spacing: 3px;
+                                    min-width: 260px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: p.revision + "  (" + p.cliente + " · RP " + p.registro_patronal + ")"
+                                            + (p.obra_numero != "" ? (" · Obra: " + p.obra_numero) : "");
+                                        font-size: 14px;
+                                        font-weight: 800;
+                                        color: #0f172a;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "Propietario: " + p.dueno;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: #334155;
+                                    }
+                                }
+
+                                BadgeEstadoPermiso { estado: p.estado; }
+                            }
+
+                            FlexboxLayout {
+                                spacing: 14px;
+                                alignment: start;
+
+                                Text {
+                                    text: "Tipo: " + p.tipo;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: p.es_permanente ? #1e3a8a : #0369a1;
+                                }
+                                if p.inicia != "" : Text {
+                                    text: "Inicio: " + p.inicia;
+                                    font-size: 11.5px;
+                                    color: #475569;
+                                }
+                                if p.expira != "" : Text {
+                                    text: "Expira: " + p.expira;
+                                    font-size: 11.5px;
+                                    color: #475569;
+                                }
+                                if p.revocado != "" : Text {
+                                    text: "Revocado: " + p.revocado;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: #b91c1c;
+                                }
+                                Text {
+                                    text: "Registrado: " + p.creado;
+                                    font-size: 11px;
+                                    color: #64748b;
+                                }
+                            }
+
+                            if p.motivo != "" : Text {
+                                text: "Nota: " + p.motivo;
+                                font-size: 11.5px;
+                                color: #64748b;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

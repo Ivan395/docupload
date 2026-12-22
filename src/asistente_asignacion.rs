@@ -895,13 +895,20 @@ pub fn wire_asistente_callbacks(
         let ui_weak = main_window.as_weak();
         app_logic.on_asig_asistente_elegir_archivo(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Seleccionar archivo de asignación")
-                .add_filter("CSV o Excel", &["csv", "xlsx"])
-                .pick_file()
-            {
-                ui.global::<AppData>()
-                    .set_asig_asistente_archivo(SharedString::from(path.display().to_string()));
+            let filtros = [crate::file_dialog::FiltroArchivo {
+                nombre: "CSV o Excel",
+                extensiones: &["csv", "xlsx"],
+            }];
+            match crate::file_dialog::pick_file("Seleccionar archivo de asignación", &filtros) {
+                crate::file_dialog::DialogResult::Seleccionado(path) => {
+                    ui.global::<AppData>()
+                        .set_asig_asistente_archivo(SharedString::from(path.display().to_string()));
+                }
+                crate::file_dialog::DialogResult::Cancelado => {}
+                crate::file_dialog::DialogResult::Error(msg) => {
+                    log::warn!("No se pudo abrir el selector de archivo de asignación: {msg}");
+                    show_toast_message(&ui, &msg);
+                }
             }
         });
     }
@@ -1106,6 +1113,7 @@ mod tests {
             ids_tramos_sin_obra: Vec::new(),
             es_baja,
             inconsistente: false,
+            observacion: String::new(),
             cedula_actualizada: false,
             opciones: Vec::new(),
         }

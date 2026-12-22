@@ -4061,7 +4061,7 @@ pub fn export_reporte_liquidaciones_to_excel(
     let clean_fol = escapar_texto_impresion(fol_rev, 40);
     let clean_rep = escapar_texto_impresion(rep_legal, 80);
 
-    // Marca central: borrador visible o versión del entregable (límite de Excel: 255 caracteres)
+    // Marca central: borrador visible en modo Borrador; vacía en Entregable (límite de Excel: 255 caracteres)
     let centro_encabezado = match modo {
         ModoEntregable::Borrador { solo_vista_filtrada } => {
             let mut texto = "&\"-,Bold\"&KFF0000BORRADOR — NO VÁLIDO PARA ENTREGA".to_string();
@@ -4070,10 +4070,14 @@ pub fn export_reporte_liquidaciones_to_excel(
             }
             texto
         }
-        ModoEntregable::Entregable { version } => format!("ENTREGABLE IMSS v{}", version),
+        ModoEntregable::Entregable { .. } => String::new(),
     };
 
-    let print_header_str = format!("&L{}&C{}&R{}", clean_rz, centro_encabezado, clean_fol);
+    let print_header_str = if centro_encabezado.is_empty() {
+        format!("&L{}&R{}", clean_rz, clean_fol)
+    } else {
+        format!("&L{}&C{}&R{}", clean_rz, centro_encabezado, clean_fol)
+    };
     let print_footer_str = format!("&L{}&RPágina &P de &N", clean_rep);
 
     // =========================================================================
