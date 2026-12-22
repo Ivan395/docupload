@@ -47,7 +47,6 @@ CREATE FUNCTION public.check_reportes_detalles_liquidaciones_tope_dias() RETURNS
         DECLARE
             v_obra_ini DATE;
             v_obra_fin DATE;
-            v_id_empleado UUID;
             v_mes VARCHAR(15);
             v_anio SMALLINT;
             v_mes_num INT;
@@ -55,52 +54,43 @@ CREATE FUNCTION public.check_reportes_detalles_liquidaciones_tope_dias() RETURNS
             v_month_end DATE;
             v_obra_start DATE;
             v_obra_end DATE;
-            v_current_start DATE;
-            v_overlap_days INT := 0;
-            r_mov RECORD;
-            v_first_kind TEXT := NULL;
-            v_has_movements BOOLEAN := FALSE;
-            v_inter_start DATE;
-            v_inter_end DATE;
-            v_ov_s DATE;
-            v_ov_e DATE;
+            v_dias_obra_mes INT;
             v_obs TEXT := NULL;
         BEGIN
-    IF current_setting('docu.origen', true) = 'sync' THEN RETURN NEW; END IF;
+            IF current_setting('docu.origen', true) = 'sync' THEN RETURN NEW; END IF;
             -- Reiniciar estado de inconsistencia por defecto
             NEW.tiene_inconsistencia := FALSE;
             NEW.observacion_validacion := NULL;
 
-            -- Validar límites básicos de días (sin abortar transacción)
-            IF NEW.dias_registro_obra IS NOT NULL THEN
-                IF NEW.dias_registro_obra < 0 THEN
-                    NEW.tiene_inconsistencia := TRUE;
-                    v_obs := format('Los días de obra no pueden ser negativos (%s).', NEW.dias_registro_obra);
-                ELSIF NEW.dias_registro_obra > 31 THEN
-                    NEW.tiene_inconsistencia := TRUE;
-                    v_obs := format('Los días de obra (%s) exceden el tope mensual de 31 días.', NEW.dias_registro_obra);
-                END IF;
+            -- Únicamente marcar discrepancia si los días de obra son negativos o si la obra asignada
+            -- no abarca los días de obra dentro de sus fechas de vigencia en el mes del periodo.
+            IF NEW.dias_registro_obra IS NOT NULL AND NEW.dias_registro_obra < 0 THEN
+                NEW.tiene_inconsistencia := TRUE;
+                NEW.observacion_validacion := format('Los días de obra no pueden ser negativos (%s).', NEW.dias_registro_obra);
+                RETURN NEW;
             END IF;
 
-            -- Validar compatibilidad de obra y movimientos si hay obra asignada con días > 0
             IF NEW.id_registro_obra IS NOT NULL AND NEW.dias_registro_obra IS NOT NULL AND NEW.dias_registro_obra > 0 THEN
-                -- Obtener fechas de la obra
                 SELECT fecha_inicio, fecha_fin INTO v_obra_ini, v_obra_fin
                 FROM public.registros_obras
                 WHERE id = NEW.id_registro_obra;
 
-                -- Obtener datos del empleado y periodo
-                SELECT rl.id_empleado, UPPER(TRIM(rl.mes_periodo)), rl.anio_periodo
-                INTO v_id_empleado, v_mes, v_anio
+                SELECT UPPER(TRIM(rl.mes_periodo)), rl.anio_periodo
+                INTO v_mes, v_anio
                 FROM public.reportes_liquidaciones rl
                 WHERE rl.id = NEW.id_reporte_liquidacion;
 
-                IF v_id_empleado IS NOT NULL AND v_mes IS NOT NULL AND v_anio IS NOT NULL THEN
+                IF v_mes IS NOT NULL AND v_anio IS NOT NULL THEN
                     v_mes_num := CASE v_mes
                         WHEN 'ENERO' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN 'MARZO' THEN 3
                         WHEN 'ABRIL' THEN 4 WHEN 'MAYO' THEN 5 WHEN 'JUNIO' THEN 6
-                        WHEN 'JULIO' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN 'SEPTIEMBRE' THEN 9
+                        WHEN 'JULIO' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN 'SEPTIEMBRE' THEN 9 WHEN 'SETIEMBRE' THEN 9
                         WHEN 'OCTUBRE' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN 'DICIEMBRE' THEN 12
+                        WHEN '1' THEN 1 WHEN '01' THEN 1 WHEN '2' THEN 2 WHEN '02' THEN 2
+                        WHEN '3' THEN 3 WHEN '03' THEN 3 WHEN '4' THEN 4 WHEN '04' THEN 4
+                        WHEN '5' THEN 5 WHEN '05' THEN 5 WHEN '6' THEN 6 WHEN '06' THEN 6
+                        WHEN '7' THEN 7 WHEN '07' THEN 7 WHEN '8' THEN 8 WHEN '08' THEN 8
+                        WHEN '9' THEN 9 WHEN '09' THEN 9 WHEN '10' THEN 10 WHEN '11' THEN 11 WHEN '12' THEN 12
                         ELSE NULL
                     END;
 
@@ -110,131 +100,19 @@ CREATE FUNCTION public.check_reportes_detalles_liquidaciones_tope_dias() RETURNS
                         v_obra_start := GREATEST(v_month_start, COALESCE(v_obra_ini, v_month_start));
                         v_obra_end := LEAST(v_month_end, COALESCE(v_obra_fin, v_month_end));
 
-                        IF v_obra_ini IS NOT NULL OR v_obra_fin IS NOT NULL THEN
-                            IF v_obra_start > v_month_end OR v_obra_end < v_month_start OR v_obra_start > v_obra_end THEN
-                                NEW.tiene_inconsistencia := TRUE;
-                                v_obs := COALESCE(v_obs || ' | ', '') || format('La obra no tiene vigencia en el periodo %s/%s.', v_mes, v_anio);
-                            END IF;
-                        END IF;
-
-                        -- Determinar primer movimiento del empleado en este mes
-                        SELECT CASE WHEN LOWER(TRIM(rdl2.clave)) LIKE '%baja%' THEN 'BAJA' ELSE 'ALTA' END
-                        INTO v_first_kind
-                        FROM public.reportes_detalles_liquidaciones rdl2
-                        JOIN public.reportes_liquidaciones rl2 ON rdl2.id_reporte_liquidacion = rl2.id
-                        WHERE rl2.id_empleado = v_id_empleado
-                          AND UPPER(TRIM(rl2.mes_periodo)) = v_mes
-                          AND rl2.anio_periodo = v_anio
-                          AND rdl2.fecha IS NOT NULL
-                          AND (LOWER(TRIM(rdl2.clave)) LIKE '%baja%' OR LOWER(TRIM(rdl2.clave)) LIKE '%alta%' OR LOWER(TRIM(rdl2.clave)) LIKE '%reing%')
-                        ORDER BY rdl2.fecha ASC, (CASE WHEN LOWER(TRIM(rdl2.clave)) LIKE '%baja%' THEN 0 ELSE 1 END) ASC
-                        LIMIT 1;
-
-                        IF v_first_kind IS NOT NULL THEN
-                            v_has_movements := TRUE;
-                            IF v_first_kind = 'BAJA' THEN
-                                v_current_start := v_month_start;
-                            ELSE
-                                v_current_start := NULL;
-                            END IF;
-
-                            FOR r_mov IN
-                                SELECT
-                                    CASE WHEN LOWER(TRIM(rdl2.clave)) LIKE '%baja%' THEN 'BAJA' ELSE 'ALTA' END AS mov_tipo,
-                                    rdl2.fecha AS mov_fecha
-                                FROM public.reportes_detalles_liquidaciones rdl2
-                                JOIN public.reportes_liquidaciones rl2 ON rdl2.id_reporte_liquidacion = rl2.id
-                                WHERE rl2.id_empleado = v_id_empleado
-                                  AND UPPER(TRIM(rl2.mes_periodo)) = v_mes
-                                  AND rl2.anio_periodo = v_anio
-                                  AND rdl2.fecha IS NOT NULL
-                                  AND (LOWER(TRIM(rdl2.clave)) LIKE '%baja%' OR LOWER(TRIM(rdl2.clave)) LIKE '%alta%' OR LOWER(TRIM(rdl2.clave)) LIKE '%reing%')
-                                ORDER BY rdl2.fecha ASC, (CASE WHEN LOWER(TRIM(rdl2.clave)) LIKE '%baja%' THEN 0 ELSE 1 END) ASC
-                            LOOP
-                                IF r_mov.mov_tipo = 'BAJA' THEN
-                                    IF v_current_start IS NOT NULL THEN
-                                        v_inter_start := v_current_start;
-                                        v_inter_end := LEAST(r_mov.mov_fecha, v_month_end);
-                                        IF v_inter_end >= v_inter_start THEN
-                                            v_ov_s := GREATEST(v_inter_start, v_obra_start);
-                                            v_ov_e := LEAST(v_inter_end, v_obra_end);
-                                            IF v_ov_s <= v_ov_e THEN
-                                                v_overlap_days := v_overlap_days + (v_ov_e - v_ov_s + 1);
-                                            END IF;
-                                        END IF;
-                                        v_current_start := NULL;
-                                    END IF;
-                                ELSE -- ALTA / REING
-                                    IF v_current_start IS NULL THEN
-                                        v_current_start := GREATEST(r_mov.mov_fecha, v_month_start);
-                                    END IF;
-                                END IF;
-                            END LOOP;
-
-                            IF v_current_start IS NOT NULL AND v_month_end >= v_current_start THEN
-                                v_inter_start := v_current_start;
-                                v_inter_end := v_month_end;
-                                v_ov_s := GREATEST(v_inter_start, v_obra_start);
-                                v_ov_e := LEAST(v_inter_end, v_obra_end);
-                                IF v_ov_s <= v_ov_e THEN
-                                    v_overlap_days := v_overlap_days + (v_ov_e - v_ov_s + 1);
-                                END IF;
-                            END IF;
+                        IF v_obra_start <= v_obra_end THEN
+                            v_dias_obra_mes := (v_obra_end - v_obra_start) + 1;
                         ELSE
-                            v_ov_s := GREATEST(v_month_start, v_obra_start);
-                            v_ov_e := LEAST(v_month_end, v_obra_end);
-                            IF v_ov_s <= v_ov_e THEN
-                                v_overlap_days := (v_ov_e - v_ov_s + 1);
-                            ELSE
-                                v_overlap_days := 0;
-                            END IF;
+                            v_dias_obra_mes := 0;
                         END IF;
 
-                        IF (v_has_movements OR v_obra_ini IS NOT NULL OR v_obra_fin IS NOT NULL) AND v_overlap_days = 0 THEN
+                        IF v_dias_obra_mes = 0 THEN
                             NEW.tiene_inconsistencia := TRUE;
-                            v_obs := COALESCE(v_obs || ' | ', '') || format('Fechas de obra no coinciden con periodos activos del trabajador en %s/%s (vigencia: 0 días).', v_mes, v_anio);
-                        END IF;
-
-                        IF (v_has_movements OR v_obra_ini IS NOT NULL OR v_obra_fin IS NOT NULL) AND NEW.dias_registro_obra > v_overlap_days THEN
+                            v_obs := format('La obra no tiene vigencia en el periodo %s/%s (0 días cubiertos).', v_mes, v_anio);
+                        ELSIF NEW.dias_registro_obra > v_dias_obra_mes THEN
                             NEW.tiene_inconsistencia := TRUE;
-                            v_obs := COALESCE(v_obs || ' | ', '') || format('Días de obra (%s) exceden los días de vigencia de obra (%s).', NEW.dias_registro_obra, v_overlap_days);
+                            v_obs := format('Días de obra (%s) exceden los días que abarca la obra en %s/%s (%s días).', NEW.dias_registro_obra, v_mes, v_anio, v_dias_obra_mes);
                         END IF;
-
-                        -- Validar suma total de días entre todas las obras del MISMO renglón de movimiento
-                        DECLARE
-                            v_other_days INT := 0;
-                            r_other RECORD;
-                        BEGIN
-                            SELECT COALESCE(SUM(rdl_other.dias_registro_obra), 0) INTO v_other_days
-                            FROM public.reportes_detalles_liquidaciones rdl_other
-                            WHERE rdl_other.id_reporte_liquidacion = NEW.id_reporte_liquidacion
-                              AND rdl_other.id != NEW.id
-                              AND rdl_other.id_registro_obra IS NOT NULL
-                              AND COALESCE(UPPER(TRIM(rdl_other.clave)), '') = COALESCE(UPPER(TRIM(NEW.clave)), '')
-                              AND rdl_other.fecha IS NOT DISTINCT FROM NEW.fecha;
-
-                            IF NEW.dias IS NOT NULL AND (v_other_days + NEW.dias_registro_obra) > NEW.dias THEN
-                                NEW.tiene_inconsistencia := TRUE;
-                                v_obs := COALESCE(v_obs || ' | ', '') || format('La suma de días de obra (%s + %s) supera los días de cédula del empleado (%s).', v_other_days, NEW.dias_registro_obra, NEW.dias);
-                            END IF;
-
-                            FOR r_other IN
-                                SELECT ro_other.numero, ro_other.fecha_inicio, ro_other.fecha_fin, rdl_other.id_registro_obra
-                                FROM public.reportes_detalles_liquidaciones rdl_other
-                                JOIN public.registros_obras ro_other ON ro_other.id = rdl_other.id_registro_obra
-                                WHERE rdl_other.id_reporte_liquidacion = NEW.id_reporte_liquidacion
-                                  AND rdl_other.id != NEW.id
-                                  AND rdl_other.id_registro_obra IS NOT NULL
-                                  AND rdl_other.dias_registro_obra > 0
-                                  AND COALESCE(UPPER(TRIM(rdl_other.clave)), '') = COALESCE(UPPER(TRIM(NEW.clave)), '')
-                                  AND rdl_other.fecha IS NOT DISTINCT FROM NEW.fecha
-                            LOOP
-                                IF r_other.id_registro_obra = NEW.id_registro_obra THEN
-                                    NEW.tiene_inconsistencia := TRUE;
-                                    v_obs := COALESCE(v_obs || ' | ', '') || format('El trabajador ya se encuentra vinculado a la obra %s en este periodo.', r_other.numero);
-                                END IF;
-                            END LOOP;
-                        END;
                     END IF;
                 END IF;
             END IF;
@@ -332,6 +210,27 @@ BEGIN
         NEW.updated_at := clock_timestamp();
     END IF;
     RETURN NEW;
+END $$;
+
+
+CREATE FUNCTION public.docu_notificar_permiso() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'public'
+    AS $$
+BEGIN
+    PERFORM pg_notify(
+        'docu_permisos',
+        json_build_object(
+            'id', NEW.id,
+            'id_revision', NEW.id_revision,
+            'id_registro_obra', NEW.id_registro_obra,
+            'dueno', NEW.id_analista_dueno,
+            'solicitante', NEW.id_analista_solicitante,
+            'tipo', NEW.tipo,
+            'estado', NEW.estado
+        )::text
+    );
+    RETURN NULL;
 END $$;
 
 
@@ -922,8 +821,14 @@ CREATE FUNCTION public.sync_puede_editar(p_analista uuid, p_revision uuid, p_hlc
                    WHERE p.id_revision = p_revision AND p.id_analista_solicitante = p_analista
                      AND p.estado IN ('APROBADO', 'EXPIRADO', 'REVOCADO')
                      AND p.aprobado_at IS NOT NULL
-                     AND (p.tipo = 'TRANSFERENCIA_PERMANENTE' OR public.sync_hlc_a_fecha(p_hlc) < p.expira_at)
-                     AND (p.estado <> 'REVOCADO' OR public.sync_hlc_a_fecha(p_hlc) < p.updated_at))
+                     AND (
+                         p.tipo IN ('PERMANENTE', 'TRANSFERENCIA_PERMANENTE')
+                         OR (
+                             (p.inicia_at IS NULL OR public.sync_hlc_a_fecha(p_hlc) >= p.inicia_at)
+                             AND public.sync_hlc_a_fecha(p_hlc) < p.expira_at
+                         )
+                     )
+                     AND (p.estado <> 'REVOCADO' OR public.sync_hlc_a_fecha(p_hlc) < COALESCE(p.revocado_at, p.updated_at)))
 $$;
 
 
@@ -1009,7 +914,7 @@ CREATE TABLE public.alertas (
     leida boolean DEFAULT false NOT NULL,
     inserted_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
-    CONSTRAINT alertas_tipo_check CHECK (((tipo)::text = ANY (ARRAY[('CAMBIO_AJENO'::character varying)::text, ('CONFLICTO_CAMPO'::character varying)::text, ('FUSION_AUTOMATICA'::character varying)::text, ('CARGA_EN_RP_COMPARTIDO'::character varying)::text, ('BORRADO_AJENO'::character varying)::text, ('CAMBIO_RECHAZADO'::character varying)::text])))
+    CONSTRAINT alertas_tipo_check CHECK (((tipo)::text = ANY (ARRAY[('CAMBIO_AJENO'::character varying)::text, ('CONFLICTO_CAMPO'::character varying)::text, ('FUSION_AUTOMATICA'::character varying)::text, ('CARGA_EN_RP_COMPARTIDO'::character varying)::text, ('BORRADO_AJENO'::character varying)::text, ('CAMBIO_RECHAZADO'::character varying)::text, ('PERMISO_SOLICITADO'::character varying)::text, ('PERMISO_APROBADO'::character varying)::text, ('PERMISO_RECHAZADO'::character varying)::text, ('PERMISO_REVOCADO'::character varying)::text])))
 );
 
 
@@ -1804,9 +1709,12 @@ CREATE TABLE public.revisiones_permisos (
     motivo text,
     inserted_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    inicia_at timestamp with time zone,
+    revocado_at timestamp with time zone,
+    id_registro_obra uuid,
     CONSTRAINT chk_permiso_temporal_vigencia CHECK ((((tipo)::text <> 'TEMPORAL'::text) OR ((estado)::text <> 'APROBADO'::text) OR (expira_at IS NOT NULL))),
     CONSTRAINT revisiones_permisos_estado_check CHECK (((estado)::text = ANY (ARRAY[('PENDIENTE'::character varying)::text, ('APROBADO'::character varying)::text, ('RECHAZADO'::character varying)::text, ('REVOCADO'::character varying)::text, ('EXPIRADO'::character varying)::text]))),
-    CONSTRAINT revisiones_permisos_tipo_check CHECK (((tipo)::text = ANY (ARRAY[('TEMPORAL'::character varying)::text, ('TRANSFERENCIA_PERMANENTE'::character varying)::text]))),
+    CONSTRAINT revisiones_permisos_tipo_check CHECK (((tipo)::text = ANY (ARRAY[('TEMPORAL'::character varying)::text, ('PERMANENTE'::character varying)::text, ('TRANSFERENCIA_PERMANENTE'::character varying)::text]))),
     CONSTRAINT revisiones_permisos_vigencia_horas_check CHECK (((vigencia_horas IS NULL) OR (vigencia_horas > 0)))
 );
 
@@ -2838,6 +2746,9 @@ CREATE TABLE revision_history.revisiones_permisos (
     motivo text,
     inserted_at timestamp with time zone,
     updated_at timestamp with time zone,
+    inicia_at timestamp with time zone,
+    revocado_at timestamp with time zone,
+    id_registro_obra uuid,
     modified_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
     event_name character(10)
 );
@@ -5181,6 +5092,13 @@ CREATE TRIGGER trg_revisiones_permisos_updated_at BEFORE UPDATE ON public.revisi
 
 
 --
+-- Name: revisiones_permisos trg_revisiones_permisos_notify; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_revisiones_permisos_notify AFTER INSERT OR UPDATE ON public.revisiones_permisos FOR EACH ROW EXECUTE FUNCTION public.docu_notificar_permiso();
+
+
+--
 -- Name: revisiones trg_revisiones_sync; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -5881,6 +5799,14 @@ ALTER TABLE ONLY public.revisiones_permisos
 
 ALTER TABLE ONLY public.revisiones_permisos
     ADD CONSTRAINT revisiones_permisos_id_revision_fkey FOREIGN KEY (id_revision) REFERENCES public.revisiones(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+
+--
+-- Name: revisiones_permisos revisiones_permisos_id_registro_obra_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.revisiones_permisos
+    ADD CONSTRAINT revisiones_permisos_id_registro_obra_fkey FOREIGN KEY (id_registro_obra) REFERENCES public.registros_obras(id) ON UPDATE CASCADE ON DELETE SET NULL;
 
 
 --

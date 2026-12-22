@@ -15,7 +15,7 @@
 use std::sync::OnceLock;
 
 use serde::Deserialize;
-use sqlx::SqliteConnection;
+use sqlx::{Row, SqliteConnection};
 
 use crate::Resultado;
 
@@ -25,7 +25,11 @@ use crate::Resultado;
 /// - 3: las columnas `character(n)` se leen sin el relleno de espacios de PostgreSQL; las bases ya
 ///   hidratadas se limpian al migrar (sin encolar cambios ni disparar reglas).
 /// - 4: las revisiones nuevas sin dueño quedan a nombre del analista en sesión (disparador `dueno_revision_nueva`).
-pub const VERSION_ESQUEMA: i64 = 4;
+/// - 5: permisos temporales con fecha de inicio/fin, permisos permanentes revocables y referencia opcional a obra
+///   (`inicia_at`, `revocado_at`, `id_registro_obra` en `revisiones_permisos` y vista `revisiones_bloqueadas`).
+/// - 6: una transferencia aprobada ya no da edición por sí misma (la vista `revisiones_bloqueadas` solo cuenta
+///   PERMANENTE y TEMPORAL vigente).
+pub const VERSION_ESQUEMA: i64 = 6;
 
 pub const SQL_BASE: &str = include_str!("../migraciones/0001_esquema_base.sql");
 pub const SQL_SYNC: &str = include_str!("../migraciones/0002_sync_local.sql");
@@ -234,6 +238,24 @@ pub async fn aplicar_esquema(con: &mut SqliteConnection, dispositivo: &uuid::Uui
     let mut tx = sqlx::Connection::begin(&mut *con).await?;
     sqlx::raw_sql(SQL_BASE).execute(&mut *tx).await?;
     sqlx::raw_sql(SQL_SYNC).execute(&mut *tx).await?;
+    if (1..5).contains(&version) {
+        // Migración a esquema 5: columnas nuevas en `revisiones_permisos` de forma idempotente,
+        // antes de recrear vistas y disparadores, y sin encolar cambios espurios.
+        let previo = estado(&mut *tx, "aplicando_bajada").await?;
+        fijar_estado(&mut *tx, "aplicando_bajada", Some("1")).await?;
+        let filas = sqlx::query("PRAGMA table_info(revisiones_permisos)").fetch_all(&mut *tx).await?;
+        let existentes: Vec<String> = filas.iter().filter_map(|f| f.try_get::<String, _>("name").ok()).collect();
+        for (col, tipo) in [("inicia_at", "TEXT"), ("revocado_at", "TEXT"), ("id_registro_obra", "BLOB")] {
+            if !existentes.iter().any(|c| c == col) {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "ALTER TABLE revisiones_permisos ADD COLUMN {col} {tipo}"
+                )))
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        fijar_estado(&mut *tx, "aplicando_bajada", previo.as_deref()).await?;
+    }
     sqlx::raw_sql(SQL_REGLAS).execute(&mut *tx).await?;
     sqlx::raw_sql(SQL_PERMISOS).execute(&mut *tx).await?;
     sqlx::query("INSERT OR IGNORE INTO sync_reloj (id, ms, dispositivo) VALUES (1, 0, ?)")
@@ -453,9 +475,12 @@ mod tests {
         // La obra empieza el 10: 22 días de vigencia en enero.
         assert_eq!(
             leer().await.unwrap(),
-            (true, Some("Días de obra (25) exceden los días de vigencia de obra (22).".to_string()))
+            (
+                true,
+                Some("Días de obra (25) exceden los días que abarca la obra en ENERO/2025 (22 días).".to_string())
+            )
         );
-        sqlx::query("UPDATE reportes_detalles_liquidaciones SET dias_registro_obra = 20 WHERE id = ?")
+        sqlx::query("UPDATE reportes_detalles_liquidaciones SET dias_registro_obra = 22 WHERE id = ?")
             .bind(tramo).execute(p).await.unwrap();
         assert_eq!(leer().await.unwrap(), (false, None));
         base.cerrar().await;
@@ -493,7 +518,55 @@ mod tests {
         assert_eq!(n, 0);
         assert_eq!(estado(p, "aplicando_bajada").await.unwrap().as_deref(), Some("0"));
         let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(p).await.unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, VERSION_ESQUEMA);
+        base.cerrar().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn migracion_5_agrega_columnas_permisos_sin_encolar_nada() {
+        let (_d, base) = base_temporal().await;
+        let p = &base.escritura;
+        // Simula una base en esquema 4 cuya tabla `revisiones_permisos` aún no tiene las 3 columnas nuevas.
+        sqlx::raw_sql(
+            "DROP VIEW IF EXISTS revisiones_bloqueadas;
+             DROP TRIGGER IF EXISTS sync_revisiones_permisos_ins;
+             DROP TRIGGER IF EXISTS sync_revisiones_permisos_upd;
+             DROP TRIGGER IF EXISTS sync_revisiones_permisos_del;
+             DROP TABLE revisiones_permisos;
+             CREATE TABLE revisiones_permisos (
+                 id BLOB PRIMARY KEY NOT NULL,
+                 id_revision BLOB NOT NULL,
+                 id_analista_dueno BLOB NOT NULL,
+                 id_analista_solicitante BLOB NOT NULL,
+                 tipo TEXT NOT NULL,
+                 estado TEXT NOT NULL DEFAULT 'PENDIENTE',
+                 vigencia_horas INTEGER,
+                 aprobado_at TEXT,
+                 expira_at TEXT,
+                 motivo TEXT,
+                 inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                 updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             );
+             PRAGMA user_version = 4;",
+        )
+        .execute(p)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM sync_salida").execute(p).await.unwrap();
+
+        let mut con = p.acquire().await.unwrap();
+        aplicar_esquema(&mut con, &uuid::Uuid::now_v7()).await.unwrap();
+        drop(con);
+
+        let filas = sqlx::query("PRAGMA table_info(revisiones_permisos)").fetch_all(p).await.unwrap();
+        let cols: Vec<String> = filas.iter().map(|f| f.try_get::<String, _>("name").unwrap()).collect();
+        for esperada in ["inicia_at", "revocado_at", "id_registro_obra"] {
+            assert!(cols.iter().any(|c| c == esperada), "falta columna {esperada} en {cols:?}");
+        }
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(p).await.unwrap();
+        assert_eq!(n, 0);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(p).await.unwrap();
+        assert_eq!(version, VERSION_ESQUEMA);
         base.cerrar().await;
     }
 

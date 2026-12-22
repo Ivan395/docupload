@@ -114,6 +114,16 @@ pub async fn subir_pendientes(
     Ok(r)
 }
 
+/// Solo la base de datos: sube y baja cambios sin tocar los archivos de la bóveda. Para los avisos de permisos.
+pub async fn sincronizar_solo_bd(base: &BaseLocal, pg: &PgPool) -> Resultado<ResumenSync> {
+    crate::remoto::verificar_version_servidor(pg).await?;
+    let disp = dispositivo(base).await?;
+    let mut r = ResumenSync::default();
+    subir(base, pg, &disp, &mut r).await?;
+    bajar(base, pg, &disp, &mut r).await?;
+    Ok(r)
+}
+
 /// Cambios de este equipo que todavía no llegaron al servidor: filas de la cola de salida sin enviar y archivos
 /// de la bóveda pendientes de subir, bajar o borrar.
 pub async fn pendientes_locales(base: &BaseLocal) -> Resultado<i64> {
@@ -1048,47 +1058,33 @@ mod tests {
         }
     }
 
-    /// El dueño de una revisión concede permiso sin solicitud (A -> B). El servidor lo acepta y B lo recibe.
-    /// Después B se autoaprueba una TRANSFERENCIA sin que A la conceda: el servidor debe rechazarla.
-    ///  DOCU_PRUEBA_PG_URL_A=postgres://analista_prueba_a:…@127.0.0.1:55441/firma_fiscal_acd \
-    ///  DOCU_PRUEBA_PG_URL_B=postgres://analista_prueba_b:…@127.0.0.1:55441/firma_fiscal_acd \
-    ///  cargo test -p docu_local -- --ignored dueno_concede_permiso_sin_solicitud --nocapture`
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requiere DOCU_PRUEBA_PG_URL_A y DOCU_PRUEBA_PG_URL_B"]
-    async fn dueno_concede_permiso_sin_solicitud() {
-        let (Ok(url_a), Ok(url_b)) = (std::env::var("DOCU_PRUEBA_PG_URL_A"), std::env::var("DOCU_PRUEBA_PG_URL_B")) else { return };
-        let d = tempfile::tempdir().unwrap();
-        let (a, pg_a, bov_a) = equipo(url_a, &d.path().join("a")).await;
-        let (b, pg_b, bov_b) = equipo(url_b, &d.path().join("b")).await;
-        let almacen: Arc<dyn AlmacenObjetos> = Arc::new(AlmacenMemoria::default());
+    /// URLs de las pruebas de permisos entre dos equipos (A y B); `None` si no están definidas.
+    fn urls_permisos() -> Option<(String, String)> {
+        std::env::var("DOCU_PRUEBA_PG_URL_A").ok().zip(std::env::var("DOCU_PRUEBA_PG_URL_B").ok())
+    }
 
-        let analista = |base: &BaseLocal, usuario: &'static str| {
-            let base = base.lectura.clone();
-            async move {
-                let id: Uuid = sqlx::query_scalar("SELECT id FROM analistas WHERE usuario_pg = ?")
-                    .bind(usuario)
-                    .fetch_one(&base)
-                    .await
-                    .unwrap();
-                id
-            }
-        };
-        let id_a = analista(&a, "analista_prueba_a").await;
-        let id_b = analista(&b, "analista_prueba_b").await;
-        let id_b_en_a = analista(&a, "analista_prueba_b").await;
+    /// Id del analista `usuario` tal como lo ve la base local `base`.
+    async fn id_analista_local(base: &BaseLocal, usuario: &str) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM analistas WHERE usuario_pg = ?")
+            .bind(usuario)
+            .fetch_one(&base.lectura)
+            .await
+            .unwrap()
+    }
 
-        // A es el analista en sesión: crea la revisión que será suya.
-        let poner_sesion = |base: &BaseLocal, id: Uuid| {
-            let escritura = base.escritura.clone();
-            async move {
-                sqlx::query("INSERT INTO sync_estado (clave, valor) VALUES ('analista_actual', ?) ON CONFLICT (clave) DO UPDATE SET valor = excluded.valor")
-                    .bind(id.simple().to_string())
-                    .execute(&escritura)
-                    .await
-                    .unwrap();
-            }
-        };
-        poner_sesion(&a, id_a).await;
+    /// Pone a `id` como analista en sesión de la base local (lo que escribe la app al elegirlo).
+    async fn poner_sesion(base: &BaseLocal, id: Uuid) {
+        sqlx::query("INSERT INTO sync_estado (clave, valor) VALUES ('analista_actual', ?) ON CONFLICT (clave) DO UPDATE SET valor = excluded.valor")
+            .bind(id.simple().to_string())
+            .execute(&base.escritura)
+            .await
+            .unwrap();
+    }
+
+    /// En la base de A (con `dueno` en sesión): crea un cliente, un RP y una revisión suya, y la sincroniza.
+    /// Devuelve el id de la revisión.
+    async fn revision_del_dueno(a: &BaseLocal, pg_a: &PgPool, dueno: Uuid) -> Uuid {
+        poner_sesion(a, dueno).await;
         let sufijo = Uuid::now_v7().simple().to_string().to_uppercase();
         let id_cliente = Uuid::now_v7();
         sqlx::query("INSERT INTO clientes (id, nombre) VALUES (?, ?)")
@@ -1110,72 +1106,188 @@ mod tests {
             .bind(id_rev)
             .bind(id_rp)
             .bind(format!("REV PERMISO {sufijo}"))
-            .bind(id_a)
+            .bind(dueno)
             .execute(&a.escritura)
             .await
             .unwrap();
-        let ra = sincronizar(&a, &pg_a, almacen.clone(), &bov_a).await.unwrap();
-        println!("A (revision): {}", ra.texto());
-        let errores: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT tabla, op, ultimo_error FROM sync_salida WHERE ultimo_error IS NOT NULL")
-            .fetch_all(&a.lectura)
-            .await
-            .unwrap();
-        assert_eq!(ra.con_error, 0, "errores A: {errores:?}");
+        let r = sincronizar_solo_bd(a, pg_a).await.unwrap();
+        assert_eq!(r.con_error, 0, "errores al crear la revisión: {}", r.texto());
+        id_rev
+    }
 
-        // A concede a B un permiso TEMPORAL de 8 horas, sin solicitud previa.
-        let id_permiso = Uuid::now_v7();
+    /// Inserta en `base` un permiso APROBADO de `rev` y devuelve su id. TEMPORAL lleva 8 h de vigencia; cualquier
+    /// otro tipo se inserta tal cual (PERMANENTE, o un tipo falso para las pruebas de falsificación).
+    async fn insertar_permiso(base: &BaseLocal, rev: Uuid, dueno: Uuid, solicitante: Uuid, tipo: &str) -> Uuid {
+        let id = Uuid::now_v7();
+        let temporal = tipo == "TEMPORAL";
         sqlx::query(
             "INSERT INTO revisiones_permisos (id, id_revision, id_analista_dueno, id_analista_solicitante, tipo, estado, vigencia_horas, aprobado_at, expira_at, motivo) \
-             VALUES (?, ?, ?, ?, 'TEMPORAL', 'APROBADO', 8, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now','+8 hours'), 'Compartida por el dueño')",
+             VALUES (?, ?, ?, ?, ?, 'APROBADO', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now', ?), 'Prueba de permisos')",
         )
-        .bind(id_permiso)
-        .bind(id_rev)
-        .bind(id_a)
-        .bind(id_b_en_a)
-        .execute(&a.escritura)
+        .bind(id)
+        .bind(rev)
+        .bind(dueno)
+        .bind(solicitante)
+        .bind(tipo)
+        .bind(temporal.then_some(8_i64))
+        .bind(temporal.then_some("+8 hours"))
+        .execute(&base.escritura)
         .await
         .unwrap();
-        let ra = sincronizar(&a, &pg_a, almacen.clone(), &bov_a).await.unwrap();
+        id
+    }
+
+    /// Tipo y estado de un permiso en la base local `base`.
+    async fn tipo_y_estado(base: &BaseLocal, id: Uuid) -> (String, String) {
+        sqlx::query_as("SELECT tipo, estado FROM revisiones_permisos WHERE id = ?").bind(id).fetch_one(&base.lectura).await.unwrap()
+    }
+
+    /// El dueño de una revisión concede permiso sin solicitud (A -> B). El servidor lo acepta y B lo recibe.
+    /// Después B se autoaprueba una TRANSFERENCIA sin que A la conceda: el servidor debe rechazarla.
+    ///  DOCU_PRUEBA_PG_URL_A=postgres://analista_prueba_a:…@127.0.0.1:55441/firma_fiscal_acd \
+    ///  DOCU_PRUEBA_PG_URL_B=postgres://analista_prueba_b:…@127.0.0.1:55441/firma_fiscal_acd \
+    ///  cargo test -p docu_local -- --ignored dueno_concede_permiso_sin_solicitud --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_PG_URL_A y DOCU_PRUEBA_PG_URL_B"]
+    async fn dueno_concede_permiso_sin_solicitud() {
+        let Some((url_a, url_b)) = urls_permisos() else { return };
+        let d = tempfile::tempdir().unwrap();
+        let (a, pg_a, _bov_a) = equipo(url_a, &d.path().join("a")).await;
+        let (b, pg_b, _bov_b) = equipo(url_b, &d.path().join("b")).await;
+        let id_a = id_analista_local(&a, "analista_prueba_a").await;
+        let id_b = id_analista_local(&b, "analista_prueba_b").await;
+        let id_b_en_a = id_analista_local(&a, "analista_prueba_b").await;
+
+        // A es el analista en sesión: crea la revisión que será suya.
+        let id_rev = revision_del_dueno(&a, &pg_a, id_a).await;
+
+        // A concede a B un permiso TEMPORAL de 8 horas, sin solicitud previa.
+        let id_permiso = insertar_permiso(&a, id_rev, id_a, id_b_en_a, "TEMPORAL").await;
+        let ra = sincronizar_solo_bd(&a, &pg_a).await.unwrap();
         println!("A (permiso): {}", ra.texto());
-        let errores: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT tabla, op, ultimo_error FROM sync_salida WHERE ultimo_error IS NOT NULL")
-            .fetch_all(&a.lectura)
-            .await
-            .unwrap();
-        println!("errores A: {errores:?}");
         assert_eq!(ra.con_error, 0, "el servidor debe aceptar el permiso que concede el dueño");
 
         // B recibe el permiso aprobado.
-        let rb = sincronizar(&b, &pg_b, almacen.clone(), &bov_b).await.unwrap();
+        poner_sesion(&b, id_b).await;
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
         println!("B: {}", rb.texto());
-        let estado: Option<String> = sqlx::query_scalar("SELECT estado FROM revisiones_permisos WHERE id = ?")
-            .bind(id_permiso)
-            .fetch_optional(&b.lectura)
-            .await
-            .unwrap();
-        assert_eq!(estado.as_deref(), Some("APROBADO"), "B recibe el permiso concedido");
+        assert_eq!(tipo_y_estado(&b, id_permiso).await.1, "APROBADO", "B recibe el permiso concedido");
 
         // B, en su equipo, se autoaprueba una transferencia de la que A no sabe nada: el servidor debe rechazarla.
-        poner_sesion(&b, id_b).await;
-        let id_auto = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO revisiones_permisos (id, id_revision, id_analista_dueno, id_analista_solicitante, tipo, estado, aprobado_at, motivo) \
-             VALUES (?, ?, ?, ?, 'TRANSFERENCIA_PERMANENTE', 'APROBADO', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'autoaprobada')",
-        )
-        .bind(id_auto)
-        .bind(id_rev)
-        .bind(id_a)
-        .bind(id_b)
-        .execute(&b.escritura)
-        .await
-        .unwrap();
-        let rb2 = sincronizar(&b, &pg_b, almacen.clone(), &bov_b).await.unwrap();
+        insertar_permiso(&b, id_rev, id_a, id_b, "TRANSFERENCIA_PERMANENTE").await;
+        let rb2 = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
         println!("B (autoaprobada): {}", rb2.texto());
-        let errores: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT tabla, op, ultimo_error FROM sync_salida WHERE ultimo_error IS NOT NULL")
-            .fetch_all(&b.lectura)
+        assert_eq!(rb2.rechazados, 1, "el servidor debe rechazar la autoaprobación de B: {}", rb2.texto());
+
+        for base in [a, b] {
+            base.cerrar().await;
+        }
+    }
+
+    /// Un solicitante no puede falsificar permisos en el servidor, aunque edite su base local a mano: el servidor
+    /// rechaza alargar un TEMPORAL a PERMANENTE, autoaprobarse, mover una revocación, editar una revisión revocada
+    /// o robarla cambiando su responsable. Con un PERMANENTE concedido por el dueño, la edición se acepta.
+    /// Usa las mismas variables que `dueno_concede_permiso_sin_solicitud`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_PG_URL_A y DOCU_PRUEBA_PG_URL_B"]
+    async fn permisos_no_se_pueden_falsificar() {
+        let Some((url_a, url_b)) = urls_permisos() else { return };
+        let d = tempfile::tempdir().unwrap();
+        let (a, pg_a, _bov_a) = equipo(url_a, &d.path().join("a")).await;
+        let (b, pg_b, _bov_b) = equipo(url_b, &d.path().join("b")).await;
+        let id_a = id_analista_local(&a, "analista_prueba_a").await;
+        let id_b = id_analista_local(&b, "analista_prueba_b").await;
+        let id_b_en_a = id_analista_local(&a, "analista_prueba_b").await;
+        let id_rev = revision_del_dueno(&a, &pg_a, id_a).await;
+
+        // Base: A concede a B un TEMPORAL de 8 h y B lo recibe.
+        let temporal = insertar_permiso(&a, id_rev, id_a, id_b_en_a, "TEMPORAL").await;
+        let ra = sincronizar_solo_bd(&a, &pg_a).await.unwrap();
+        assert_eq!(ra.con_error, 0, "{}", ra.texto());
+        assert_eq!(ra.rechazados, 0, "{}", ra.texto());
+        poner_sesion(&b, id_b).await;
+        sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(tipo_y_estado(&b, temporal).await, ("TEMPORAL".to_string(), "APROBADO".to_string()));
+
+        // a) B alarga su TEMPORAL a PERMANENTE en su base local: el servidor lo rechaza y B recupera el TEMPORAL.
+        sqlx::query("UPDATE revisiones_permisos SET tipo = 'PERMANENTE', expira_at = NULL WHERE id = ?")
+            .bind(temporal)
+            .execute(&b.escritura)
             .await
             .unwrap();
-        println!("errores B: {errores:?}");
-        assert_eq!(rb2.rechazados, 1, "el servidor debe rechazar la autoaprobación de B: {}", rb2.texto());
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(rb.rechazados, 1, "{}", rb.texto());
+        assert_eq!(tipo_y_estado(&b, temporal).await, ("TEMPORAL".to_string(), "APROBADO".to_string()));
+
+        // b) B se inserta un PERMANENTE aprobado con él mismo como dueño y solicitante: rechazado.
+        insertar_permiso(&b, id_rev, id_b, id_b, "PERMANENTE").await;
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(rb.rechazados, 1, "{}", rb.texto());
+
+        // c) A revoca el TEMPORAL; ambos lo reciben; B intenta mover la fecha de revocación un año después: rechazado.
+        sqlx::query(
+            "UPDATE revisiones_permisos SET estado = 'REVOCADO', revocado_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), \
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+        )
+        .bind(temporal)
+        .execute(&a.escritura)
+        .await
+        .unwrap();
+        let ra = sincronizar_solo_bd(&a, &pg_a).await.unwrap();
+        assert_eq!(ra.con_error, 0, "{}", ra.texto());
+        assert_eq!(ra.rechazados, 0, "{}", ra.texto());
+        sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(tipo_y_estado(&b, temporal).await.1, "REVOCADO");
+        sqlx::query("UPDATE revisiones_permisos SET revocado_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 years') WHERE id = ?")
+            .bind(temporal)
+            .execute(&b.escritura)
+            .await
+            .unwrap();
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(rb.rechazados, 1, "{}", rb.texto());
+
+        // d) Tras la revocación, B edita la revisión. Su base local lo bloquea, así que la escritura se hace con A en
+        // sesión (A es el dueño y la base lo deja pasar). El servidor, que autentica a B, debe rechazarla.
+        poner_sesion(&b, id_a).await;
+        sqlx::query("UPDATE revisiones SET nombre = 'EDITADA POR B' WHERE id = ?")
+            .bind(id_rev)
+            .execute(&b.escritura)
+            .await
+            .unwrap();
+        poner_sesion(&b, id_b).await;
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(rb.rechazados, 1, "{}", rb.texto());
+
+        // e) A concede un PERMANENTE nuevo a B. Con él, la misma edición de B la acepta el servidor.
+        insertar_permiso(&a, id_rev, id_a, id_b_en_a, "PERMANENTE").await;
+        let ra = sincronizar_solo_bd(&a, &pg_a).await.unwrap();
+        assert_eq!(ra.con_error, 0, "{}", ra.texto());
+        sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        sqlx::query("UPDATE revisiones SET nombre = 'EDITADA CON PERMISO' WHERE id = ?")
+            .bind(id_rev)
+            .execute(&b.escritura)
+            .await
+            .unwrap();
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(rb.rechazados, 0, "{}", rb.texto());
+        assert_eq!(rb.con_error, 0, "{}", rb.texto());
+
+        // f) Con ese PERMANENTE vigente, B se pone como responsable de la revisión: el servidor lo rechaza y el
+        // dueño sigue siendo A.
+        sqlx::query("UPDATE revisiones SET id_analista_responsable = ? WHERE id = ?")
+            .bind(id_b)
+            .bind(id_rev)
+            .execute(&b.escritura)
+            .await
+            .unwrap();
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(rb.rechazados, 1, "{}", rb.texto());
+        let dueno_servidor: Uuid = sqlx::query_scalar("SELECT id_analista_responsable FROM revisiones WHERE id = $1")
+            .bind(id_rev)
+            .fetch_one(&pg_a)
+            .await
+            .unwrap();
+        assert_eq!(dueno_servidor, id_a, "el dueño en el servidor debe seguir siendo A");
 
         for base in [a, b] {
             base.cerrar().await;

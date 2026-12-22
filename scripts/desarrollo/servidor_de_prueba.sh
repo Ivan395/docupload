@@ -13,7 +13,7 @@
 #   0. Borra la base firma_fiscal_acd (si existe) y la recrea: cada ejecución parte de cero.
 #   1. 01_roles_y_base.sql contra la base postgres (roles y base; DOCU_ADMIN_PW de prueba).
 #   2. 00_esquema_base.sql (esquema sin datos) contra firma_fiscal_acd, como dueño docu_owner.
-#   3. 02, 03, 04 y 05 dos veces seguidas, para comprobar que son idempotentes.
+#   3. 02, 03, 04, 05 y 06 dos veces seguidas, para comprobar que son idempotentes.
 #   4. Crea (o actualiza) los analistas de prueba analista_prueba_a y analista_prueba_b.
 #   5. Imprime las líneas export para las pruebas ignoradas de docu_local.
 #
@@ -91,11 +91,11 @@ psql_srv postgres -f "$(ruta_sql 01_roles_y_base.sql)"
 echo "== 2. Esquema base sin datos (00)"
 (export PGOPTIONS="-c role=docu_owner"; psql_srv firma_fiscal_acd -f "$(ruta_sql 00_esquema_base.sql)")
 
-# 02–05 los aplica un superusuario, igual que en el servidor real (02 usa session_replication_role).
+# 02–06 los aplica un superusuario, igual que en el servidor real (02 usa session_replication_role).
 # client_min_messages evita el ruido de los NOTICE de «ya existe» en la segunda pasada.
 for pasada in 1 2; do
-    echo "== 3.$pasada Preparación, huella, metadatos y funciones de sincronización (02–05, pasada $pasada)"
-    for archivo in 02_preparar_servidor_v2.sql 03_huella_tablas.sql 04_metadatos_esquema.sql 05_funciones_sync.sql; do
+    echo "== 3.$pasada Preparación, huella, metadatos, funciones de sincronización y permisos en tiempo real (02–06, pasada $pasada)"
+    for archivo in 02_preparar_servidor_v2.sql 03_huella_tablas.sql 04_metadatos_esquema.sql 05_funciones_sync.sql 06_permisos_tiempo_real.sql; do
         (export PGOPTIONS="-c client_min_messages=warning"; psql_srv firma_fiscal_acd -f "$(ruta_sql "$archivo")" > /dev/null)
     done
 done

@@ -1,8 +1,9 @@
 -- Permisos de edición por revisión (9.1, 9.3), con la misma regla que `sync_puede_editar` del servidor.
 --
 -- El analista en sesión se guarda en `sync_estado.analista_actual` (UUID en hex; lo escribe la app al elegirlo).
--- Una revisión está bloqueada si tiene dueño, el dueño es otro y no hay permiso APROBADO vigente (o transferencia)
--- para el analista en sesión. Escribir en ella (o en sus tablas hijas) aborta con `SOLO_LECTURA: ...`.
+-- Una revisión está bloqueada si tiene dueño, el dueño es otro y no hay permiso APROBADO vigente (PERMANENTE, o
+-- TEMPORAL dentro de su vigencia) para el analista en sesión. Una TRANSFERENCIA_PERMANENTE no da edición: el
+-- beneficiario ya es el dueño, y si después transfiere la revisión su fila vieja no debe seguir valiendo. Escribir en ella (o en sus tablas hijas) aborta con `SOLO_LECTURA: ...`.
 -- Las bajadas del servidor no se bloquean (`aplicando_bajada`), ni tampoco si no hay analista en sesión.
 -- Los disparadores de UPDATE listan las columnas (sin `updated_at` ni `inserted_at`): el `UPDATE ... SET updated_at`
 -- anidado de la captura de sincronización no debe volver a evaluar el permiso (p. ej. tras transferir la revisión,
@@ -22,7 +23,15 @@ SELECT r.id
           AND p.id_analista_solicitante = yo.a
           AND p.estado = 'APROBADO'
           AND p.aprobado_at IS NOT NULL
-          AND (p.tipo = 'TRANSFERENCIA_PERMANENTE' OR julianday(p.expira_at) > julianday('now')));
+          AND p.revocado_at IS NULL
+          AND (
+              p.tipo = 'PERMANENTE'
+              OR (
+                  p.tipo = 'TEMPORAL'
+                  AND COALESCE(julianday(p.inicia_at), 0) <= julianday('now')
+                  AND julianday(p.expira_at) > julianday('now')
+              )
+          ));
 
 -- registros_obras
 

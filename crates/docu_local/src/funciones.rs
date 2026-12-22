@@ -656,88 +656,43 @@ fn mes_numero(mes: &str) -> Option<u32> {
     MESES.iter().position(|m| *m == norm).map(|i| i as u32 + 1)
 }
 
-fn dias_traslape(a: chrono::NaiveDate, b: chrono::NaiveDate, c: chrono::NaiveDate, d: chrono::NaiveDate) -> i64 {
-    let (s, e) = (a.max(c), b.min(d));
-    if s <= e { (e - s).num_days() + 1 } else { 0 }
-}
-
 /// Observación de validación de un tramo con obra, o `None` si no tiene inconsistencias. Misma regla y mismos
 /// textos que la función `check_reportes_detalles_liquidaciones_tope_dias` del servidor (disparador BEFORE de
-/// PostgreSQL): tope de 31 días, vigencia de la obra en el mes, días activos del trabajador según sus
-/// movimientos ALTA/BAJA/REINGRESO, suma de días entre obras del mismo movimiento y obra repetida.
+/// PostgreSQL): únicamente marca discrepancia cuando los días de obra son negativos o cuando una obra asignada
+/// no abarca los días de obra según sus fechas de vigencia dentro del periodo `mes/anio`.
+/// Ignora movimientos ALTA/BAJA/REINGRESO del trabajador, obras repetidas y días de cédula.
 pub fn observacion_tope_obra(t: &TramoTope) -> Option<String> {
-    let mut obs: Vec<String> = Vec::new();
-    if let Some(d) = t.dias_obra {
-        if d < 0 {
-            obs.push(format!("Los días de obra no pueden ser negativos ({d})."));
-        } else if d > 31 {
-            obs.push(format!("Los días de obra ({d}) exceden el tope mensual de 31 días."));
-        }
+    if let Some(d) = t.dias_obra
+        && d < 0
+    {
+        return Some(format!("Los días de obra no pueden ser negativos ({d})."));
     }
     let dias_obra = t.dias_obra.unwrap_or(0);
-    if !t.con_obra || dias_obra <= 0 || !t.con_empleado {
-        return (!obs.is_empty()).then(|| obs.join(" | "));
+    if !t.con_obra || dias_obra <= 0 {
+        return None;
     }
     let (Some(mes), Some(anio)) = (t.mes.as_deref(), t.anio) else {
-        return (!obs.is_empty()).then(|| obs.join(" | "));
+        return None;
     };
-    let Some(inicio_mes) = mes_numero(mes).and_then(|m| chrono::NaiveDate::from_ymd_opt(anio as i32, m, 1)) else {
-        return (!obs.is_empty()).then(|| obs.join(" | "));
-    };
-    let fin_mes = inicio_mes.checked_add_months(chrono::Months::new(1)).and_then(|f| f.pred_opt()).unwrap_or(inicio_mes);
-    let obra_ini = inicio_mes.max(t.obra_ini.unwrap_or(inicio_mes));
-    let obra_fin = fin_mes.min(t.obra_fin.unwrap_or(fin_mes));
-    let con_fechas = t.obra_ini.is_some() || t.obra_fin.is_some();
-    if con_fechas && (obra_ini > fin_mes || obra_fin < inicio_mes || obra_ini > obra_fin) {
-        obs.push(format!("La obra no tiene vigencia en el periodo {mes}/{anio}."));
-    }
+    let inicio_mes = mes_numero(mes).and_then(|m| chrono::NaiveDate::from_ymd_opt(anio as i32, m, 1))?;
+    let fin_mes = inicio_mes
+        .checked_add_months(chrono::Months::new(1))
+        .and_then(|f| f.pred_opt())
+        .unwrap_or(inicio_mes);
 
-    let mut movs = t.movimientos.clone();
-    // Por fecha y, en la misma fecha, la baja primero (ORDER BY fecha, baja DESC del original).
-    movs.sort_by_key(|&(baja, f)| (f, !baja));
-    let mut traslape = 0;
-    if let Some(&(primera_baja, _)) = movs.first() {
-        let mut desde = primera_baja.then_some(inicio_mes);
-        for &(baja, fecha) in &movs {
-            if baja {
-                if let Some(d) = desde.take() {
-                    let hasta = fecha.min(fin_mes);
-                    if hasta >= d {
-                        traslape += dias_traslape(d, hasta, obra_ini, obra_fin);
-                    }
-                }
-            } else if desde.is_none() {
-                desde = Some(fecha.max(inicio_mes));
-            }
-        }
-        if let Some(d) = desde
-            && fin_mes >= d {
-                traslape += dias_traslape(d, fin_mes, obra_ini, obra_fin);
-            }
-    } else {
-        traslape = dias_traslape(inicio_mes, fin_mes, obra_ini, obra_fin);
-    }
+    let s = inicio_mes.max(t.obra_ini.unwrap_or(inicio_mes));
+    let e = fin_mes.min(t.obra_fin.unwrap_or(fin_mes));
+    let dias_obra_mes = if s <= e { (e - s).num_days() + 1 } else { 0 };
 
-    let revisar = !movs.is_empty() || con_fechas;
-    if revisar && traslape == 0 {
-        obs.push(format!(
-            "Fechas de obra no coinciden con periodos activos del trabajador en {mes}/{anio} (vigencia: 0 días)."
+    if dias_obra_mes == 0 {
+        return Some(format!("La obra no tiene vigencia en el periodo {mes}/{anio} (0 días cubiertos)."));
+    }
+    if dias_obra > dias_obra_mes {
+        return Some(format!(
+            "Días de obra ({dias_obra}) exceden los días que abarca la obra en {mes}/{anio} ({dias_obra_mes} días)."
         ));
     }
-    if revisar && dias_obra > traslape {
-        obs.push(format!("Días de obra ({dias_obra}) exceden los días de vigencia de obra ({traslape})."));
-    }
-    if let Some(dias) = t.dias
-        && t.otros_dias + dias_obra > dias {
-            obs.push(format!(
-                "La suma de días de obra ({} + {dias_obra}) supera los días de cédula del empleado ({dias}).",
-                t.otros_dias
-            ));
-        }
-    for numero in &t.repetidas {
-        obs.push(format!("El trabajador ya se encuentra vinculado a la obra {numero} en este periodo."));
-    }
-    (!obs.is_empty()).then(|| obs.join(" | "))
+    None
 }
 
 fn fecha_de(v: &V) -> Option<chrono::NaiveDate> {
@@ -939,11 +894,45 @@ mod tests {
     #[test]
     fn tope_sin_problemas_es_nulo() {
         assert_eq!(observacion_tope_obra(&tramo()), None);
-        // Sin obra solo se revisan los límites básicos.
+        // Sin obra y días no negativos: no se marca discrepancia.
         let sin_obra = TramoTope { con_obra: false, dias_obra: Some(40), ..tramo() };
+        assert_eq!(observacion_tope_obra(&sin_obra), None);
+        // Días negativos siempre se marcan.
+        let negativo = TramoTope { con_obra: false, dias_obra: Some(-2), ..tramo() };
         assert_eq!(
-            observacion_tope_obra(&sin_obra).as_deref(),
-            Some("Los días de obra (40) exceden el tope mensual de 31 días.")
+            observacion_tope_obra(&negativo).as_deref(),
+            Some("Los días de obra no pueden ser negativos (-2).")
+        );
+        // Obra sin fechas abarca todos los días calendario del mes (enero = 31 días).
+        let mes_completo = TramoTope { dias_obra: Some(31), ..tramo() };
+        assert_eq!(observacion_tope_obra(&mes_completo), None);
+        let excede_mes = TramoTope { dias_obra: Some(32), ..tramo() };
+        assert_eq!(
+            observacion_tope_obra(&excede_mes).as_deref(),
+            Some("Días de obra (32) exceden los días que abarca la obra en ENERO/2025 (31 días).")
+        );
+    }
+
+    #[test]
+    fn tope_obra_abril_parcial_con_y_sin_discrepancia() {
+        // Obra del 13 al 30 de abril = 18 días; cédula de 30 días.
+        let mut t = TramoTope {
+            dias_obra: Some(18),
+            dias: Some(30),
+            con_obra: true,
+            obra_ini: Some(d("2025-04-13")),
+            obra_fin: Some(d("2025-04-30")),
+            mes: Some("ABRIL".into()),
+            anio: Some(2025),
+            con_empleado: true,
+            ..Default::default()
+        };
+        assert_eq!(observacion_tope_obra(&t), None);
+
+        t.dias_obra = Some(25);
+        assert_eq!(
+            observacion_tope_obra(&t).as_deref(),
+            Some("Días de obra (25) exceden los días que abarca la obra en ABRIL/2025 (18 días).")
         );
     }
 
@@ -952,53 +941,46 @@ mod tests {
         let t = TramoTope { obra_ini: Some(d("2025-02-01")), obra_fin: Some(d("2025-03-31")), ..tramo() };
         assert_eq!(
             observacion_tope_obra(&t).as_deref(),
-            Some(
-                "La obra no tiene vigencia en el periodo ENERO/2025. | Fechas de obra no coinciden con periodos activos \
-                 del trabajador en ENERO/2025 (vigencia: 0 días). | Días de obra (10) exceden los días de vigencia de \
-                 obra (0)."
-            )
+            Some("La obra no tiene vigencia en el periodo ENERO/2025 (0 días cubiertos).")
         );
     }
 
     #[test]
-    fn tope_con_movimientos_alta_y_baja() {
-        // Alta el 10 y baja el 14 (5 días), reingreso el 20 hasta fin de mes (12 días): 17 días activos.
+    fn tope_ignora_movimientos_cedula_y_obras_repetidas() {
+        // Movimiento BAJA/ALTA en el mes, suma > días de cédula y obra repetida NO generan discrepancia
+        // mientras la obra cubra los días asignados.
         let mut t = tramo();
-        t.movimientos = vec![(false, d("2025-01-20")), (true, d("2025-01-14")), (false, d("2025-01-10"))];
-        t.dias_obra = Some(17);
+        t.obra_ini = Some(d("2025-01-01"));
+        t.obra_fin = Some(d("2025-01-31"));
+        t.movimientos = vec![(true, d("2025-01-05")), (false, d("2025-01-20"))];
+        t.dias = Some(20);
+        t.otros_dias = 15;
+        t.dias_obra = Some(25);
+        t.repetidas = vec!["O1".into()];
         assert_eq!(observacion_tope_obra(&t), None);
-        t.dias_obra = Some(18);
-        assert_eq!(
-            observacion_tope_obra(&t).as_deref(),
-            Some("Días de obra (18) exceden los días de vigencia de obra (17).")
-        );
-        // Primera la baja: activo desde el inicio del mes hasta la baja (día 5 → 5 días).
-        t.movimientos = vec![(true, d("2025-01-05"))];
-        t.dias_obra = Some(5);
-        assert_eq!(observacion_tope_obra(&t), None);
-        // La obra empieza el 3: solo 3 días coinciden.
-        t.obra_ini = Some(d("2025-01-03"));
-        assert_eq!(
-            observacion_tope_obra(&t).as_deref(),
-            Some("Días de obra (5) exceden los días de vigencia de obra (3).")
-        );
-    }
-
-    #[test]
-    fn tope_suma_de_obras_y_obra_repetida() {
-        let t = TramoTope { dias: Some(20), otros_dias: 15, repetidas: vec!["O1".into()], ..tramo() };
-        assert_eq!(
-            observacion_tope_obra(&t).as_deref(),
-            Some(
-                "La suma de días de obra (15 + 10) supera los días de cédula del empleado (20). | El trabajador ya se \
-                 encuentra vinculado a la obra O1 en este periodo."
-            )
-        );
     }
 
     #[test]
     fn tope_desde_sql_lee_json_y_fechas() {
+        // Obra vigente desde el 15 de enero (17 días) con 20 días asignados -> discrepancia.
         let r = f_validar_tope_obra(&[
+            V::Entero(20),
+            V::Entero(31),
+            V::Entero(1),
+            t("2025-01-15"),
+            V::Nulo,
+            t("ENERO"),
+            V::Entero(2025),
+            V::Entero(1),
+            t(r#"[[1,"2025-01-10"]]"#),
+            V::Entero(0),
+            t("[]"),
+        ])
+        .unwrap();
+        assert_eq!(r, t("Días de obra (20) exceden los días que abarca la obra en ENERO/2025 (17 días)."));
+
+        // Misma baja el día 10 pero obra vigente todo enero -> SIN discrepancia.
+        let ok = f_validar_tope_obra(&[
             V::Entero(20),
             V::Entero(31),
             V::Entero(1),
@@ -1012,6 +994,6 @@ mod tests {
             t("[]"),
         ])
         .unwrap();
-        assert_eq!(r, t("Días de obra (20) exceden los días de vigencia de obra (10)."));
+        assert_eq!(ok, V::Nulo);
     }
 }
