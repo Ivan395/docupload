@@ -2531,7 +2531,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                             Rectangle {
                                 x: table_scroll.content-x;
-                                width: 3405px;
+                                width: 3450px;
                                 height: 40px;
 
                                 HorizontalLayout {
@@ -2571,7 +2571,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                     }
 
                                     Text { width: 35px; text: "#"; font-size: 12px; font-weight: 800; color: #475569; vertical-alignment: center; }
-                                    Text { width: 135px; text: "Mes / Año"; font-size: 12px; font-weight: 800; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
+                                    Text { width: 180px; text: "Mes / Año"; font-size: 12px; font-weight: 800; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
                                     Text { width: 105px; text: "NSS"; font-size: 12px; font-weight: 800; color: #475569; vertical-alignment: center; }
                                     Text { width: 175px; text: "RFC / CURP"; font-size: 12px; font-weight: 800; color: #475569; vertical-alignment: center; }
                                     Text { width: 330px; text: "Nombre del Trabajador"; font-size: 12px; font-weight: 800; color: #475569; vertical-alignment: center; }
@@ -2612,11 +2612,11 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             vertical-stretch: 1;
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            content-width: 3405px;
+                            content-width: 3450px;
                             content-height: Math.max(180px, tabla_rows_layout.preferred-height + 24px);
 
                             Rectangle {
-                                width: 3405px;
+                                width: 3450px;
                                 height: Math.max(180px, tabla_rows_layout.preferred-height + 24px);
 
                                 tabla_rows_layout := VerticalLayout {
@@ -2691,7 +2691,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                                         // 3. Periodo
                                         TextInput {
-                                            width: 135px;
+                                            width: 180px;
                                             text: item.periodo;
                                             read-only: true;
                                             single-line: true;
@@ -3382,7 +3382,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                         Rectangle {
                             x: table_scroll.content-x;
-                            width: 3405px;
+                            width: 3450px;
                             height: 40px;
 
                             HorizontalLayout {
