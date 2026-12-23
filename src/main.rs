@@ -1912,7 +1912,7 @@ fn render_cedulas_details_page_ui(ui: &MainWindow, state: &CedulasViewState) {
                 registro_patronal: r.registro_patronal.clone().into(),
                 registro_obra: r.registro_obra.clone().into(),
                 nss: r.nss.clone().into(),
-                rfc_curp: r.rfc_curp.clone().into(),
+                rfc_curp: r.rfc_curp.replace(" / ", "\n").into(),
                 nombre_trabajador: r.nombre_trabajador.clone().into(),
                 dias: r.dias,
                 sdi_str: r.sdi_str.clone().into(),

@@ -166,7 +166,10 @@ SELECT r2.id,
        COALESCE(r2.lic, 0), COALESCE(r2.inc, 0), COALESCE(r2.aus, 0),
        COALESCE(d.cf, 0), COALESCE(d.exc_pat, 0), COALESCE(d.exc_obr, 0), COALESCE(d.pd_pat, 0), COALESCE(d.pd_obr, 0),
        COALESCE(d.gmp_pat, 0), COALESCE(d.gmp_obr, 0), COALESCE(d.rt, 0), COALESCE(d.iv_pat, 0), COALESCE(d.iv_obr, 0),
-       COALESCE(d.gps, 0), COALESCE(d.subtotal, 0)
+       COALESCE(d.gps, 0), COALESCE(d.subtotal, 0),
+       COALESCE(r2.cf, 0), COALESCE(r2.exc_pat, 0), COALESCE(r2.exc_obr, 0), COALESCE(r2.pd_pat, 0), COALESCE(r2.pd_obr, 0),
+       COALESCE(r2.gmp_pat, 0), COALESCE(r2.gmp_obr, 0), COALESCE(r2.rt, 0), COALESCE(r2.iv_pat, 0), COALESCE(r2.iv_obr, 0),
+       COALESCE(r2.gps, 0), COALESCE(r2.patronal, 0), COALESCE(r2.obrera, 0), COALESCE(r2.subtotal, 0)
 FROM reportes_detalles_liquidaciones r2
 JOIN reportes_liquidaciones rl ON rl.id = r2.id_reporte_liquidacion
 JOIN detalles_liquidaciones d ON d.id = (
@@ -180,28 +183,80 @@ JOIN detalles_liquidaciones d ON d.id = (
 WHERE r2.id_reporte_liquidacion IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
 "#;
 
+/// Se agrega a [`SQL_TRAMOS_A_PRORRATEAR`]: solo filas con obra cuyo `patronal + obrera` difiere de `subtotal` en
+/// 0.01–0.05 (filtro holgado; la verificación exacta se hace en `Decimal`).
+const SQL_SOLO_DESCUADRE_CENTAVOS: &str = " AND r2.id_registro_obra IS NOT NULL
+  AND ABS(COALESCE(r2.patronal, 0) + COALESCE(r2.obrera, 0) - COALESCE(r2.subtotal, 0)) BETWEEN 0.005 AND 0.055";
+
 const SQL_GUARDAR_PRORRATEO: &str = "UPDATE reportes_detalles_liquidaciones SET \
     cf = $2, exc_pat = $3, exc_obr = $4, pd_pat = $5, pd_obr = $6, gmp_pat = $7, gmp_obr = $8, rt = $9, \
     iv_pat = $10, iv_obr = $11, gps = $12, patronal = $13, obrera = $14, subtotal = $15 \
     WHERE id = $1";
 
-/// Recalcula en la transacción/cliente dado los importes prorrateados de los reportes indicados, con la regla
-/// en Rust ([`factor_prorrateo`] y [`prorratear`], redondeo decimal exacto: en SQLite los importes son `REAL`).
-/// Devuelve el número de renglones actualizados.
-pub fn recalcular_prorrateo_tx<C: crate::db::local::GenericClient>(
+fn importes_iguales(a: &ImportesTramo, b: &ImportesTramo) -> bool {
+    let par = [
+        (a.cf, b.cf),
+        (a.exc_pat, b.exc_pat),
+        (a.exc_obr, b.exc_obr),
+        (a.pd_pat, b.pd_pat),
+        (a.pd_obr, b.pd_obr),
+        (a.gmp_pat, b.gmp_pat),
+        (a.gmp_obr, b.gmp_obr),
+        (a.rt, b.rt),
+        (a.iv_pat, b.iv_pat),
+        (a.iv_obr, b.iv_obr),
+        (a.gps, b.gps),
+        (a.patronal, b.patronal),
+        (a.obrera, b.obrera),
+        (a.subtotal, b.subtotal),
+    ];
+    par.into_iter().all(|(x, y)| decimal_desde_f64(x) == decimal_desde_f64(y))
+}
+
+fn ejecutar_prorrateo_filas<C: crate::db::local::GenericClient>(
     c: &mut C,
+    sql: &str,
     ids_reportes: &[uuid::Uuid],
+    solo_descuadre_centavos: bool,
 ) -> Result<u64, String> {
     if ids_reportes.is_empty() {
         return Ok(0);
     }
     let filas = c
-        .query(SQL_TRAMOS_A_PRORRATEAR, &[&ids_reportes])
+        .query(sql, &[&ids_reportes])
         .map_err(|e| crate::db::schema::format_pg_error(&e))?;
-    let guardar = c.prepare(SQL_GUARDAR_PRORRATEO).map_err(|e| crate::db::schema::format_pg_error(&e))?;
-    let mut n = 0;
+    if filas.is_empty() {
+        return Ok(0);
+    }
+    let un_centavo = Decimal::new(1, 2);
+    let cinco_centavos = Decimal::new(5, 2);
+    let mut pendientes: Vec<(uuid::Uuid, ImportesTramo)> = Vec::new();
     for f in filas {
         let id: uuid::Uuid = f.get(0);
+        let actual = ImportesTramo {
+            cf: f.get(19),
+            exc_pat: f.get(20),
+            exc_obr: f.get(21),
+            pd_pat: f.get(22),
+            pd_obr: f.get(23),
+            gmp_pat: f.get(24),
+            gmp_obr: f.get(25),
+            rt: f.get(26),
+            iv_pat: f.get(27),
+            iv_obr: f.get(28),
+            gps: f.get(29),
+            patronal: f.get(30),
+            obrera: f.get(31),
+            subtotal: f.get(32),
+        };
+        if solo_descuadre_centavos {
+            let diff = (decimal_desde_f64(actual.patronal) + decimal_desde_f64(actual.obrera)
+                - decimal_desde_f64(actual.subtotal))
+            .abs();
+            if diff < un_centavo || diff > cinco_centavos {
+                continue;
+            }
+        }
         let factor = factor_prorrateo(f.get(1), f.get(2), f.get(3), f.get(4), f.get(5), f.get(6));
         let original = ImportesTramo {
             cf: f.get(7),
@@ -220,6 +275,16 @@ pub fn recalcular_prorrateo_tx<C: crate::db::local::GenericClient>(
             subtotal: f.get(18),
         };
         let p = prorratear(&original, factor);
+        if !importes_iguales(&actual, &p) {
+            pendientes.push((id, p));
+        }
+    }
+    if pendientes.is_empty() {
+        return Ok(0);
+    }
+    let guardar = c.prepare(SQL_GUARDAR_PRORRATEO).map_err(|e| crate::db::schema::format_pg_error(&e))?;
+    let mut n = 0;
+    for (id, p) in pendientes {
         n += c
             .execute(
                 &guardar,
@@ -231,6 +296,26 @@ pub fn recalcular_prorrateo_tx<C: crate::db::local::GenericClient>(
             .map_err(|e| crate::db::schema::format_pg_error(&e))?;
     }
     Ok(n)
+}
+
+/// Recalcula en la transacción/cliente dado los importes prorrateados de los reportes indicados, con la regla
+/// en Rust ([`factor_prorrateo`] y [`prorratear`], redondeo decimal exacto: en SQLite los importes son `REAL`).
+/// Omite escribir renglones cuyos importes ya coinciden. Devuelve el número de renglones actualizados.
+pub fn recalcular_prorrateo_tx<C: crate::db::local::GenericClient>(
+    c: &mut C,
+    ids_reportes: &[uuid::Uuid],
+) -> Result<u64, String> {
+    ejecutar_prorrateo_filas(c, SQL_TRAMOS_A_PRORRATEAR, ids_reportes, false)
+}
+
+/// Recalcula únicamente filas con obra y renglón de cédula cuyo `patronal + obrera` difiere de `subtotal`
+/// entre 0.01 y 0.05 (datos guardados antes de `repartir_centavos`). Si nada cambia, hace cero escrituras.
+pub fn corregir_centavos_tx<C: crate::db::local::GenericClient>(
+    c: &mut C,
+    ids_reportes: &[uuid::Uuid],
+) -> Result<u64, String> {
+    let sql = format!("{SQL_TRAMOS_A_PRORRATEAR}{SQL_SOLO_DESCUADRE_CENTAVOS}");
+    ejecutar_prorrateo_filas(c, &sql, ids_reportes, true)
 }
 
 #[cfg(test)]
@@ -445,5 +530,113 @@ mod tests {
         assert_eq!(f.get::<_, f64>(0), 32.26);
         assert_eq!(f.get::<_, f64>(1), 322.58);
         assert_eq!(f.get::<_, f64>(2), 32.26);
+    }
+
+    #[test]
+    fn corrige_centavos_viejos_una_vez_y_no_toca_correctas() {
+        let mut c = crate::db::local::pruebas::conectar();
+        let mut tx = c.transaction().unwrap();
+        let cliente: uuid::Uuid = tx
+            .query_one("INSERT INTO clientes (nombre) VALUES ('EMPRESA DE PRUEBA SA DE CV') RETURNING id", &[])
+            .unwrap()
+            .get(0);
+        let rp: uuid::Uuid = tx
+            .query_one("INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, 'A0000000101') RETURNING id", &[&cliente])
+            .unwrap()
+            .get(0);
+        let rev: uuid::Uuid = tx
+            .query_one("INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, 'REV') RETURNING id", &[&rp])
+            .unwrap()
+            .get(0);
+        let emp: uuid::Uuid = tx
+            .query_one("INSERT INTO empleados (id_cliente, nombre, nss) VALUES ($1, 'TRABAJADOR PRUEBA', '00000000001') RETURNING id", &[&cliente])
+            .unwrap()
+            .get(0);
+        let obra: uuid::Uuid = tx
+            .query_one(
+                "INSERT INTO registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin) \
+                 VALUES ($1, $2, 'O1', '2025-01-01', '2025-12-31') RETURNING id",
+                &[&rev, &rp],
+            )
+            .unwrap()
+            .get(0);
+        let liq: uuid::Uuid = tx
+            .query_one(
+                "INSERT INTO liquidaciones (id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo) \
+                 VALUES ($1, $2, 'ENERO', 1, 2025) RETURNING id",
+                &[&rp, &emp],
+            )
+            .unwrap()
+            .get(0);
+        // Cédula con 30 días cuyo prorrateo a 4 días genera ajuste de centavos en repartir_centavos.
+        tx.execute(
+            "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias, cf, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr, gps, subtotal) \
+             VALUES ($1, 'ALTA', '2025-01-01', 30, 692.42, 61.43, 21.94, 92.15, 32.91, 490.48, 153.58, 54.85, 87.76, 1687.52)",
+            &[&liq],
+        )
+        .unwrap();
+        // Otra cédula ya cuadrada (10/30 exacto).
+        tx.execute(
+            "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias, cf, subtotal) \
+             VALUES ($1, 'MOD', '2025-01-15', 30, 300.0, 300.0)",
+            &[&liq],
+        )
+        .unwrap();
+        let rl: uuid::Uuid = tx
+            .query_one(
+                "INSERT INTO reportes_liquidaciones (id_liquidacion, id_registro_patronal, id_revision, id_empleado, mes_periodo, mes_periodo_int, anio_periodo) \
+                 VALUES ($1, $2, $3, $4, 'ENERO', 1, 2025) RETURNING id",
+                &[&liq, &rp, &rev, &emp],
+            )
+            .unwrap()
+            .get(0);
+        let esperado = prorratear(
+            &ImportesTramo {
+                cf: 692.42, pd_pat: 61.43, pd_obr: 21.94, gmp_pat: 92.15, gmp_obr: 32.91,
+                rt: 490.48, iv_pat: 153.58, iv_obr: 54.85, gps: 87.76, subtotal: 1687.52,
+                ..Default::default()
+            },
+            factor_prorrateo(true, 30, 4, 0.0, 0.0, 0.0),
+        );
+        // Fila vieja: misma subtotal, pero patronal con -0.01 de diferencia.
+        let r_vieja: uuid::Uuid = tx
+            .query_one(
+                "INSERT INTO reportes_detalles_liquidaciones \
+                 (id_reporte_liquidacion, clave, fecha, dias, id_registro_obra, dias_registro_obra, patronal, obrera, subtotal) \
+                 VALUES ($1, 'ALTA', '2025-01-01', 30, $2, 4, $3, $4, $5) RETURNING id",
+                &[&rl, &obra, &(esperado.patronal - 0.01), &esperado.obrera, &esperado.subtotal],
+            )
+            .unwrap()
+            .get(0);
+        // Fila correcta: patronal + obrera == subtotal.
+        let r_ok: uuid::Uuid = tx
+            .query_one(
+                "INSERT INTO reportes_detalles_liquidaciones \
+                 (id_reporte_liquidacion, clave, fecha, dias, id_registro_obra, dias_registro_obra, cf, patronal, obrera, subtotal) \
+                 VALUES ($1, 'MOD', '2025-01-15', 30, $2, 10, 100.0, 100.0, 0.0, 100.0) RETURNING id",
+                &[&rl, &obra],
+            )
+            .unwrap()
+            .get(0);
+
+        // Primera pasada: corrige SOLO la fila vieja.
+        assert_eq!(corregir_centavos_tx(&mut tx, &[rl]).unwrap(), 1);
+        let f_vieja = tx
+            .query_one("SELECT patronal, obrera, subtotal, dias_registro_obra FROM reportes_detalles_liquidaciones WHERE id = $1", &[&r_vieja])
+            .unwrap();
+        let suma = decimal_desde_f64(f_vieja.get(0)) + decimal_desde_f64(f_vieja.get(1));
+        assert_eq!(suma, decimal_desde_f64(f_vieja.get(2)));
+        assert_eq!(f_vieja.get::<_, i32>(3), 4);
+
+        let f_ok = tx
+            .query_one("SELECT cf, patronal, obrera, subtotal FROM reportes_detalles_liquidaciones WHERE id = $1", &[&r_ok])
+            .unwrap();
+        assert_eq!(f_ok.get::<_, f64>(0), 100.0);
+        assert_eq!(f_ok.get::<_, f64>(1), 100.0);
+        assert_eq!(f_ok.get::<_, f64>(2), 0.0);
+        assert_eq!(f_ok.get::<_, f64>(3), 100.0);
+
+        // Segunda pasada: cero escrituras.
+        assert_eq!(corregir_centavos_tx(&mut tx, &[rl]).unwrap(), 0);
     }
 }

@@ -3,6 +3,7 @@ import { AppData, AppLogic, RegistroObraData } from "models.slint";
 import { DatePickerField } from "date_picker.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { ObrasLoteModal } from "obras_lote_modal.slint";
+import { Buscador } from "common.slint";
 
 export component RegistrosObrasView inherits Rectangle {
     background: #f8fafc;
@@ -456,28 +457,13 @@ export component RegistrosObrasView inherits Rectangle {
                 alignment: start;
 
                 // Buscador (380 px: el texto de ejemplo cabe completo)
-                Rectangle {
+                Buscador {
                     width: 380px;
                     height: 38px;
                     cross-axis-self-alignment: center;
-                    border-radius: 6px;
-                    background: #ffffff;
-                    border-width: 1px;
-                    border-color: #cbd5e1;
-
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 8px;
-                        alignment: center;
-
-                        Text { text: "🔍"; font-size: 12px; vertical-alignment: center; }
-                        LineEdit {
-                            text <=> AppData.obras_search;
-                            placeholder-text: "Buscar por Número, Clase, Tipo, Ubicación...";
-                            edited => { AppLogic.filter_obras_search(); }
-                        }
-                    }
+                    text <=> AppData.obras_search;
+                    placeholder-text: "Buscar por Número, Clase, Tipo, Ubicación...";
+                    edited => { AppLogic.filter_obras_search(); }
                 }
 
                 // Filtro: Todas

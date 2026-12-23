@@ -4,6 +4,7 @@ import { AsignacionObraView } from "asignacion_obra_view.slint";
 import { AppData, AppLogic, ReporteLiquidacionRow, ReporteObraItem, ReporteEditObraItem, ReporteBatchWorkerItem, ReporteSelectedItem, ReporteUniqueEmpleadoItem } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
+import { Buscador } from "common.slint";
 // Botón de acción de la cabecera: su ancho sale del contenido (icono + texto).
 // Con solo-icono se muestra únicamente el icono, con un botón cuadrado de 38px.
 component BotonAccion inherits Rectangle {
@@ -363,34 +364,16 @@ component ReporteEmpleadoMultiFilterWidget inherits Rectangle {
                 }
 
                 // Buscador interno en el popup
-                Rectangle {
+                Buscador {
                     height: 32px;
                     border-radius: 5px;
                     background: #f8fafc;
-                    border-width: 1px;
-                    border-color: #cbd5e1;
-
-                    HorizontalLayout {
-                        cross-axis-alignment: center;
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 6px;
-                        alignment: center;
-                        Image {
-                            source: @image-url("assets/icons/search.svg");
-                            colorize: #0f172a;
-                            width: 13px;
-                            height: 13px;
-                        }
-                        LineEdit {
-                            placeholder-text: "Buscar empleado en la lista...";
-                            font-size: 11.5px;
-                            text: AppData.reporte_unique_empleados_search;
-                            edited(txt) => {
-                                AppData.reporte_unique_empleados_search = txt;
-                                AppLogic.reporte_unique_empleados_search_changed(txt);
-                            }
-                        }
+                    placeholder-text: "Buscar empleado en la lista...";
+                    font-size: 11.5px;
+                    text: AppData.reporte_unique_empleados_search;
+                    edited(txt) => {
+                        AppData.reporte_unique_empleados_search = txt;
+                        AppLogic.reporte_unique_empleados_search_changed(txt);
                     }
                 }
 
@@ -5003,50 +4986,37 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     }
                 }
 
-                Rectangle {
+                add_search_input := Buscador {
                     height: 40px;
-                    border-radius: 6px;
-                    background: #ffffff;
-                    border-width: 1.5px;
-                    border-color: AppLogic.campo_error(AppData.form_errors, "obra") != "" ? #dc2626 : (AppData.reporte_add_dropdown_open ? #3b82f6 : #cbd5e1);
+                    has-error: AppLogic.campo_error(AppData.form_errors, "obra") != "";
+                    activo: AppData.reporte_add_dropdown_open;
+                    placeholder-text: "Escribe para buscar obra...";
+                    text <=> AppData.reporte_add_search_query;
+                    edited(text) => {
+                        AppData.reporte_add_dropdown_open = true;
+                        AppLogic.reporte_filter_add_obras(text);
+                    }
 
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 6px;
-                        spacing: 8px;
-                        alignment: space-between;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 4px;
+                        background: btn_add_drop_toggle.has-hover ? #e2e8f0 : transparent;
+                        cross-axis-self-alignment: center;
 
-                        add_search_input := LineEdit {
-                            horizontal-stretch: 1;
-                            placeholder-text: "Escribe para buscar obra...";
-                            text <=> AppData.reporte_add_search_query;
-                            edited(text) => {
-                                AppData.reporte_add_dropdown_open = true;
-                                AppLogic.reporte_filter_add_obras(text);
-                            }
+                        Image {
+                            source: AppData.reporte_add_dropdown_open ? @image-url("assets/icons/arrow-up.svg") : @image-url("assets/icons/chevron-down.svg");
+                            colorize: #2563eb;
+                            width: 16px;
+                            height: 16px;
                         }
 
-                        Rectangle {
-                            width: 28px;
-                            height: 28px;
-                            border-radius: 4px;
-                            background: btn_add_drop_toggle.has-hover ? #e2e8f0 : transparent;
-                            y: (parent.height - self.height) / 2;
-
-                            Image {
-                                source: AppData.reporte_add_dropdown_open ? @image-url("assets/icons/arrow-up.svg") : @image-url("assets/icons/chevron-down.svg");
-                                colorize: #2563eb;
-                                width: 16px;
-                                height: 16px;
-                            }
-
-                            btn_add_drop_toggle := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    AppData.reporte_add_dropdown_open = !AppData.reporte_add_dropdown_open;
-                                    if AppData.reporte_add_dropdown_open {
-                                        AppLogic.reporte_filter_add_obras("");
-                                    }
+                        btn_add_drop_toggle := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                AppData.reporte_add_dropdown_open = !AppData.reporte_add_dropdown_open;
+                                if AppData.reporte_add_dropdown_open {
+                                    AppLogic.reporte_filter_add_obras("");
                                 }
                             }
                         }

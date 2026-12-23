@@ -2,6 +2,7 @@ import { ScrollView, LineEdit, Button, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic, CalendarDayCell, CalendarHolidayItem, CalendarRevisionItem } from "models.slint";
 import { DatePickerField } from "date_picker.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
+import { Buscador } from "common.slint";
 
 export component CalendarioView inherits Rectangle {
     background: #f8fafc;
@@ -1035,27 +1036,13 @@ export component CalendarioView inherits Rectangle {
                         }
 
                         // Buscador de Revisiones
-                        Rectangle {
+                        Buscador {
                             height: 38px;
                             border-radius: 8px;
                             background: #f8fafc;
-                            border-width: 1px;
-                            border-color: #cbd5e1;
-
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 8px;
-                                alignment: center;
-
-                                Text { text: "🔍"; font-size: 13px; vertical-alignment: center; }
-
-                                LineEdit {
-                                    placeholder-text: "Buscar por nombre, folio o cliente...";
-                                    text: AppData.cal_search_text;
-                                    edited(val) => { AppLogic.cal_search_revisions(val); }
-                                }
-                            }
+                            placeholder-text: "Buscar por nombre, folio o cliente...";
+                            text: AppData.cal_search_text;
+                            edited(val) => { AppLogic.cal_search_revisions(val); }
                         }
 
                         // Lista de Revisiones
@@ -1241,27 +1228,15 @@ export component CalendarioView inherits Rectangle {
                         }
 
                         // Buscador de Festivos
-                        Rectangle {
+                        Buscador {
                             width: 220px;
                             height: 38px;
                             cross-axis-self-alignment: center;
                             border-radius: 8px;
                             background: #f8fafc;
-                            border-width: 1px;
-                            border-color: #cbd5e1;
-
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 6px;
-                                alignment: center;
-                                Text { text: "🔍"; font-size: 12px; vertical-alignment: center; }
-                                LineEdit {
-                                    placeholder-text: "Buscar festivo...";
-                                    text: AppData.cal_holiday_search_text;
-                                    edited(val) => { AppLogic.cal_holiday_search(val); }
-                                }
-                            }
+                            placeholder-text: "Buscar festivo...";
+                            text: AppData.cal_holiday_search_text;
+                            edited(val) => { AppLogic.cal_holiday_search(val); }
                         }
 
                         // Botón Agregar Nuevo Festivo
