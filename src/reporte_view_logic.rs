@@ -1393,6 +1393,8 @@ pub fn render_reporte_ui(ui: &MainWindow, state: &ReporteSessionState) {
         total_cuotas_orig += r.subtotal_orig;
         total_prorrateado += r.subtotal;
     }
+    let sin_obra: f64 = state.all_rows.iter().filter(|r| r.id_registro_obra.is_none()).map(|r| r.subtotal).sum();
+    let con_obra = total_prorrateado - sin_obra;
 
     let diferencia = total_prorrateado - total_cuotas_orig;
     let dif_pct = if total_cuotas_orig > 0.0 {
@@ -1408,7 +1410,8 @@ pub fn render_reporte_ui(ui: &MainWindow, state: &ReporteSessionState) {
     app_data.set_reporte_kpi_obras_homologadas_str(format!("{} Homologadas", obras_count).into());
 
     app_data.set_reporte_kpi_subtotal_imss_str(format_curr(total_cuotas_orig).into());
-    app_data.set_reporte_kpi_prorrateado_str(format_curr(total_prorrateado).into());
+    app_data.set_reporte_kpi_prorrateado_str(format_curr(con_obra).into());
+    app_data.set_reporte_kpi_sin_obra_str(if sin_obra > 0.0 { format!("Sin obra: {}", format_curr(sin_obra)).into() } else { "".into() });
 
     let dif_str = if diferencia < 0.0 {
         format!("{} ({:.1}%)", format_curr(diferencia), dif_pct)
