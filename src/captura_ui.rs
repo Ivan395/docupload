@@ -485,7 +485,6 @@ fn cargar_datos_falsos(app: &AppData) {
     }
     app.set_reporte_periodo_options(ModelRc::new(VecModel::from(periodo_opts)));
     app.set_reporte_totales_por_mes(ModelRc::new(VecModel::from(meses_items)));
-    app.set_show_reporte_totales_por_mes(true);
 
     let nums: Vec<&str> = OBRAS.iter().map(|o| o.1).collect();
     app.set_reporte_subtitle(

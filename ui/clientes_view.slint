@@ -41,7 +41,7 @@ export component ClientesView inherits Rectangle {
                             padding-left: 8px;
                             padding-right: 8px;
                             Text {
-                                text: AppData.clientes_list.length + " Registros";
+                                text: AppData.clientes_list.length == 1 ? "1 Registro" : AppData.clientes_list.length + " Registros";
                                 font-size: 11px;
                                 font-weight: 700;
                                 color: #1d4ed8;
@@ -470,7 +470,7 @@ export component ClientesView inherits Rectangle {
 
                                     Text { text: "📜"; font-size: 14px; vertical-alignment: center; }
                                     Text {
-                                        text: cli.registros_patronales_count + " Registros Patronales";
+                                        text: cli.registros_patronales_count == 1 ? "1 Registro Patronal" : cli.registros_patronales_count + " Registros Patronales";
                                         font-size: 13px;
                                         font-weight: 700;
                                         color: #1d4ed8;
@@ -497,7 +497,7 @@ export component ClientesView inherits Rectangle {
 
                                     Text { text: "👥"; font-size: 14px; vertical-alignment: center; }
                                     Text {
-                                        text: cli.empleados_count + " Empleados Activos";
+                                        text: cli.empleados_count == 1 ? "1 Empleado Activo" : cli.empleados_count + " Empleados Activos";
                                         font-size: 13px;
                                         font-weight: 700;
                                         color: cli.empleados_count > 0 ? #065f46 : #64748b;

@@ -72,7 +72,11 @@ mod revisiones_lote_logic;
 mod revisiones_lote_view_logic;
 mod fases_revision_ui;
 mod entregable_logic;
+mod navegacion_logic;
 mod operacion_ui;
+mod papel_trabajo;
+mod papel_trabajo_excel;
+mod papel_trabajo_view_logic;
 pub mod sat;
 pub mod sua_export;
 pub mod paths;
@@ -193,6 +197,12 @@ fn update_nominas_ui(ui: &MainWindow, entries: &[SelectedFileEntry]) {
         .collect();
 
     app_data.set_nominas_files(ModelRc::new(VecModel::from(models)));
+}
+
+thread_local! {
+    /// Lista de archivos de la carga de cédulas, visible desde el callback del explorador de
+    /// carpetas (que se ejecuta en el hilo de la interfaz pero debe ser `Send`).
+    static LISTA_CEDULAS_CARGA: RefCell<Option<Rc<RefCell<Vec<SelectedFileEntry>>>>> = const { RefCell::new(None) };
 }
 
 fn update_cedulas_ui(ui: &MainWindow, entries: &[SelectedFileEntry]) {
@@ -325,6 +335,7 @@ pub fn show_toast_message(ui: &MainWindow, message: &str) {
     let is_warning = !is_error && (
         msg_lower.contains("⚠️")
         || msg_lower.contains("cuidado")
+        || msg_lower.contains("atención")
         || msg_lower.contains("advertencia")
         || msg_lower.contains("selecciona")
         || msg_lower.contains("seleccione")
@@ -379,13 +390,24 @@ pub fn show_toast_message(ui: &MainWindow, message: &str) {
     }
 
     let duration = if is_error || is_warning {
-        std::time::Duration::from_millis(4500)
+        // Los avisos largos necesitan más tiempo de lectura (tope de 10 s)
+        std::time::Duration::from_millis((message.chars().count() as u64 * 80).clamp(4500, 10_000))
     } else {
         std::time::Duration::from_millis(3000)
     };
 
+    // El temporizador de un aviso no debe cerrar al que lo reemplazó
+    thread_local!(static AVISO_ACTUAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let aviso = AVISO_ACTUAL.with(|a| {
+        a.set(a.get().wrapping_add(1));
+        a.get()
+    });
+
     let ui_weak = ui.as_weak();
     slint::Timer::single_shot(duration, move || {
+        if AVISO_ACTUAL.with(|a| a.get()) != aviso {
+            return;
+        }
         if let Some(ui) = ui_weak.upgrade() {
             let ad = ui.global::<AppData>();
             ad.set_show_toast(false);
@@ -1938,7 +1960,6 @@ fn update_cedulas_audit_view_ui(ui: &MainWindow, state: &mut CedulasViewState) {
     app_data.set_cedulas_periodo_rango_str(audit.periodo_rango_str.clone().into());
     app_data.set_cedulas_periodo_sub_str(audit.periodo_sub_str.clone().into());
     app_data.set_cedulas_mensuales_count(audit.mensuales_count as i32);
-    app_data.set_cedulas_bimestrales_count(audit.bimestrales_count as i32);
 
     // 4. SBC promedio ponderado
     app_data.set_cedulas_sbc_promedio_str(audit.sbc_promedio_str.clone().into());
@@ -2058,7 +2079,6 @@ fn reset_cedulas_ui_to_state_zero(ui: &MainWindow, session: &mut CedulasViewStat
     app_data.set_cedulas_periodo_rango_str("N/D".into());
     app_data.set_cedulas_periodo_sub_str("".into());
     app_data.set_cedulas_mensuales_count(0);
-    app_data.set_cedulas_bimestrales_count(0);
     app_data.set_cedulas_sbc_promedio_str("$0.00 MXN / día".into());
     app_data.set_cedulas_sbc_sub_str("".into());
     app_data.set_cedulas_sbc_min_str("$0.00".into());
@@ -2318,6 +2338,10 @@ fn handle_cedulas_upload_and_inspect(
                     &format!("Trash/{}", orig_display),
                     &data,
                 );
+                omitidos.push(format!(
+                    "{}: no es una cédula mensual con trabajadores, no se cargó",
+                    orig_display
+                ));
                 continue;
             }
 
@@ -2566,7 +2590,9 @@ fn handle_cedulas_upload_and_inspect(
                 }
 
                 if !hay_nuevos {
-                    // Todos los archivos eran idénticos o inválidos: no hay nada que procesar
+                    // Todos los archivos eran idénticos o inválidos: no hay nada que procesar.
+                    // Se vuelve al resumen de lo ya cargado en lugar de dejar la pantalla vacía.
+                    ui.global::<AppLogic>().invoke_open_resumen_cedulas_from_obras();
                     app_data.set_cedulas_view_is_processing(false);
                     app_data.set_is_processing(false);
                     app_data.set_cedulas_view_progress_fraction(0.0);
@@ -2747,6 +2773,25 @@ fn spawn_cedulas_view_worker(
             HashSet::new()
         };
 
+        // Periodos de obra de todas las revisiones del registro patronal: solo sirven para avisar
+        // de cédulas cuyo mes queda fuera de cualquier revisión (no rechazan nada).
+        let mut periodos_revisiones_rp: Vec<(chrono::NaiveDate, chrono::NaiveDate)> = Vec::new();
+        if let Some(ref pool) = pool_w {
+            if !effective_rp_id.trim().is_empty() {
+                if let Ok(mut c) = pool.get() {
+                    if let Ok(revs) = fetch_revisiones_by_rp(&mut c, &effective_rp_id) {
+                        for rev in revs {
+                            if let Ok(obras) = fetch_obras_by_revision(&mut c, &rev.id) {
+                                periodos_revisiones_rp.extend(
+                                    obras.iter().filter_map(|o| Some((o.fecha_inicio?, o.fecha_fin?))),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let target_rfc_opt = if !client_rfc.trim().is_empty() {
             Some(client_rfc.as_str())
         } else {
@@ -2828,11 +2873,25 @@ fn spawn_cedulas_view_worker(
             target_nombre_opt,
             target_rp_opt,
             &revision_obras_registered,
+            &periodos_revisiones_rp,
             &temp_excel,
             &temp_dir,
             progress_cb,
         ) {
             Ok((audit_res, mut businesses, mut mismatch_report)) => {
+                // Resumen del lote: archivos que no se cargan (con su motivo) y avisos de periodo.
+                let mut resumen_lote: Vec<String> = mismatch_report
+                    .items
+                    .iter()
+                    .map(|it| format!("NO SE CARGÓ · {} · {}: {}", it.filename, it.error_type, it.details))
+                    .collect();
+                resumen_lote.extend(mismatch_report.avisos_periodo.iter().map(|a| {
+                    format!(
+                        "AVISO · {}: el mes de {} queda fuera del periodo de todas las revisiones del registro patronal; se cargó igual.",
+                        a.filename, a.periodo
+                    )
+                }));
+
                 // ── Revisión de discrepancias: el usuario decide qué cargar ──
                 // Errores de captura en datos del patrón o de los trabajadores ya no bloquean la carga:
                 // se muestran como advertencias y el hilo espera la decisión (cargar todas, algunas o ninguna).
@@ -3430,11 +3489,12 @@ fn spawn_cedulas_view_worker(
                         }
 
                         if let Some(stats) = saved_stats_opt {
-                            let rev_title = if !revision_nombre.trim().is_empty() {
-                                revision_nombre.trim().to_string()
-                            } else {
-                                "Revisión activa".to_string()
-                            };
+                            let folio_revision = app_data.get_selected_revision_folio().to_string();
+                            let rev_title = [revision_nombre.trim(), folio_revision.trim()]
+                                .into_iter()
+                                .find(|s| !s.is_empty())
+                                .unwrap_or("sin nombre ni folio")
+                                .to_string();
 
                             let msg_liq = if stats.liquidaciones_guardadas > 0 {
                                 format!(
@@ -3458,13 +3518,13 @@ fn spawn_cedulas_view_worker(
                             for aviso in &stats.errores {
                                 log::warn!("Cédulas — {}", aviso);
                             }
-                            let omitidos_count = stats.errores.len();
+                            let omitidos_count = resumen_lote.len() + stats.errores.len();
                             let omitidos_msg = if omitidos_count == 0 {
                                 String::new()
                             } else {
-                                let mut lineas: Vec<String> = stats
-                                    .errores
+                                let mut lineas: Vec<String> = resumen_lote
                                     .iter()
+                                    .chain(stats.errores.iter())
                                     .take(MAX_OMITIDOS_UI)
                                     .cloned()
                                     .collect();
@@ -3810,7 +3870,7 @@ fn handle_confirmar_borrar_todas_cedulas(
         "Eliminando cédulas de cuotas",
         "Eliminando registros de la base local...",
         move |progreso| -> Result<u64, String> {
-            progreso.avanzar(0.15, "Eliminando cédulas, detalles e historial en SQLite...");
+            progreso.avanzar(0.15, "Borrando cédulas, detalles e historial…");
             let pool = pool_to_use
                 .ok_or_else(|| "La base local de este equipo no está disponible.".to_string())?;
             let mut client = pool
@@ -3853,7 +3913,7 @@ fn handle_confirmar_borrar_todas_cedulas(
             let deleted_count = delete_all_cedulas_for_revision(&mut client, &target_id)?;
             log::info!("Eliminadas {} liquidaciones de la BD", deleted_count);
 
-            progreso.avanzar(0.50, "Limpiando bóveda local y programando borrado en RustFS...");
+            progreso.avanzar(0.50, "Borrando los archivos guardados…");
             if !c_nom.is_empty() && !r_reg.is_empty() {
                 if let Err(e) =
                     crate::rustfs::eliminar_objetos_rp_categoria(&c_nom, &r_reg, "Cedulas_de_cuotas")
@@ -3887,7 +3947,7 @@ fn handle_confirmar_borrar_todas_cedulas(
 
             progreso.avanzar(
                 0.92,
-                "Encolando sincronización en segundo plano (PostgreSQL y RustFS)...",
+                "Preparando el borrado en el servidor…",
             );
             crate::sync_local::notificar_cambios_locales();
             progreso.avanzar(1.0, "Limpieza completada.");
@@ -3911,7 +3971,7 @@ fn handle_confirmar_borrar_todas_cedulas(
 
                 show_toast_message(
                     ui,
-                    "Cédulas eliminadas de SQLite y local. Borrado en PostgreSQL y RustFS en curso en segundo plano.",
+                    "Cédulas borradas de este equipo. El servidor se actualiza en segundo plano.",
                 );
             }
             Err(err) => {
@@ -4553,19 +4613,21 @@ fn main() -> Result<(), slint::PlatformError> {
             crate::app_logger::log_ui_event(
                 "Carga Cédulas",
                 "Sección Carpetas",
-                "Abrir Diálogo Seleccionar Carpeta Cédulas",
-                "Mostrando selector de carpetas para búsqueda recursiva",
+                "Abrir Explorador Carpeta Cédulas",
+                "Mostrando explorador de carpetas propio para búsqueda recursiva (PDF, ZIP, RAR)",
             );
-            match crate::file_dialog::pick_folder(
-                "Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva PDF, ZIP, RAR)",
-            ) {
-                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
-                    let escaneo = crate::file_dialog::escanear_archivos_por_extension(
-                        &folder_path,
-                        &["pdf", "zip", "rar"],
-                    );
+            // El explorador exige callbacks Send; la lista de la vista vive en el hilo de la interfaz,
+            // así que se entrega por un registro local a ese hilo (el callback corre en él).
+            LISTA_CEDULAS_CARGA.with(|c| *c.borrow_mut() = Some(cedulas_list_clone.clone()));
+            let Some(ui) = ui_weak.upgrade() else { return; };
+            crate::explorador_carpeta::abrir_explorador_carpeta(
+                &ui,
+                "Seleccionar Carpeta con Cédulas SUA (PDF, ZIP o RAR)",
+                crate::file_dialog::TipoCarpeta::Cedulas,
+                move |ui, folder_path, escaneo| {
+                    let Some(lista_rc) = LISTA_CEDULAS_CARGA.with(|c| c.borrow().clone()) else { return; };
 
-                    let mut list = cedulas_list_clone.borrow_mut();
+                    let mut list = lista_rc.borrow_mut();
                     let initial_len = list.len();
                     // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
                     let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
@@ -4586,31 +4648,23 @@ fn main() -> Result<(), slint::PlatformError> {
                             escaneo.directorios_sin_acceso
                         ),
                     );
-                    if let Some(ui) = ui_weak.upgrade() {
-                        update_cedulas_ui(&ui, &list);
-                        if added > 0 {
-                            show_toast_message(&ui, &format!("Se agregaron {} cédulas/archivos encontrados recursivamente.", added));
-                        } else if escaneo.directorios_sin_acceso > 0 {
-                            show_toast_message(
-                                &ui,
-                                &format!(
-                                    "No se encontraron cédulas SUA (PDF, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s).",
-                                    escaneo.directorios_sin_acceso
-                                ),
-                            );
-                        } else {
-                            show_toast_message(&ui, "No se encontraron cédulas SUA (PDF, ZIP o RAR) en la carpeta.");
-                        }
+                    update_cedulas_ui(ui, &list);
+                    if added > 0 {
+                        show_toast_message(ui, &format!("Se agregaron {} cédulas/archivos encontrados recursivamente.", added));
+                    } else if escaneo.directorios_sin_acceso > 0 {
+                        show_toast_message(
+                            ui,
+                            &format!(
+                                "No se encontraron cédulas SUA (PDF, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s).",
+                                escaneo.directorios_sin_acceso
+                            ),
+                        );
+                    } else {
+                        show_toast_message(ui, "No se encontraron cédulas SUA (PDF, ZIP o RAR) en la carpeta.");
                     }
-                }
-                crate::file_dialog::DialogResult::Cancelado => {}
-                crate::file_dialog::DialogResult::Error(msg) => {
-                    log::warn!("Error al seleccionar carpeta de cédulas: {}", msg);
-                    if let Some(ui) = ui_weak.upgrade() {
-                        show_toast_message(&ui, &msg);
-                    }
-                }
-            }
+                },
+                |_ui, _ruta| {},
+            );
         });
     }
 
@@ -5140,6 +5194,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     &format!("Destino: {} (ID {}), Cliente='{}', RP='{}', Rev='{}'", view_name, view_idx, client_id, rp_id, rev_id),
                 );
 
+                // La intención de "Realizar Reporte" solo sobrevive mientras el usuario está en Revisiones o Clientes/RP
+                if !matches!(view_idx, 2 | 3 | 7) {
+                    navegacion_logic::limpiar_reporte_pendiente();
+                }
+
                 // Validación estricta de deshabilitación:
                 // View 2 (RP) y View 5 (Empleados) requieren cliente seleccionado
                 if (view_idx == 2 || view_idx == 5) && client_id.is_empty() {
@@ -5247,7 +5306,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     if !rev_id.is_empty() {
                         sync_and_load_reporte_data(&ui, &pool_clone, &reporte_session_clone, &rev_id, false);
                     } else {
-                        crate::show_toast_message(&ui, "Selecciona primero una revisión para ver el Reporte de Liquidaciones.");
+                        // Sin revisión: se lleva a Revisiones del registro patronal para elegirla;
+                        // al elegirla (Ir a la Corrección) se abre directo el reporte
+                        navegacion_logic::marcar_reporte_pendiente();
+                        app_data.set_current_view(3);
+                        crate::show_toast_message(&ui, "Elige la revisión cuyo Reporte de Liquidaciones quieres ver.");
                     }
                 }
 
@@ -5320,17 +5383,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             load_registros_patronales_ui(&ui, pool, &client_id);
                         }
                         3 => {
-                            app_data.set_selected_revision_id("".into());
-                            app_data.set_selected_revision_nombre("".into());
-                            app_data.set_selected_revision_folio("".into());
-                            app_data.set_revision_has_cedulas(false);
-                            app_data.set_revision_has_nominas(false);
-                            app_data.set_revision_has_liquidaciones(false);
-                            app_data.set_revision_has_obras(false);
-                            app_data.set_revision_has_all_data(false);
-                            app_data.set_cedulas_access_allowed(false);
-                            app_data.set_reportes_liquidaciones_data_exists(false);
-                            app_data.set_nominas_access_allowed(false);
+                            // La revisión activa se conserva al volver a Revisiones (no se limpia)
                             load_revisiones_ui(&ui, pool, &rp_id);
                         }
                         4 => {
@@ -5457,6 +5510,10 @@ fn main() -> Result<(), slint::PlatformError> {
                             }
                         }
                     }
+                }
+                // Si el usuario pidió "Realizar Reporte" sin revisión, ahora que ya eligió una entra al reporte
+                if navegacion_logic::tomar_reporte_pendiente() {
+                    ui.global::<AppLogic>().invoke_navigate_view(7);
                 }
             }
         });
@@ -6324,13 +6381,27 @@ fn main() -> Result<(), slint::PlatformError> {
                 app_data.set_obra_form_numero_msg("".into());
                 app_data.set_obra_form_clase_val("PRIVADA".into());
                 app_data.set_obra_form_tipo_obra("".into());
-                app_data.set_obra_form_fecha_inicio("".into());
-                app_data.set_obra_form_fecha_fin("".into());
+                // Al crear, las fechas se precargan con el periodo de la revisión activa (editables)
+                let rev_sel = app_data.get_selected_revision_id().to_string();
+                let (periodo_ini, periodo_fin) = app_data
+                    .get_revisiones_list()
+                    .iter()
+                    .find(|r| r.id.as_str() == rev_sel)
+                    .map(|r| (r.periodo_inicio.to_string(), r.periodo_fin.to_string()))
+                    .unwrap_or_default();
+                app_data.set_obra_form_fecha_inicio(navegacion_logic::fecha_o_vacio(&periodo_ini).into());
+                app_data.set_obra_form_fecha_fin(navegacion_logic::fecha_o_vacio(&periodo_fin).into());
                 app_data.set_obra_form_ubicacion("".into());
                 app_data.set_obra_form_superficie("".into());
                 app_data.set_obra_form_monto("".into());
                 app_data.set_obra_form_monto_preview("".into());
-                app_data.set_obra_form_delegacion(app_data.get_selected_rp_delegacion());
+                app_data.set_obra_form_delegacion(
+                    crate::db::entregables::normalizar_delegacion(
+                        &app_data.get_selected_rp_delegacion(),
+                        &app_data.get_selected_rp_subdelegacion(),
+                    )
+                    .into(),
+                );
                 app_data.set_obra_form_subdelegacion(app_data.get_selected_rp_subdelegacion());
                 app_data.set_show_obra_modal(true);
             }
@@ -7796,25 +7867,23 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         app_logic.on_select_cedulas_view_folder(move || {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            match crate::file_dialog::pick_folder(
-                "Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva)",
-            ) {
-                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
+            let Some(ui) = ui_weak.upgrade() else { return; };
+            let ui_para_carga = ui_weak.clone();
+            let session_para_carga = session_clone.clone();
+            crate::explorador_carpeta::abrir_explorador_carpeta(
+                &ui,
+                "Seleccionar Carpeta con Cédulas SUA (PDF, ZIP o RAR)",
+                crate::file_dialog::TipoCarpeta::Cedulas,
+                move |_win, folder_path, _escaneo| {
                     handle_cedulas_upload_and_inspect(
-                        ui_weak.clone(),
-                        session_clone.clone(),
-                        pool_clone.clone(),
+                        ui_para_carga,
+                        session_para_carga,
+                        pool_clone,
                         vec![folder_path],
                     );
-                }
-                crate::file_dialog::DialogResult::Cancelado => {}
-                crate::file_dialog::DialogResult::Error(msg) => {
-                    log::warn!("Error al seleccionar carpeta de cédulas (vista): {}", msg);
-                    if let Some(ui) = ui_weak.upgrade() {
-                        show_toast_message(&ui, &msg);
-                    }
-                }
-            }
+                },
+                |_win, _ruta| {},
+            );
         });
     }
 
@@ -7913,7 +7982,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     }
 
-                    progreso.avanzar(0.50, "Eliminando archivo de bóveda local y RustFS...");
+                    progreso.avanzar(0.50, "Borrando el archivo…");
                     let mut clave_eliminada: Option<String> = None;
                     if let Some(ref pend) = pending_match {
                         // Archivo en staging aún no confirmado: descartarlo directamente
@@ -7966,7 +8035,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     }
 
-                    progreso.avanzar(0.75, "Actualizando historial de archivos en SQLite...");
+                    progreso.avanzar(0.75, "Actualizando el historial de archivos…");
                     if let (Some(pool), Some(id_rp)) = (&pool_to_use, id_rp_uuid) {
                         if let Ok(mut client) = pool.get() {
                             if let Ok(mut tx) = client.transaction() {
@@ -8017,7 +8086,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             show_toast_message(
                                 ui,
                                 &format!(
-                                    "Archivo '{}' eliminado en local. Borrado en RustFS programado en segundo plano.",
+                                    "Archivo '{}' borrado de este equipo. El servidor se actualiza en segundo plano.",
                                     fname
                                 ),
                             );
@@ -8159,7 +8228,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Some(ref pool) = pool_clone {
                         update_global_stats(&ui, pool);
                     }
-                    show_toast_message(&ui, "Vista de cédulas y documentos actualizada desde RustFS y base de datos.");
+                    show_toast_message(&ui, "Cédulas y documentos actualizados.");
                 } else {
                     let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                     if sess.audit_res.is_some() {
@@ -8251,25 +8320,24 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
 
-            match crate::file_dialog::pick_folder(
-                "Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva)",
-            ) {
-                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
-                    app_data.set_cedulas_access_allowed(true);
-                    app_data.set_current_view(6);
+            let ui_para_carga = ui_weak.clone();
+            let session_para_carga = cedulas_session_clone.clone();
+            crate::explorador_carpeta::abrir_explorador_carpeta(
+                &ui,
+                "Seleccionar Carpeta con Cédulas SUA (PDF, ZIP o RAR)",
+                crate::file_dialog::TipoCarpeta::Cedulas,
+                move |win, folder_path, _escaneo| {
+                    win.global::<AppData>().set_cedulas_access_allowed(true);
+                    win.global::<AppData>().set_current_view(6);
                     handle_cedulas_upload_and_inspect(
-                        ui_weak.clone(),
-                        cedulas_session_clone.clone(),
-                        pool_clone.clone(),
+                        ui_para_carga,
+                        session_para_carga,
+                        pool_clone,
                         vec![folder_path],
                     );
-                }
-                crate::file_dialog::DialogResult::Cancelado => {}
-                crate::file_dialog::DialogResult::Error(msg) => {
-                    log::warn!("Error al seleccionar carpeta de cédulas desde revisión: {}", msg);
-                    show_toast_message(&ui, &msg);
-                }
-            }
+                },
+                |_win, _ruta| {},
+            );
         });
     }
 
@@ -8496,6 +8564,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // 57. Callbacks de Reporte Nóminas
     wire_nominas_callbacks(&main_window, db_pool.clone(), nominas_session.clone());
+    // 57a. Callbacks del modal de Papel de trabajo
+    papel_trabajo_view_logic::wire_papel_trabajo_callbacks(&main_window, db_pool.clone());
 
     // 57b. Callbacks de la vista de Carga de Nóminas (máquina de estados)
     crate::nominas_upload_view_logic::wire_nominas_upload_callbacks(
@@ -8519,29 +8589,22 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // La vista de nóminas no depende de una revisión seleccionada (las nóminas
-    // viven en revisiones sintéticas por periodo), así que se habilita siempre
-    // que el reporte tenga datos que mostrar.
+    // La vista de nóminas se habilita en cuanto hay nóminas en el reporte; los datos se cargan al abrirla.
     if let Some(pool_nom) = db_pool.clone() {
         let ui_weak = main_window.as_weak();
-        let sess = nominas_session.clone();
         std::thread::spawn(move || {
             // Se reintenta hasta que el pool tenga una conexión disponible.
             for _ in 0..30 {
-                let tiene = pool_nom
-                    .get()
-                    .ok()
-                    .and_then(|mut client| {
-                        crate::db::nominas_reporte::fetch_nominas_reporte(&mut client, crate::db::nominas_reporte::AlcanceNominas::Todo).ok()
-                    })
-                    .map(|v| !v.is_empty())
-                    .unwrap_or(false);
-
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.global::<AppData>().set_nominas_access_allowed(tiene);
-                    if tiene {
-                        let _ = sync_and_load_nominas_data(&ui, &pool_nom, &sess, None);
-                    }
+                let hay = pool_nom.get().ok().and_then(|mut client| {
+                    client
+                        .query_one("SELECT EXISTS (SELECT 1 FROM reportes_nominas WHERE estado = 'ACTIVO')", &[])
+                        .ok()
+                        .map(|f| f.get::<_, bool>(0))
+                });
+                if let Some(hay) = hay {
+                    let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                        ui.global::<AppData>().set_nominas_access_allowed(hay);
+                    });
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
@@ -8898,16 +8961,15 @@ mod tests_ui {
             empleados_obras_fuera_count: 12,
             archivos_cliente_invalido_count: 0,
             sin_obras_revision_warning: false,
-            periodo_rango_str: "Oct 2023 – Dic 2023".into(),
-            periodo_sub_str: "Bimestres 5 y 6 (3 Periodos Mensuales)".into(),
+            periodo_rango_str: String::new(),
+            periodo_sub_str: String::new(),
             mensuales_count: 21,
-            bimestrales_count: 5,
             sbc_promedio_str: "$584.20 MXN / día".into(),
-            sbc_sub_str: "Coherente con Tabulador de Obra".into(),
+            sbc_sub_str: String::new(),
             sbc_min_str: "Mínimo: $248.93".into(),
             sbc_max_str: "Máximo: $2,593.50".into(),
             ramas_rt_str: "RT: 7.588%".into(),
-            ramas_sub_str: "Prestaciones en Especie y Dinero".into(),
+            ramas_sub_str: String::new(),
             detalle_rows: Vec::new(),
             sumatorias_rows: Vec::new(),
             gran_total_trabajadores: 342,

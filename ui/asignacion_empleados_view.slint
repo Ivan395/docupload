@@ -103,6 +103,51 @@ component AsigBoton inherits Rectangle {
 // Selector de obra: despliega una lista propia con AppData.asig_obras.
 // fijo = true: la acción se dispara al elegir y no conserva la selección.
 // usa_celda = true: lista las opciones de la celda (opciones_celda, con tope) en lugar del catálogo.
+// Días de una obra en un mes. El contador avisa con cada tecla: si se guardara el primer dígito, escribir "13"
+// dejaría 1. Se espera a que termine de escribir (o a que salga del campo) para guardar una sola vez.
+component AsigDias inherits Rectangle {
+    in property <int> dias;
+    in property <int> tope;
+    in property <bool> habilitado: true;
+    callback cambiar(int);
+
+    property <int> pendiente;
+
+    function guardar() {
+        espera.stop();
+        if root.pendiente != root.dias {
+            root.cambiar(root.pendiente);
+            // Si no se pudo guardar, el campo vuelve al valor real; si se guardó, llega con el modelo.
+            campo.value = root.dias;
+        }
+    }
+
+    changed dias => { campo.value = root.dias; }
+
+    campo := SpinBox {
+        width: 100%;
+        height: 100%;
+        enabled: root.habilitado;
+        minimum: Math.min(1, root.tope);
+        maximum: root.tope;
+        value: root.dias;
+        edited(v) => {
+            root.pendiente = v;
+            // restart() no hace nada si el temporizador nunca se inició
+            if espera.running { espera.restart(); } else { espera.start(); }
+        }
+        changed has-focus => {
+            if !self.has-focus && espera.running { root.guardar(); }
+        }
+    }
+
+    espera := Timer {
+        interval: 700ms;
+        running: false;
+        triggered => { root.guardar(); }
+    }
+}
+
 component AsigObraPicker inherits Rectangle {
     in property <[AsigObraOpcion]> opciones: [];
     in property <[AsigObraOpcionCelda]> opciones_celda: [];
@@ -396,14 +441,6 @@ export component AsignacionEmpleadosView inherits FocusScope {
                                 solo_consulta: true;
                                 clicked => { AppLogic.asig_filtrar(5); }
                             }
-                            AsigBoton {
-                                texto: "Asistente de asignación";
-                                icono: @image-url("assets/icons/wand.svg");
-                                tiene_icono: true;
-                                pequeno: true;
-                                variante: 1;
-                                clicked => { AppLogic.asig_asistente_abrir(); }
-                            }
                         }
 
                         Text {
@@ -602,7 +639,7 @@ export component AsignacionEmpleadosView inherits FocusScope {
 
                                 celda_touch := TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { AppLogic.asig_seleccionar_empleado(f.id_empleado); }
+                                    clicked => { AppLogic.asig_seleccionar_mes(f.id_empleado, c.id_reporte); }
                                 }
 
                                 VerticalLayout {
@@ -676,6 +713,13 @@ export component AsignacionEmpleadosView inherits FocusScope {
                             overflow: elide;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                        }
+
+                        if AppData.asig_reporte_sel_id != "" : AsigBoton {
+                            width: 170px;
+                            texto: "Ver todos los meses";
+                            solo_consulta: true;
+                            clicked => { AppLogic.asig_seleccionar_empleado(AppData.asig_empleado_sel_id); }
                         }
 
                         AsigBoton {
@@ -790,14 +834,13 @@ export component AsignacionEmpleadosView inherits FocusScope {
                                             color_idx: ch.color_idx;
                                             alerta: c.inconsistente;
 
-                                            SpinBox {
+                                            AsigDias {
                                                 width: 104px;
                                                 height: 24px;
-                                                enabled: !AppData.revision_solo_lectura && !AppData.asig_procesando;
-                                                minimum: 0;
-                                                maximum: ch.tope;
-                                                value: ch.dias;
-                                                edited(v) => { AppLogic.asig_cambiar_dias(c.id_reporte, ch.id_obra, v); }
+                                                habilitado: !AppData.revision_solo_lectura && !AppData.asig_procesando;
+                                                tope: ch.tope;
+                                                dias: ch.dias;
+                                                cambiar(v) => { AppLogic.asig_cambiar_dias(c.id_reporte, ch.id_obra, v); }
                                             }
 
                                             AsigObraPicker {

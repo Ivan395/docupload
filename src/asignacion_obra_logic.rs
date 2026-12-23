@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::asignacion_view_logic::{etiqueta_mes, planear_quitar};
 use crate::db::asignacion_ops::aplicar_plan_tramos;
-use crate::db::bitacora_reportes::{ultimo_lote_revision, ACCION_DESVINCULAR};
+use crate::db::bitacora_reportes::ACCION_DESVINCULAR;
 use crate::db::prorrateo::dias_efectivos;
 use crate::db::reporte_liquidaciones::{
     add_obra_vinculacion_for_employee, batch_assign_multiple_obras_to_employees,
@@ -284,7 +284,12 @@ pub fn render_asignacion_obra_ui(ui: &MainWindow, state: &ReporteSessionState) {
         return;
     };
 
-    app_data.set_asig_obra_sel_titulo(format!("{} · {}", obra.numero, obra.label).into());
+    let titulo = if obra.label.trim() == obra.numero.trim() {
+        obra.numero.clone()
+    } else {
+        format!("{} · {}", obra.numero, obra.label)
+    };
+    app_data.set_asig_obra_sel_titulo(titulo.into());
 
     let renglones = renglones_de_obra(&state.all_rows, obra.id);
     let ids: HashSet<Uuid> = renglones.iter().map(|r| r.id_reporte).collect();
@@ -328,22 +333,6 @@ fn refrescar_asignacion_obra(ui: &MainWindow, session: &Arc<Mutex<ReporteSession
 /// Obra seleccionada en la UI, como identificador.
 fn obra_id_de_ui(ui: &MainWindow) -> Option<Uuid> {
     Uuid::parse_str(ui.global::<AppData>().get_asig_obra_sel_id().trim()).ok()
-}
-
-/// Actualiza las propiedades de deshacer con el último lote de la revisión.
-fn actualizar_deshacer_obra(ui: &MainWindow, ultimo: Option<(Uuid, String)>) {
-    let app_data = ui.global::<AppData>();
-    match ultimo {
-        Some((_, accion)) => {
-            let hora = chrono::Local::now().format("%H:%M");
-            app_data.set_asig_ultimo_cambio(format!("{accion} · {hora}").into());
-            app_data.set_asig_puede_deshacer(true);
-        }
-        None => {
-            app_data.set_asig_ultimo_cambio(SharedString::default());
-            app_data.set_asig_puede_deshacer(false);
-        }
-    }
 }
 
 /// Ejecuta una acción de BD sobre la revisión activa y luego recarga el reporte.
@@ -393,20 +382,10 @@ fn ejecutar_accion_obra<F>(
         &titulo,
         "Aplicando el cambio en la obra, registrándolo en la bitácora y recalculando el prorrateo.",
         move || match pool_hilo.get() {
-            Err(e) => (Err(format!("conexión a la base de datos: {e}")), None),
-            Ok(mut client) => {
-                let resultado = accion(&mut *client, rev, &instantanea);
-                let deshacer = match ultimo_lote_revision(&mut *client, rev) {
-                    Ok(d) => d,
-                    Err(e) => {
-                        log::error!("Asignación por obra: consulta de bitácora: {e}");
-                        None
-                    }
-                };
-                (resultado, deshacer)
-            }
+            Err(e) => Err(format!("conexión a la base de datos: {e}")),
+            Ok(mut client) => accion(&mut *client, rev, &instantanea),
         },
-        move |ui, (resultado, deshacer): (Result<String, String>, Option<(Uuid, String)>)| {
+        move |ui, resultado: Result<String, String>| {
             let app_data = ui.global::<AppData>();
             app_data.set_asig_procesando(false);
             if resultado.is_ok() {
@@ -416,7 +395,6 @@ fn ejecutar_accion_obra<F>(
                 app_data.set_show_asig_obra_agregar_modal(false);
             }
             sync_and_load_reporte_data(ui, &pool_recarga, &session_recarga, &rev_str, false);
-            actualizar_deshacer_obra(ui, deshacer);
             match resultado {
                 Ok(mensaje) => show_toast_message(ui, &mensaje),
                 Err(e) => {

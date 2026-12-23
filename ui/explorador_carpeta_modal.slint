@@ -202,7 +202,7 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                         }
 
                         Text {
-                            text: "Navega hasta la carpeta con tus nóminas. Se cargarán todos los XML, ZIP y RAR de la carpeta actual y sus subcarpetas.";
+                            text: AppData.explorador_ayuda;
                             font-size: 11.5px;
                             color: #64748b;
                             wrap: word-wrap;
@@ -315,42 +315,6 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                 }
             }
 
-            // Ruta actual completa (sin recortar)
-            Rectangle {
-                border-radius: 6px;
-                background: #f8fafc;
-                border-width: 1px;
-                border-color: #e2e8f0;
-
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: 6px;
-
-                    Text {
-                        text: "Carpeta actual:";
-                        font-size: 11px;
-                        font-weight: 700;
-                        color: #475569;
-                        vertical-alignment: center;
-                    }
-
-                    Text {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: AppData.explorador_ruta_actual != "" ? AppData.explorador_ruta_actual : "(ninguna)";
-                        font-size: 11px;
-                        font-family: "Noto Sans Mono";
-                        font-weight: 600;
-                        color: #0f172a;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
             // Error de ruta o permisos
             if AppData.explorador_error != "" : Rectangle {
                 border-radius: 6px;
@@ -442,7 +406,7 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                             padding-right: 4px;
 
                             Text {
-                                text: "SUBCARPETAS Y ARCHIVOS (XML, ZIP, RAR, PDF)";
+                                text: "SUBCARPETAS Y ARCHIVOS";
                                 font-size: 10px;
                                 font-weight: 800;
                                 color: #64748b;

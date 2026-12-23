@@ -263,6 +263,7 @@ fn pick_nominas_carpeta(
     crate::explorador_carpeta::abrir_explorador_carpeta(
         win,
         "Seleccionar Carpeta con Nóminas (XML, ZIP o RAR)",
+        crate::file_dialog::TipoCarpeta::Nominas,
         move |win, folder_path, escaneo| {
             log::info!(
                 "Escaneo recursivo de nóminas en '{}': {} archivo(s), {} carpeta(s) sin acceso",
@@ -713,13 +714,7 @@ pub fn load_nominas_upload_stats(
                 dias_cedula: fmt_dias(ms.dias_cedula).into(),
                 total_percepciones: fmt_money(ms.total_percepciones).into(),
                 nominas_sin_cedula: ms.nominas_sin_cedula as i32,
-                empleados: ModelRc::new(VecModel::from(ms.empleados.values().map(|emp| crate::EmpleadoMesStatsRow {
-                    nombre: emp.nombre.clone().into(),
-                    nss: emp.nss.clone().into(),
-                    dias_pagados: fmt_dias(emp.dias_pagados).into(),
-                    total_percepciones: fmt_money(emp.total_percepciones).into(),
-                    dias_cedula: fmt_dias(emp.dias_cedula).into(),
-                }).collect::<Vec<_>>())),
+                empleados: ModelRc::new(VecModel::from(empleados_rows_sorted)),
             }
         })
         .collect();
@@ -774,6 +769,7 @@ pub fn load_nominas_upload_stats(
             fecha_inicio_rel_str: crate::nominas_view_logic::fmt_fecha(r.fecha_inicio_relacion_laboral).into(),
             fecha_emision_str: crate::nominas_view_logic::fmt_fecha(r.fecha_emision_cfdi).into(),
             fecha_timbrado_str: crate::nominas_view_logic::fmt_fecha(r.fecha_timbrado).into(),
+            dias_obra_str: "-".into(),
             num_dias_pagados_str: crate::nominas_view_logic::fmt_dias(r.num_dias_pagados).into(),
             dias_cedula_str: if r.dias_cedula > 0.0 {
                 crate::nominas_view_logic::fmt_dias(r.dias_cedula).into()
@@ -1769,17 +1765,17 @@ pub fn wire_nominas_upload_callbacks(
                         }
                         let mut msg = if rustfs_err > 0 {
                             format!(
-                                "Procesamiento completado: {} nómina(s) leída(s), {} descartada(s). RustFS: {} subido(s), {} error(es).",
+                                "Carga terminada: {} nómina(s) leída(s), {} descartada(s). {} archivo(s) guardados; {} no se pudieron guardar.",
                                 r.valid_count, r.invalid_count, rustfs_ok, rustfs_err
                             )
                         } else if rustfs_ok > 0 {
                             format!(
-                                "Procesamiento completado: {} nómina(s) leída(s), {} descartada(s). {} archivo(s) en RustFS.",
+                                "Carga terminada: {} nómina(s) leída(s), {} descartada(s). {} archivo(s) guardados.",
                                 r.valid_count, r.invalid_count, rustfs_ok
                             )
                         } else {
                             format!(
-                                "Procesamiento completado: {} nómina(s) leída(s), {} descartada(s).",
+                                "Carga terminada: {} nómina(s) leída(s), {} descartada(s).",
                                 r.valid_count, r.invalid_count
                             )
                         };
@@ -1966,7 +1962,7 @@ pub fn wire_nominas_upload_callbacks(
             Ok(c) => {
                 d.set_delete_nominas_resumen(
                     format!(
-                        "Registro Patronal {}: {} nómina(s) y {} fila(s) en reportes de nóminas (todas sus revisiones). Se limpiará en local y se sincronizará con PostgreSQL y RustFS en segundo plano.",
+                        "Registro patronal {}: se borrarán {} nómina(s) y {} fila(s) de los reportes de nóminas de todas sus revisiones, en este equipo y en el servidor.",
                         rp_registro, c.nominas, c.reportes
                     )
                     .into(),
@@ -1976,7 +1972,7 @@ pub fn wire_nominas_upload_callbacks(
                 log::warn!("No se pudo contar las nóminas del registro patronal: {}", e);
                 d.set_delete_nominas_resumen(
                     format!(
-                        "No se pudo obtener el conteo exacto; se borrarán todas las nóminas del Registro Patronal {} en local y en segundo plano en PostgreSQL y RustFS.",
+                        "No se pudo contar cuántas hay. Se borrarán todas las nóminas del registro patronal {}, en este equipo y en el servidor.",
                         rp_registro
                     )
                     .into(),
@@ -2025,9 +2021,9 @@ pub fn wire_nominas_upload_callbacks(
         crate::operacion_ui::ejecutar_con_progreso(
             &win,
             "Eliminando nóminas",
-            "Eliminando nóminas en SQLite...",
+            "Borrando nóminas…",
             move |progreso| -> Result<crate::db::ConteoNominasRevision, String> {
-                progreso.avanzar(0.20, "Eliminando nóminas, detalles y CFDIs en SQLite...");
+                progreso.avanzar(0.20, "Borrando nóminas y sus detalles…");
                 let Some(ref pool) = pool_w else {
                     return Err("Sin conexión a la base de datos.".to_string());
                 };
@@ -2045,14 +2041,14 @@ pub fn wire_nominas_upload_callbacks(
                     id_rp
                 );
 
-                progreso.avanzar(0.55, "Limpiando bóveda local y programando borrado en RustFS...");
+                progreso.avanzar(0.55, "Borrando los archivos guardados…");
                 if !rf_cliente.is_empty() && !rf_rp.is_empty() {
                     if let Err(e) = crate::rustfs::eliminar_objetos_rp_categoria(&rf_cliente, &rf_rp, "Nominas") {
                         log::warn!("No se pudieron limpiar objetos de nóminas en bóveda/RustFS: {}", e);
                     }
                 }
 
-                progreso.avanzar(0.85, "Encolando sincronización en segundo plano (PostgreSQL y RustFS)...");
+                progreso.avanzar(0.85, "Preparando el borrado en el servidor…");
                 crate::sync_local::notificar_cambios_locales();
                 progreso.avanzar(1.0, "Limpieza completada.");
                 Ok(conteo)
@@ -2083,7 +2079,7 @@ pub fn wire_nominas_upload_callbacks(
                     show_toast_message(
                         ui,
                         &format!(
-                            "Nóminas eliminadas de SQLite y bóveda local ({} nómina(s), {} reporte(s)). Borrado en PostgreSQL y RustFS en curso en segundo plano.",
+                            "Se borraron {} nómina(s) y {} fila(s) de reporte. El servidor se actualiza en segundo plano.",
                             conteo.nominas, conteo.reportes
                         ),
                     );
@@ -2207,6 +2203,8 @@ mod tests {
             fecha_timbrado: None,
             num_dias_pagados: 15.0,
             dias_cedula: 15.0,
+            dias_obra: None,
+            dias_obra_por_mes: Default::default(),
             total_sueldos: 5000.0,
             total_gravado: 5000.0,
             total_exento: 0.0,

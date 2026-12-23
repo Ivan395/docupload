@@ -12,12 +12,31 @@ use std::sync::Mutex;
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::file_dialog::{escanear_archivos_por_extension, ResultadoEscaneo};
+use crate::file_dialog::{escanear_archivos_por_extension, ResultadoEscaneo, TipoCarpeta};
 use crate::paths::{is_readable_dir, strip_windows_verbatim_prefix};
 use crate::{AppData, AppLogic, EntradaCarpeta, MainWindow};
 
 /// Extensiones que el flujo de nóminas efectivamente carga y procesa.
 pub const EXTENSIONES_CARGABLES: &[&str] = &["xml", "zip", "rar"];
+
+/// Extensiones que el flujo de cédulas efectivamente carga y procesa.
+pub const EXTENSIONES_CEDULAS: &[&str] = &["pdf", "zip", "rar"];
+
+/// Extensiones que se cargan para cada flujo.
+fn extensiones_de(tipo: TipoCarpeta) -> &'static [&'static str] {
+    match tipo {
+        TipoCarpeta::Nominas => EXTENSIONES_CARGABLES,
+        TipoCarpeta::Cedulas => EXTENSIONES_CEDULAS,
+    }
+}
+
+/// Texto del conteo en curso para cada flujo.
+fn texto_contando(tipo: TipoCarpeta) -> &'static str {
+    match tipo {
+        TipoCarpeta::Nominas => "Contando archivos XML, ZIP y RAR en esta carpeta y sus subcarpetas...",
+        TipoCarpeta::Cedulas => "Contando archivos PDF, ZIP y RAR en esta carpeta y sus subcarpetas...",
+    }
+}
 
 /// Entrada visible en el listado del explorador (carpeta o archivo relevante).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,19 +85,27 @@ impl AccesoRapido {
 pub struct ConteoCarpeta {
     pub xml: usize,
     pub comprimidos: usize,
+    pub pdf: usize,
     pub directorios_sin_acceso: usize,
+    pub tipo: TipoCarpeta,
 }
 
 impl ConteoCarpeta {
     pub fn total_cargables(&self) -> usize {
-        self.xml + self.comprimidos
+        self.xml + self.comprimidos + self.pdf
     }
 
     pub fn texto_resumen(&self) -> String {
-        let base = format!(
-            "{} XML, {} ZIP/RAR en esta carpeta y sus subcarpetas",
-            self.xml, self.comprimidos
-        );
+        let base = match self.tipo {
+            TipoCarpeta::Nominas => format!(
+                "{} XML, {} ZIP/RAR en esta carpeta y sus subcarpetas",
+                self.xml, self.comprimidos
+            ),
+            TipoCarpeta::Cedulas => format!(
+                "{} PDF, {} ZIP/RAR en esta carpeta y sus subcarpetas",
+                self.pdf, self.comprimidos
+            ),
+        };
         if self.directorios_sin_acceso > 0 {
             format!(
                 "{} ({} subcarpeta(s) sin acceso)",
@@ -90,15 +117,19 @@ impl ConteoCarpeta {
     }
 
     pub fn motivo_deshabilitado(&self) -> String {
+        let nombres = match self.tipo {
+            TipoCarpeta::Nominas => "XML, ZIP ni RAR",
+            TipoCarpeta::Cedulas => "PDF, ZIP ni RAR",
+        };
         if self.total_cargables() > 0 {
             String::new()
         } else if self.directorios_sin_acceso > 0 {
             format!(
-                "No se encontraron archivos XML, ZIP ni RAR y no se pudo acceder a {} subcarpeta(s) restringida(s).",
-                self.directorios_sin_acceso
+                "No se encontraron archivos {} y no se pudo acceder a {} subcarpeta(s) restringida(s).",
+                nombres, self.directorios_sin_acceso
             )
         } else {
-            "No hay archivos XML, ZIP ni RAR en esta carpeta ni en sus subcarpetas.".to_string()
+            format!("No hay archivos {} en esta carpeta ni en sus subcarpetas.", nombres)
         }
     }
 }
@@ -136,6 +167,11 @@ pub fn ordenar_entradas(entradas: &mut [EntradaLista]) {
 /// Los PDF aparecen marcados con `cargable = false` y la nota `"no se carga"` para que el
 /// usuario distinga de inmediato una carpeta de cédulas de una carpeta de nóminas.
 pub fn listar_carpeta(dir: &Path) -> Result<Vec<EntradaLista>, String> {
+    listar_carpeta_tipo(dir, TipoCarpeta::Nominas)
+}
+
+/// Lista la carpeta mostrando como cargables las extensiones del flujo `tipo`.
+pub fn listar_carpeta_tipo(dir: &Path, tipo: TipoCarpeta) -> Result<Vec<EntradaLista>, String> {
     let dir_limpia = strip_windows_verbatim_prefix(dir);
     if !dir_limpia.exists() {
         return Err(format!("La carpeta '{}' no existe.", dir_limpia.display()));
@@ -209,31 +245,29 @@ pub fn listar_carpeta(dir: &Path) -> Result<Vec<EntradaLista>, String> {
             .unwrap_or_default();
 
         let tam = entrada.metadata().map(|m| formato_tamano(m.len())).ok();
-        match ext.as_str() {
-            "xml" | "zip" | "rar" => {
-                let etiqueta = ext.to_ascii_uppercase();
-                let detalle = match tam {
-                    Some(t) => format!("{} · {}", etiqueta, t),
-                    None => etiqueta,
-                };
-                entradas.push(EntradaLista {
-                    nombre,
-                    ruta,
-                    es_carpeta: false,
-                    cargable: true,
-                    detalle,
-                });
-            }
-            "pdf" => {
-                entradas.push(EntradaLista {
-                    nombre,
-                    ruta,
-                    es_carpeta: false,
-                    cargable: false,
-                    detalle: "PDF · no se carga".to_string(),
-                });
-            }
-            _ => {}
+        let cargable_en_flujo = extensiones_de(tipo).contains(&ext.as_str());
+        if cargable_en_flujo {
+            let etiqueta = ext.to_ascii_uppercase();
+            let detalle = match tam {
+                Some(t) => format!("{} · {}", etiqueta, t),
+                None => etiqueta,
+            };
+            entradas.push(EntradaLista {
+                nombre,
+                ruta,
+                es_carpeta: false,
+                cargable: true,
+                detalle,
+            });
+        } else if ext == "pdf" {
+            // En nóminas los PDF se ven en gris: no se cargan.
+            entradas.push(EntradaLista {
+                nombre,
+                ruta,
+                es_carpeta: false,
+                cargable: false,
+                detalle: "PDF · no se carga".to_string(),
+            });
         }
     }
 
@@ -243,10 +277,15 @@ pub fn listar_carpeta(dir: &Path) -> Result<Vec<EntradaLista>, String> {
 
 /// Calcula el resumen de conteo a partir de un [`ResultadoEscaneo`] ya obtenido.
 pub fn contar_desde_escaneo(escaneo: &ResultadoEscaneo) -> ConteoCarpeta {
+    contar_desde_escaneo_tipo(escaneo, TipoCarpeta::Nominas)
+}
+
+/// Cuenta los archivos de un escaneo según el flujo `tipo`.
+pub fn contar_desde_escaneo_tipo(escaneo: &ResultadoEscaneo, tipo: TipoCarpeta) -> ConteoCarpeta {
     let mut conteo = ConteoCarpeta {
-        xml: 0,
-        comprimidos: 0,
         directorios_sin_acceso: escaneo.directorios_sin_acceso,
+        tipo,
+        ..Default::default()
     };
     for ruta in &escaneo.archivos {
         match ruta
@@ -256,6 +295,7 @@ pub fn contar_desde_escaneo(escaneo: &ResultadoEscaneo) -> ConteoCarpeta {
             .as_deref()
         {
             Some("xml") => conteo.xml += 1,
+            Some("pdf") => conteo.pdf += 1,
             Some("zip") | Some("rar") => conteo.comprimidos += 1,
             _ => {}
         }
@@ -266,8 +306,13 @@ pub fn contar_desde_escaneo(escaneo: &ResultadoEscaneo) -> ConteoCarpeta {
 /// Escanea recursivamente `dir` con [`escanear_archivos_por_extension`] y devuelve
 /// tanto los archivos encontrados como su resumen de conteo.
 pub fn escanear_y_contar_carpeta(dir: &Path) -> (ResultadoEscaneo, ConteoCarpeta) {
-    let escaneo = escanear_archivos_por_extension(dir, EXTENSIONES_CARGABLES);
-    let conteo = contar_desde_escaneo(&escaneo);
+    escanear_y_contar_carpeta_tipo(dir, TipoCarpeta::Nominas)
+}
+
+/// Como [`escanear_y_contar_carpeta`], pero con las extensiones del flujo `tipo`.
+pub fn escanear_y_contar_carpeta_tipo(dir: &Path, tipo: TipoCarpeta) -> (ResultadoEscaneo, ConteoCarpeta) {
+    let escaneo = escanear_archivos_por_extension(dir, extensiones_de(tipo));
+    let conteo = contar_desde_escaneo_tipo(&escaneo, tipo);
     (escaneo, conteo)
 }
 
@@ -458,6 +503,8 @@ type CancelarCallback = Box<dyn FnOnce(&MainWindow, Option<PathBuf>) + Send + 's
 #[derive(Default)]
 struct EstadoExplorador {
     abierto: bool,
+    /// Flujo para el que se abrió el explorador (nóminas o cédulas).
+    tipo: TipoCarpeta,
     ruta_actual: Option<PathBuf>,
     /// Escaneo ya completado para `ruta_actual` y la solicitud vigente (evita reescanear al confirmar).
     escaneo_vigente: Option<(u64, PathBuf, ResultadoEscaneo)>,
@@ -467,6 +514,7 @@ struct EstadoExplorador {
 
 static ESTADO: Mutex<EstadoExplorador> = Mutex::new(EstadoExplorador {
     abierto: false,
+    tipo: TipoCarpeta::Nominas,
     ruta_actual: None,
     escaneo_vigente: None,
     al_confirmar: None,
@@ -477,7 +525,8 @@ static ESTADO: Mutex<EstadoExplorador> = Mutex::new(EstadoExplorador {
 /// en un hilo separado con un número de solicitud nuevo.
 fn navegar_a_carpeta(win: &MainWindow, dir: PathBuf) {
     let dir_limpia = strip_windows_verbatim_prefix(&dir);
-    let entradas = match listar_carpeta(&dir_limpia) {
+    let tipo = ESTADO.lock().map(|st| st.tipo).unwrap_or_default();
+    let entradas = match listar_carpeta_tipo(&dir_limpia, tipo) {
         Ok(e) => e,
         Err(msg) => {
             win.global::<AppData>().set_explorador_error(msg.into());
@@ -502,7 +551,7 @@ fn navegar_a_carpeta(win: &MainWindow, dir: PathBuf) {
     d.set_explorador_entradas(ModelRc::new(VecModel::from(entradas_slint)));
     d.set_explorador_contando(true);
     d.set_explorador_total_cargables(0);
-    d.set_explorador_resumen("Contando archivos XML, ZIP y RAR en esta carpeta y sus subcarpetas...".into());
+    d.set_explorador_resumen(texto_contando(tipo).into());
     d.set_explorador_motivo_deshabilitado("Esperando el conteo de archivos...".into());
 
     let ui_weak = win.as_weak();
@@ -511,7 +560,7 @@ fn navegar_a_carpeta(win: &MainWindow, dir: PathBuf) {
         if SOLICITUD_CONTEO.load(Ordering::SeqCst) != solicitud {
             return;
         }
-        let (escaneo, conteo) = escanear_y_contar_carpeta(&ruta_hilo);
+        let (escaneo, conteo) = escanear_y_contar_carpeta_tipo(&ruta_hilo, tipo);
         if SOLICITUD_CONTEO.load(Ordering::SeqCst) != solicitud {
             return;
         }
@@ -559,11 +608,12 @@ fn navegar_a_carpeta(win: &MainWindow, dir: PathBuf) {
 pub fn abrir_explorador_carpeta(
     win: &MainWindow,
     titulo: &str,
+    tipo: TipoCarpeta,
     al_confirmar: impl FnOnce(&MainWindow, PathBuf, ResultadoEscaneo) + Send + 'static,
     al_cancelar: impl FnOnce(&MainWindow, Option<PathBuf>) + Send + 'static,
 ) {
     let accesos = accesos_rapidos_sistema();
-    let inicio = crate::file_dialog::directorio_inicial()
+    let inicio = crate::file_dialog::directorio_inicial_por_tipo(tipo)
         .or_else(crate::file_dialog::home_dir)
         .or_else(|| accesos.first().map(|a| a.ruta.clone()))
         .or_else(|| std::env::current_dir().ok());
@@ -571,6 +621,7 @@ pub fn abrir_explorador_carpeta(
     SOLICITUD_CONTEO.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut st) = ESTADO.lock() {
         st.abierto = true;
+        st.tipo = tipo;
         st.ruta_actual = inicio.clone();
         st.escaneo_vigente = None;
         st.al_confirmar = Some(Box::new(al_confirmar));
@@ -580,6 +631,17 @@ pub fn abrir_explorador_carpeta(
     let accesos_slint: Vec<EntradaCarpeta> = accesos.iter().map(AccesoRapido::a_slint).collect();
     let d = win.global::<AppData>();
     d.set_explorador_titulo(titulo.into());
+    d.set_explorador_ayuda(
+        match tipo {
+            TipoCarpeta::Nominas => {
+                "Navega hasta la carpeta con tus nóminas. Se cargarán todos los XML, ZIP y RAR de la carpeta actual y sus subcarpetas."
+            }
+            TipoCarpeta::Cedulas => {
+                "Navega hasta la carpeta con tus cédulas. Se cargarán todos los PDF, ZIP y RAR de la carpeta actual y sus subcarpetas."
+            }
+        }
+        .into(),
+    );
     d.set_explorador_accesos(ModelRc::new(VecModel::from(accesos_slint)));
     d.set_explorador_error("".into());
     d.set_show_explorador_carpeta(true);
@@ -593,7 +655,7 @@ pub fn abrir_explorador_carpeta(
             d.set_explorador_entradas(ModelRc::new(VecModel::from(Vec::<EntradaCarpeta>::new())));
             d.set_explorador_contando(false);
             d.set_explorador_total_cargables(0);
-            d.set_explorador_resumen("0 XML, 0 ZIP/RAR en esta carpeta y sus subcarpetas".into());
+            d.set_explorador_resumen(ConteoCarpeta { tipo, ..Default::default() }.texto_resumen().into());
             d.set_explorador_motivo_deshabilitado(
                 "No se detectó una carpeta inicial accesible. Pega una ruta en el campo superior."
                     .into(),
@@ -642,13 +704,14 @@ pub fn wire_callbacks(main_window: &MainWindow) {
         let Some(win) = w.upgrade() else { return };
         let solicitud_actual = SOLICITUD_CONTEO.fetch_add(1, Ordering::SeqCst);
 
-        let (ruta_opt, escaneo_cache, cb_opt) = match ESTADO.lock() {
+        let (ruta_opt, escaneo_cache, cb_opt, tipo) = match ESTADO.lock() {
             Ok(mut st) => {
                 if !st.abierto {
                     return;
                 }
                 st.abierto = false;
                 st.al_cancelar = None;
+                let tipo = st.tipo;
                 let ruta = st.ruta_actual.take();
                 let esc = st.escaneo_vigente.take().and_then(|(seq, p, res)| {
                     if seq == solicitud_actual && ruta.as_deref() == Some(p.as_path()) {
@@ -658,7 +721,7 @@ pub fn wire_callbacks(main_window: &MainWindow) {
                     }
                 });
                 let cb = st.al_confirmar.take();
-                (ruta, esc, cb)
+                (ruta, esc, cb, tipo)
             }
             Err(_) => return,
         };
@@ -667,9 +730,9 @@ pub fn wire_callbacks(main_window: &MainWindow) {
 
         let Some(ruta) = ruta_opt else { return };
         let escaneo = escaneo_cache
-            .unwrap_or_else(|| escanear_archivos_por_extension(&ruta, EXTENSIONES_CARGABLES));
+            .unwrap_or_else(|| escanear_archivos_por_extension(&ruta, extensiones_de(tipo)));
         if !escaneo.archivos.is_empty() {
-            crate::file_dialog::recordar_carpeta(&ruta);
+            crate::file_dialog::recordar_carpeta_por_tipo(tipo, &ruta);
         }
         if let Some(cb) = cb_opt {
             cb(&win, ruta, escaneo);
@@ -864,6 +927,57 @@ mod tests {
         assert_eq!(sin_dup.len(), 2);
         assert_eq!(sin_dup[0].nombre, "Última carpeta usada");
         assert_eq!(sin_dup[1].nombre, "Documentos");
+    }
+
+    /// Carpeta de prueba con archivos de nóminas y de cédulas mezclados (nombres genéricos).
+    fn carpeta_mixta() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        fs::write(tmp.path().join("cedula_marzo.pdf"), b"%PDF").unwrap();
+        fs::write(tmp.path().join("sub").join("cedula_abril.PDF"), b"%PDF").unwrap();
+        fs::write(tmp.path().join("lote.zip"), b"PK").unwrap();
+        fs::write(tmp.path().join("nomina.xml"), b"<cfdi/>").unwrap();
+        tmp
+    }
+
+    #[test]
+    fn carpeta_de_cedulas_cuenta_pdf_y_zip_no_xml() {
+        let tmp = carpeta_mixta();
+        let (_, conteo) = escanear_y_contar_carpeta_tipo(tmp.path(), TipoCarpeta::Cedulas);
+        assert_eq!(conteo.pdf, 2, "PDF de la carpeta y de subcarpetas");
+        assert_eq!(conteo.comprimidos, 1);
+        assert_eq!(conteo.xml, 0, "los XML no son cédulas");
+        assert_eq!(conteo.total_cargables(), 3);
+        assert_eq!(conteo.texto_resumen(), "2 PDF, 1 ZIP/RAR en esta carpeta y sus subcarpetas");
+        assert!(conteo.motivo_deshabilitado().is_empty());
+    }
+
+    #[test]
+    fn carpeta_de_nominas_sigue_contando_xml_y_no_pdf() {
+        let tmp = carpeta_mixta();
+        let (_, conteo) = escanear_y_contar_carpeta(tmp.path());
+        assert_eq!(conteo.xml, 1);
+        assert_eq!(conteo.pdf, 0, "en nóminas los PDF no se cargan");
+        assert_eq!(conteo.comprimidos, 1);
+        assert_eq!(conteo.texto_resumen(), "1 XML, 1 ZIP/RAR en esta carpeta y sus subcarpetas");
+    }
+
+    #[test]
+    fn listado_de_cedulas_marca_pdf_cargable_y_oculta_xml() {
+        let tmp = carpeta_mixta();
+        let entradas = listar_carpeta_tipo(tmp.path(), TipoCarpeta::Cedulas).expect("listado");
+        let pdf = entradas.iter().find(|e| e.nombre == "cedula_marzo.pdf").expect("pdf listado");
+        assert!(pdf.cargable, "en cédulas el PDF sí se carga");
+        assert!(entradas.iter().all(|e| e.nombre != "nomina.xml"), "el XML no aparece en cédulas");
+    }
+
+    #[test]
+    fn motivo_y_resumen_vacio_nombran_los_archivos_de_cada_flujo() {
+        let vacio_nominas = ConteoCarpeta { tipo: TipoCarpeta::Nominas, ..Default::default() };
+        let vacio_cedulas = ConteoCarpeta { tipo: TipoCarpeta::Cedulas, ..Default::default() };
+        assert!(vacio_nominas.motivo_deshabilitado().contains("XML"));
+        assert!(vacio_cedulas.motivo_deshabilitado().contains("PDF"));
+        assert_eq!(vacio_cedulas.texto_resumen(), "0 PDF, 0 ZIP/RAR en esta carpeta y sus subcarpetas");
     }
 
     #[test]
