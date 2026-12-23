@@ -1069,7 +1069,10 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     }
 
                     Text {
-                        text: "Reporte de Liquidaciones y Prorrateo por Obra";
+                        // Título con la revisión activa (folio y nombre) para saber qué reporte se está viendo
+                        text: "Reporte de Liquidaciones y Prorrateo por Obra"
+                            + (AppData.selected_revision_folio != "" ? "  ·  Folio " + AppData.selected_revision_folio : "")
+                            + (AppData.selected_revision_nombre != "" ? "  ·  " + AppData.selected_revision_nombre : "");
                         font-size: 22px;
                         font-weight: 800;
                         color: #0f172a;
@@ -7764,11 +7767,13 @@ export component ReporteLiquidacionesView inherits FocusScope {
             HorizontalLayout {
                 alignment: end;
                 spacing: 10px;
+                // Todos los botones en la misma línea superior (las leyendas quedan debajo)
+                cross-axis-alignment: start;
 
                 Rectangle {
                     width: 110px;
                     height: 38px;
-                    cross-axis-self-alignment: center;
+                    cross-axis-self-alignment: start;
                     border-radius: 6px;
                     background: btn_ent_cancelar.has-hover ? #e2e8f0 : #f1f5f9;
                     Text {
@@ -7787,7 +7792,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                 Rectangle {
                     height: 38px;
-                    cross-axis-self-alignment: center;
+                    cross-axis-self-alignment: start;
                     // Casilla de estado: marcada (azul) o vacía (gris) según el filtro
                     HorizontalLayout {
                         padding: 8px;

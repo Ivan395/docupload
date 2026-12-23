@@ -2586,7 +2586,18 @@ pub fn wire_reporte_liquidaciones_callbacks(
                         "Validación",
                         "No hay revisión seleccionada",
                     );
-                    crate::show_toast_message(&ui, "Selecciona primero una revisión para ver el Reporte de Liquidaciones.");
+                    // Sin revisión: se ofrece elegirla desde Revisiones (o Clientes si no hay Registro Patronal)
+                    // y al elegirla se abre el reporte (ver navegacion_logic)
+                    let rp_id = app_data.get_selected_rp_id().to_string();
+                    if rp_id.trim().is_empty() {
+                        let cliente_id = app_data.get_selected_cliente_id().to_string();
+                        app_data.set_current_view(if cliente_id.trim().is_empty() { 1 } else { 2 });
+                        crate::show_toast_message(&ui, "Selecciona un Registro Patronal y una revisión para ver el Reporte de Liquidaciones.");
+                    } else {
+                        crate::navegacion_logic::marcar_reporte_pendiente();
+                        app_data.set_current_view(3);
+                        crate::show_toast_message(&ui, "Elige la revisión cuyo Reporte de Liquidaciones quieres ver.");
+                    }
                     return;
                 }
                 app_data.set_reporte_liquidaciones_access_allowed(true);
