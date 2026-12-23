@@ -207,7 +207,7 @@ pub fn sincronizar_bd_rapida(rutas: &RutasPerfil, fuente: &mut dyn FuenteContras
             if inicio::es_local(&base).await? {
                 return Err(Error::otro("La base local aún no se ha unido al servidor central."));
             }
-            let pg = remoto::conectar_pg(&cfg, &cred).await?;
+            let pg = remoto::conectar_pg_paciente(&cfg, &cred).await?;
             let res = crate::sync::sincronizar_solo_bd(&base, &pg).await;
             remoto::cerrar_pg(&pg).await;
             res
@@ -439,7 +439,7 @@ fn ciclo_con(
         };
         let r = async {
             let local = inicio::es_local(&base).await?;
-            let pg = remoto::conectar_pg(&cfg, &cred).await?;
+            let pg = remoto::conectar_pg_paciente(&cfg, &cred).await?;
             let almacen = Arc::new(AlmacenS3::new(&cfg)?);
             let boveda = Boveda::new(rutas.boveda(), &dek);
             let r = if local {

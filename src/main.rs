@@ -398,7 +398,8 @@ pub fn show_toast_message(ui: &MainWindow, message: &str) {
         // Los avisos largos necesitan más tiempo de lectura (tope de 10 s)
         std::time::Duration::from_millis((message.chars().count() as u64 * 80).clamp(4500, 10_000))
     } else {
-        std::time::Duration::from_millis(3000)
+        // «Guardado en <ruta>» también necesita tiempo para leerse
+        std::time::Duration::from_millis((message.chars().count() as u64 * 60).clamp(3000, 8_000))
     };
 
     // El temporizador de un aviso no debe cerrar al que lo reemplazó

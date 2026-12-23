@@ -239,6 +239,8 @@ export component Corp02Modal inherits ModalOverlay {
                     // ═══ PASO 1: Diferencias pagadas ═══
                     if AppData.corp02_paso == 0 : VerticalLayout {
                         spacing: 12px;
+                        // Sin archivos cargados sobra alto: que quede abajo y no estire la tabla ni los recuadros
+                        alignment: start;
 
                         Rectangle {
                             background: #f8fafc;
@@ -692,8 +694,10 @@ export component Corp02Modal inherits ModalOverlay {
                                 HorizontalLayout {
                                     spacing: 10px;
 
+                                    // Al inicio: un error en los campos vecinos no debe bajar los botones.
                                     VerticalLayout {
                                         spacing: 4px;
+                                        alignment: start;
                                         Text {
                                             text: "Modalidad";
                                             font-size: 10px;

@@ -195,7 +195,7 @@ fn construir_document_xml(datos: &DatosCorp02, meta: &ReporteFinalHeaderMeta) ->
     let folio = valor_o_respaldo(&datos.folio, &meta.revision_folio);
     let representante = valor_o_respaldo(&datos.representante, &meta.representante_legal);
     let lugar = valor_o_respaldo(&datos.lugar, "");
-    let domicilio = datos.fiscal.en_linea();
+    let domicilio = datos.fiscal.en_mayusculas().en_linea();
 
     let fecha_linea = match (lugar.is_empty(), datos.fecha) {
         (false, Some(f)) => format!(
@@ -352,7 +352,7 @@ mod tests {
                 calle: "CALLE PRUEBA".into(),
                 num_ext: "126".into(),
                 num_int: String::new(),
-                colonia: "CENTRO".into(),
+                colonia: "Centro".into(),
                 municipio: "SALTILLO".into(),
                 localidad: "SALTILLO".into(),
                 entidad: "COAHUILA".into(),
@@ -390,6 +390,7 @@ mod tests {
         assert!(documento.contains("EMPRESA &amp; PRUEBA &lt;A&gt; SA DE CV"));
         assert!(documento.contains("Delegación Estatal en Coahuila"));
         assert!(documento.contains("Subdelegación Saltillo"));
+        assert!(documento.contains("CENTRO") && !documento.contains("Centro"));
         assert!(documento.contains("Oficina de Corrección Patronal"));
         assert!(documento.contains("mencionarles"));
         assert!(documento.contains("Cédulas de corrección"));

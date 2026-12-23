@@ -17,7 +17,7 @@ export component CedulaCuotasView inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 12px;
-                    alignment: center;
+                    alignment: start;
 
                     Rectangle {
                         height: 34px;
@@ -1093,10 +1093,12 @@ export component CedulaCuotasView inherits Rectangle {
 
                         VerticalLayout {
                             padding: 16px;
+                            alignment: start;
                             spacing: 8px;
 
                             HorizontalLayout {
                                 alignment: space-between;
+                                spacing: 8px;
                                 Text { vertical-alignment: center; text: "RAMAS DE CUOTAS DETECTADAS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
                                 Text { vertical-alignment: center; text: "🏛"; font-size: 14px; color: #7c3aed; }
                             }
@@ -1234,7 +1236,6 @@ export component CedulaCuotasView inherits Rectangle {
                                         padding-left: 10px;
                                         padding-right: 10px;
                                         spacing: 8px;
-                                        alignment: center;
 
                                         Text { text: "🔍"; font-size: 12px; vertical-alignment: center; }
                                         Rectangle {

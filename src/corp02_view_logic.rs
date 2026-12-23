@@ -36,6 +36,8 @@ use crate::papel_trabajo_view_logic::{parsear_factor_integracion, parsear_sdi_pr
 use crate::temporales;
 use crate::{AppData, AppLogic, Corp02MesFila, MainWindow};
 
+/// Aviso bajo la base omitida cuando falta el SDI propuesto con el que se calcula.
+const NOTA_SIN_SDI: &str = "Captura el SDI propuesto en «Papel de trabajo» para calcularla";
 const FILTRO_WORD: (&str, &[&str]) = ("Documento de Word (*.docx)", &["docx"]);
 const FILTROS_PDF: [FiltroArchivo<'static>; 1] = [FiltroArchivo {
     nombre: "Archivos PDF (*.pdf)",
@@ -302,13 +304,32 @@ fn leer_datos_de_ui(win: &MainWindow, st: &Corp02SessionState) -> DatosCorp02 {
     }
 }
 
+/// Forma mínima de un correo: algo antes de una sola «@» y un dominio con punto, sin espacios.
+fn correo_valido(texto: &str) -> bool {
+    let t = texto.trim();
+    let Some((usuario, dominio)) = t.split_once('@') else { return false };
+    !usuario.is_empty()
+        && !t.contains(char::is_whitespace)
+        && !dominio.contains('@')
+        && dominio.contains('.')
+        && dominio.split('.').all(|parte| !parte.is_empty())
+}
+
+/// Código postal obligatorio y de cinco dígitos.
+fn exigir_cp(e: &mut ErroresFormulario, campo: &str, valor: &str, etiqueta: &str) {
+    let v = valor.trim();
+    if e.requerido(campo, valor, etiqueta) && !(v.len() == 5 && v.bytes().all(|b| b.is_ascii_digit())) {
+        e.agregar(campo, "El código postal lleva 5 dígitos.");
+    }
+}
+
 fn validar_campos(datos: &DatosCorp02, trabajadores_txt: &str, fecha_txt: &str, incluir_centro: bool) -> ErroresFormulario {
     let mut e = ErroresFormulario::new();
     e.requerido("corp02_fiscal_calle", &datos.fiscal.calle, "La calle del domicilio fiscal");
     e.requerido("corp02_fiscal_colonia", &datos.fiscal.colonia, "La colonia del domicilio fiscal");
     e.requerido("corp02_fiscal_municipio", &datos.fiscal.municipio, "El municipio del domicilio fiscal");
     e.requerido("corp02_fiscal_entidad", &datos.fiscal.entidad, "La entidad del domicilio fiscal");
-    e.requerido("corp02_fiscal_cp", &datos.fiscal.cp, "El código postal del domicilio fiscal");
+    exigir_cp(&mut e, "corp02_fiscal_cp", &datos.fiscal.cp, "El código postal del domicilio fiscal");
     e.requerido("corp02_lugar", &datos.lugar, "El lugar");
 
     if fecha_txt.trim().is_empty() {
@@ -319,7 +340,9 @@ fn validar_campos(datos: &DatosCorp02, trabajadores_txt: &str, fecha_txt: &str, 
 
     if incluir_centro {
         e.requerido("corp02_telefono", &datos.telefono, "El teléfono");
-        e.requerido("corp02_correo", &datos.correo, "El correo electrónico");
+        if e.requerido("corp02_correo", &datos.correo, "El correo electrónico") && !correo_valido(&datos.correo) {
+            e.agregar("corp02_correo", "Escribe un correo válido, por ejemplo nombre@empresa.com.");
+        }
         match trabajadores_txt.trim().parse::<u32>() {
             Ok(n) if n > 0 => {}
             _ => e.agregar(
@@ -331,7 +354,7 @@ fn validar_campos(datos: &DatosCorp02, trabajadores_txt: &str, fecha_txt: &str, 
         e.requerido("corp02_centro_colonia", &datos.centro.colonia, "La colonia del centro de trabajo");
         e.requerido("corp02_centro_municipio", &datos.centro.municipio, "El municipio del centro de trabajo");
         e.requerido("corp02_centro_entidad", &datos.centro.entidad, "La entidad del centro de trabajo");
-        e.requerido("corp02_centro_cp", &datos.centro.cp, "El código postal del centro de trabajo");
+        exigir_cp(&mut e, "corp02_centro_cp", &datos.centro.cp, "El código postal del centro de trabajo");
     }
 
     e
@@ -622,14 +645,15 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         let nota = if sdi > 0.0 {
                             format!("Con SDI recordado: {}", fmt_money(sdi))
                         } else {
-                            "Sin SDI propuesto recordado".to_string()
+                            "Sin aumento de SDI propuesto".to_string()
                         };
                         (sdi, fac, nota)
                     }
-                    None => (0.0, FACTOR_INTEGRACION_MINIMO, "Sin SDI propuesto recordado".to_string()),
+                    None => (0.0, FACTOR_INTEGRACION_MINIMO, NOTA_SIN_SDI.to_string()),
                 };
 
-                let base_omitida = if liquidaciones.is_empty() {
+                // Sin papel de trabajo capturado la base saldría casi en cero y parecería un resultado válido.
+                let base_omitida = if liquidaciones.is_empty() || sdi_guardado.is_none() {
                     None
                 } else {
                     let alcance = AlcanceNominas::Revision(id_rev);
@@ -1073,6 +1097,21 @@ mod tests {
         assert_eq!(d2.trabajadores, 7);
         assert!(!d2.espontanea);
         assert_eq!(d2.fecha, NaiveDate::from_ymd_opt(2026, 12, 5));
+    }
+
+    #[test]
+    fn correo_y_codigo_postal_se_validan() {
+        for bueno in ["nombre@empresa.com", " a.b@sub.empresa.com.mx "] {
+            assert!(correo_valido(bueno), "{bueno}");
+        }
+        for malo in ["prueba", "@empresa.com", "a@empresa", "a@@empresa.com", "a b@empresa.com", "a@empresa.", "a@b@c.com"] {
+            assert!(!correo_valido(malo), "{malo}");
+        }
+        for (cp, ok) in [("25000", true), (" 25000 ", true), ("2500", false), ("2500A", false), ("", false)] {
+            let mut e = ErroresFormulario::new();
+            exigir_cp(&mut e, "cp", cp, "El código postal");
+            assert_eq!(!e.tiene("cp"), ok, "{cp:?}");
+        }
     }
 
     #[test]
