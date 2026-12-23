@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 use crate::db::bitacora_reportes::{deshacer_lote, ultimo_lote_revision};
 use crate::db::asignacion_ops::revertir_reportes_empleado;
+use crate::db::calendario_obra::cargar_calendario;
+use crate::db::nominas_reporte::AlcanceNominas;
 use crate::db::reporte_liquidaciones::{
     add_obra_vinculacion_for_employee, batch_assign_multiple_obras_to_employees,
     batch_save_reporte_row_updates, EmployeeMovement, ObraOptionDb,
@@ -411,7 +413,7 @@ pub fn resumen_avance(m: &MatrizAsignacion) -> ResumenAvance {
 pub fn texto_escenario(r: &ResumenAvance) -> String {
     match r.escenario {
         Escenario::TodosVinculados => format!(
-            "La cédula ya trae obra para casi todos: revisa las {} inconsistencias y exporta.",
+            "Casi todos tienen obra: revisa las {} inconsistencias y exporta.",
             r.inconsistencias
         ),
         Escenario::Algunos => format!(
@@ -646,7 +648,15 @@ pub fn render_asignacion_ui(ui: &MainWindow, state: &ReporteSessionState) {
     let detalle: Vec<AsigCelda> = match fila_sel {
         Some(f) => {
             app_data.set_asig_empleado_sel_nombre(f.nombre.clone().into());
-            f.celdas.iter().flatten().map(celda_slint).collect()
+            let reporte = Uuid::parse_str(&app_data.get_asig_reporte_sel_id()).ok();
+            let tocado: Vec<AsigCelda> =
+                f.celdas.iter().flatten().filter(|c| Some(c.id_reporte) == reporte).map(celda_slint).collect();
+            if tocado.is_empty() {
+                app_data.set_asig_reporte_sel_id(SharedString::default());
+                f.celdas.iter().flatten().map(celda_slint).collect()
+            } else {
+                tocado
+            }
         }
         None => {
             // La selección ya no existe en el reporte: se limpia.
@@ -902,6 +912,37 @@ fn celda_de_reporte(st: &ReporteSessionState, rep_id: Uuid) -> Option<CeldaMes> 
     Some(construir_celda(rep_id, &grupo, &st.obras_options))
 }
 
+/// Aviso si, después del cambio, el trabajador queda con días en dos obras de revisiones distintas ese mes.
+/// Es informativo: no impide guardar.
+fn aviso_traslape(client: &mut Client, rev: Uuid, rep_id: Uuid) -> String {
+    let consulta = client
+        .query_one("SELECT id_empleado, anio_periodo, mes_periodo_int FROM reportes_liquidaciones WHERE id = $1", &[&rep_id])
+        .map_err(|e| e.to_string())
+        .and_then(|f| {
+            let (emp, anio, mes): (Uuid, i32, i32) = (f.get(0), f.get(1), f.get(2));
+            cargar_calendario(client, AlcanceNominas::Revision(rev)).map(|c| (emp, anio, mes, c))
+        });
+    match consulta {
+        Ok((emp, anio, mes, cal)) => {
+            let dias: i32 = cal
+                .traslapes
+                .iter()
+                .filter(|t| t.id_empleado == emp && t.anio == anio && t.mes as i32 == mes)
+                .map(|t| t.dias)
+                .sum();
+            if dias > 0 {
+                format!(" Atención: {dias} de esos días ya los tiene en otra obra de este registro patronal.")
+            } else {
+                String::new()
+            }
+        }
+        Err(e) => {
+            log::warn!("Revisión de días en otras obras: {e}");
+            String::new()
+        }
+    }
+}
+
 /// Rechaza cambiar los días de una obra por encima de su tope en el mes.
 fn validar_tope_cambio_dias(st: &ReporteSessionState, rep_id: Uuid, obra_id: Uuid, dias: i32) -> Result<(), String> {
     let Some(celda) = celda_de_reporte(st, rep_id) else {
@@ -966,6 +1007,20 @@ pub fn wire_asignacion_callbacks(
         app_logic.on_asig_seleccionar_empleado(move |id| {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.global::<AppData>().set_asig_empleado_sel_id(id);
+                ui.global::<AppData>().set_asig_reporte_sel_id(SharedString::default());
+                refrescar_asignacion(&ui, &session);
+            }
+        });
+    }
+
+    // Tocar un mes de la matriz: el panel muestra solo ese mes.
+    {
+        let ui_weak = main_window.as_weak();
+        let session = session.clone();
+        app_logic.on_asig_seleccionar_mes(move |empleado, reporte| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.global::<AppData>().set_asig_empleado_sel_id(empleado);
+                ui.global::<AppData>().set_asig_reporte_sel_id(reporte);
                 refrescar_asignacion(&ui, &session);
             }
         });
@@ -1017,7 +1072,7 @@ pub fn wire_asignacion_callbacks(
                         None,
                     )?;
                 }
-                Ok(format!("Obra vinculada con {dias} días."))
+                Ok(format!("Obra agregada con {dias} días.{}", aviso_traslape(client, rev, rep_id)))
             });
         });
     }
@@ -1088,7 +1143,7 @@ pub fn wire_asignacion_callbacks(
                 show_toast_message(&ui, &e);
                 return;
             }
-            ejecutar_accion(&ui, &pool, &session, "cambiar los días de la obra", move |client, _rev, st| {
+            ejecutar_accion(&ui, &pool, &session, "cambiar los días de la obra", move |client, rev, st| {
                 let tramos: Vec<&ReporteLiquidacionRowDb> = st
                     .all_rows
                     .iter()
@@ -1102,11 +1157,7 @@ pub fn wire_asignacion_callbacks(
                     &borrar,
                     &guardar,
                 )?;
-                Ok(format!(
-                    "Días de obra fijados en {dias}; {} tramo(s) actualizados, {} tramo(s) hermanos eliminados.",
-                    guardar.len(),
-                    borrar.len()
-                ))
+                Ok(format!("Días de obra: {dias}.{}", aviso_traslape(client, rev, rep_id)))
             });
         });
     }

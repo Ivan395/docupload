@@ -875,6 +875,7 @@ export global AppData {
     in-out property <float> asig_porcentaje: 0.0; // 0..100
     in-out property <string> asig_escenario_texto: "";
     in-out property <string> asig_empleado_sel_id: "";
+    in-out property <string> asig_reporte_sel_id: ""; // mes tocado en la matriz; vacío = todos los meses
     in-out property <string> asig_empleado_sel_nombre: "";
     in-out property <[AsigCelda]> asig_detalle: []; // celdas existentes del empleado seleccionado
     in-out property <bool> asig_puede_deshacer: false;
@@ -1955,6 +1956,7 @@ export global AppLogic {
     // Asignación por empleado
     callback asig_buscar(string);
     callback asig_filtrar(int);
+    callback asig_seleccionar_mes(string, string);            // id_empleado, id_reporte
     callback asig_seleccionar_empleado(string);               // id_empleado
     callback asig_vincular(string, string, int);               // id_reporte, id_obra, dias
     callback asig_reemplazar(string, string, string);          // id_reporte, id_obra_actual, id_obra_nueva

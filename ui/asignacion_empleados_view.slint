@@ -396,14 +396,6 @@ export component AsignacionEmpleadosView inherits FocusScope {
                                 solo_consulta: true;
                                 clicked => { AppLogic.asig_filtrar(5); }
                             }
-                            AsigBoton {
-                                texto: "Asistente de asignación";
-                                icono: @image-url("assets/icons/wand.svg");
-                                tiene_icono: true;
-                                pequeno: true;
-                                variante: 1;
-                                clicked => { AppLogic.asig_asistente_abrir(); }
-                            }
                         }
 
                         Text {
@@ -602,7 +594,7 @@ export component AsignacionEmpleadosView inherits FocusScope {
 
                                 celda_touch := TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { AppLogic.asig_seleccionar_empleado(f.id_empleado); }
+                                    clicked => { AppLogic.asig_seleccionar_mes(f.id_empleado, c.id_reporte); }
                                 }
 
                                 VerticalLayout {
@@ -676,6 +668,13 @@ export component AsignacionEmpleadosView inherits FocusScope {
                             overflow: elide;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                        }
+
+                        if AppData.asig_reporte_sel_id != "" : AsigBoton {
+                            width: 170px;
+                            texto: "Ver todos los meses";
+                            solo_consulta: true;
+                            clicked => { AppLogic.asig_seleccionar_empleado(AppData.asig_empleado_sel_id); }
                         }
 
                         AsigBoton {
