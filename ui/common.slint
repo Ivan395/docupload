@@ -154,3 +154,107 @@ export component ClickableFileItem inherits Rectangle {
         }
     }
 }
+
+// Buscador de un solo marco con icono de lupa, foco visible y atajos/texto de ayuda
+export component Buscador inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <length> font-size: 13px;
+    in property <bool> has-error: false;
+    in property <bool> activo: false;
+    in property <string> atajo: "";
+    callback edited(string);
+    public function select-all() {
+        entrada.select-all();
+    }
+    forward-focus: entrada;
+
+    height: 38px;
+    border-radius: 6px;
+    background: #ffffff;
+    border-width: root.has-error || entrada.has-focus || root.activo ? 1.5px : 1px;
+    border-color: root.has-error ? #dc2626 : (entrada.has-focus || root.activo ? #2563eb : #cbd5e1);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Image {
+            cross-axis-self-alignment: center;
+            source: @image-url("assets/icons/search.svg");
+            colorize: entrada.has-focus ? #2563eb : #64748b;
+            width: 14px;
+            height: 14px;
+        }
+
+        ContextMenuArea {
+            horizontal-stretch: 1;
+            min-width: 0px;
+
+            Menu {
+                MenuItem { title: "Cortar"; activated => { entrada.cut(); } }
+                MenuItem { title: "Copiar"; activated => { entrada.copy(); } }
+                MenuItem { title: "Pegar"; activated => { entrada.paste(); } }
+                MenuItem { title: "Seleccionar todo"; activated => { entrada.select-all(); } }
+            }
+
+            Rectangle {
+                clip: true;
+
+                Text {
+                    visible: entrada.text == "";
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.placeholder-text;
+                    font-size: root.font-size;
+                    color: #94a3b8;
+                    vertical-alignment: center;
+                }
+
+                // Con un texto más largo que el campo, se recorre para que el cursor quede a la vista
+                entrada := TextInput {
+                    property <length> recorrido;
+                    x: min(0px, max(parent.width - self.width, self.recorrido));
+                    width: max(parent.width, self.preferred-width + self.text-cursor-width);
+                    height: parent.height;
+                    text <=> root.text;
+                    cursor-position-changed(pos) => {
+                        if (pos.x + self.recorrido < 0px) {
+                            self.recorrido = -pos.x;
+                        } else if (pos.x + self.recorrido > parent.width - self.text-cursor-width) {
+                            self.recorrido = parent.width - pos.x - self.text-cursor-width;
+                        }
+                    }
+                    font-size: root.font-size;
+                    color: #0f172a;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => {
+                        root.edited(self.text);
+                    }
+                }
+            }
+        }
+
+        if root.atajo != "" : Rectangle {
+            height: 18px;
+            cross-axis-self-alignment: center;
+            border-radius: 3px;
+            background: #f1f5f9;
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                Text {
+                    text: root.atajo;
+                    font-size: 9px;
+                    font-weight: 700;
+                    color: #94a3b8;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        @children
+    }
+}

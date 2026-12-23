@@ -30,7 +30,7 @@ import { ContrasenaModal } from "contrasena_modal.slint";
 import { CargaAdvertenciasModal } from "carga_advertencias_modal.slint";
 import { DuplicadosModal, AvisoDuplicados } from "duplicados_modal.slint";
 import { ColaboracionModal, SolicitarPermisoModal, CompartirRevisionModal, ConcederPermisoModal } from "colaboracion_modal.slint";
-export { AppData, AppLogic, DateHelper, DateDmy, FileItemData, UnprocessedItemData, MismatchDetailItem, ProcessingSummary, ClienteCardData, RegistroPatronalData, EmpleadoData, RevisionData, FaseUi, FaseHistorialUi, EntradaCarpeta, RegistroObraData, CedulaFileItem, CedulaDetalleRow, CedulaSumatoriaRow, ReporteObraItem, ReporteLiquidacionRow, CalendarDayCell, CalendarHolidayItem, CalendarRevisionItem } from "models.slint";
+export { AppData, AppLogic, DateHelper, DateDmy, FileItemData, UnprocessedItemData, MismatchDetailItem, ProcessingSummary, ClienteCardData, RegistroPatronalData, EmpleadoData, RevisionData, FaseUi, FaseHistorialUi, EntradaCarpeta, RegistroObraData, CedulaFileItem, CedulaDetalleRow, CedulaSumatoriaRow, ReporteObraItem, ReporteLiquidacionRow, CalendarDayCell, CalendarHolidayItem, CalendarRevisionItem, Corp02MesFila } from "models.slint";
 import { AppData, AppLogic } from "models.slint";
 import { ExploradorCarpetaModal } from "explorador_carpeta_modal.slint";
 import { OperacionEnCursoOverlay } from "operacion_overlay.slint";
@@ -136,6 +136,7 @@ export component MainWindow inherits Window {
             || AppData.nominas_show_edit_modal
             || AppData.nominas_show_faltantes_modal
             || AppData.papel_trabajo_mostrar
+            || AppData.corp02_mostrar
             || AppData.show_system_error_modal;
     // Los atajos tampoco actúan con una operación en curso
     out property <bool> atajos_activos: !root.modal_abierto && !AppData.operacion_en_curso;

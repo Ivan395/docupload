@@ -77,6 +77,11 @@ mod operacion_ui;
 mod papel_trabajo;
 mod papel_trabajo_excel;
 mod papel_trabajo_view_logic;
+pub mod cuotas_diferencias;
+pub mod corp02;
+pub mod corp02_excel;
+pub mod corp02_escrito;
+mod corp02_view_logic;
 pub mod sat;
 pub mod sua_export;
 pub mod paths;
@@ -1907,7 +1912,7 @@ fn render_cedulas_details_page_ui(ui: &MainWindow, state: &CedulasViewState) {
                 registro_patronal: r.registro_patronal.clone().into(),
                 registro_obra: r.registro_obra.clone().into(),
                 nss: r.nss.clone().into(),
-                rfc_curp: r.rfc_curp.clone().into(),
+                rfc_curp: r.rfc_curp.replace(" / ", "\n").into(),
                 nombre_trabajador: r.nombre_trabajador.clone().into(),
                 dias: r.dias,
                 sdi_str: r.sdi_str.clone().into(),
@@ -8566,6 +8571,8 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_nominas_callbacks(&main_window, db_pool.clone(), nominas_session.clone());
     // 57a. Callbacks del modal de Papel de trabajo
     papel_trabajo_view_logic::wire_papel_trabajo_callbacks(&main_window, db_pool.clone());
+    // 57a2. Callbacks del modal de Cuotas y CORP-02
+    corp02_view_logic::wire_corp02_callbacks(&main_window, db_pool.clone());
 
     // 57b. Callbacks de la vista de Carga de Nóminas (máquina de estados)
     crate::nominas_upload_view_logic::wire_nominas_upload_callbacks(

@@ -1172,6 +1172,30 @@ pub fn process_and_audit_cedulas(
     Ok((audit_res, valid_businesses, mismatch_report))
 }
 
+/// Prima de riesgo de trabajo de la cédula del periodo más reciente; «RT: N/D» si no hay prima.
+fn format_prima_rt(valid_businesses: &[Business]) -> String {
+    valid_businesses
+        .iter()
+        .filter_map(|b| {
+            let prima = b
+                .prima
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.parse::<f64>().is_ok_and(|p| p > 0.0))?;
+            let periodo = b
+                .employees
+                .iter()
+                .filter_map(crate::db::cedulas::resolve_periodo_cedula)
+                .map(|(mes, anio)| (anio, mes))
+                .max()
+                .unwrap_or((0, 0));
+            Some((periodo, prima))
+        })
+        .max_by_key(|(periodo, _)| *periodo)
+        .map(|(_, prima)| format!("RT: {}%", prima))
+        .unwrap_or_else(|| "RT: N/D".to_string())
+}
+
 pub fn build_cedulas_audit_from_businesses(
     valid_businesses: &[Business],
     revision_obras_registered: &HashSet<String>,
@@ -1485,10 +1509,7 @@ pub fn build_cedulas_audit_from_businesses(
         _ => "N/D".to_string(),
     };
 
-    let prima_rt_str = valid_businesses.iter()
-        .find_map(|b| b.prima.as_deref())
-        .map(|p| format!("RT: {}%", p))
-        .unwrap_or_else(|| "RT: 7.58875%".to_string());
+    let prima_rt_str = format_prima_rt(valid_businesses);
 
     // Generar archivo Excel con negocios válidos si se especificó ruta
     if let Some(excel_path) = output_excel_path {
@@ -2838,6 +2859,41 @@ mod tests {
             println!("  businesses: {}", businesses.len());
             assert!(!businesses.is_empty());
         }
+    }
+
+    #[test]
+    fn prima_rt_toma_periodo_mas_reciente_o_nd() {
+        let mut vieja = Business::new();
+        vieja.prima = Some("2.50000".to_string());
+        vieja.employees.push(Employee {
+            mes_periodo_int: 3,
+            anio_periodo: Some("2025".to_string()),
+            ..Default::default()
+        });
+
+        let mut nueva = Business::new();
+        nueva.prima = Some("5.12345".to_string());
+        nueva.employees.push(Employee {
+            mes_periodo_int: 6,
+            anio_periodo: Some("2026".to_string()),
+            ..Default::default()
+        });
+
+        assert_eq!(format_prima_rt(&[vieja.clone(), nueva.clone()]), "RT: 5.12345%");
+        assert_eq!(format_prima_rt(&[nueva, vieja.clone()]), "RT: 5.12345%");
+
+        let mut sin_prima = Business::new();
+        sin_prima.prima = Some("0.00000".to_string());
+        assert_eq!(format_prima_rt(&[sin_prima.clone()]), "RT: N/D");
+        assert_eq!(format_prima_rt(&[]), "RT: N/D");
+
+        // La más reciente no trae prima: toma la anterior que sí tenga.
+        sin_prima.employees.push(Employee {
+            mes_periodo_int: 8,
+            anio_periodo: Some("2026".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(format_prima_rt(&[sin_prima, vieja]), "RT: 2.50000%");
     }
 }
 

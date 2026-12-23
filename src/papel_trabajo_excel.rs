@@ -25,13 +25,13 @@ use crate::db::prorrateo::{decimal_desde_f64, dias_efectivos, factor_prorrateo};
 use crate::db::reporte_liquidaciones::ReporteFinalHeaderMeta;
 use crate::papel_trabajo::{LineaLiquidacion, PapelTrabajo, RAMA_GPS, TASA_GUARDERIAS};
 
-const FORMATO_MONEDA: &str = "_-\"$\"* #,##0.00_-;-\"$\"* #,##0.00_-;_-\"$\"* \"-\"??_-;_-@_-";
+pub(crate) const FORMATO_MONEDA: &str = "_-\"$\"* #,##0.00_-;-\"$\"* #,##0.00_-;_-\"$\"* \"-\"??_-;_-@_-";
 const FORMATO_NUMERO: &str = "#,##0.00";
 const FORMATO_DIAS: &str = "#,##0.##";
 const FORMATO_ENTERO: &str = "#,##0";
 const FORMATO_FACTOR: &str = "0.00000000";
 const FORMATO_FECHA: &str = "dd/mm/yyyy";
-const FORMATO_MES_LIQ: &str = "mmm-yy";
+pub(crate) const FORMATO_MES_LIQ: &str = "mmm-yy";
 const FORMATO_MES_G: &str = "mm/yy";
 
 /// Datos de un mes resumido en `LIQUIDACIONES` para enlazar la cédula `G`.
@@ -204,7 +204,7 @@ fn fecha_excel(fecha: NaiveDate) -> Result<ExcelDateTime, String> {
     ExcelDateTime::from_ymd(anio, fecha.month() as u8, fecha.day() as u8).map_err(|e| e.to_string())
 }
 
-fn fecha_mes_excel(anio: i32, mes: u32) -> Option<ExcelDateTime> {
+pub(crate) fn fecha_mes_excel(anio: i32, mes: u32) -> Option<ExcelDateTime> {
     let d = NaiveDate::from_ymd_opt(anio, mes, 1)?;
     fecha_excel(d).ok()
 }
@@ -215,7 +215,7 @@ fn serial_excel(fecha: NaiveDate) -> f64 {
     (fecha - base).num_days() as f64
 }
 
-fn escribir_formula_num(
+pub(crate) fn escribir_formula_num(
     ws: &mut Worksheet,
     row: u32,
     col: u16,
@@ -304,7 +304,7 @@ fn texto_obras(liquidaciones: &[LineaLiquidacion]) -> String {
     }
 }
 
-fn fmt_titulo_institucional() -> Format {
+pub(crate) fn fmt_titulo_institucional() -> Format {
     Format::new()
         .set_bold()
         .set_font_size(11)
@@ -312,7 +312,7 @@ fn fmt_titulo_institucional() -> Format {
         .set_align(FormatAlign::VerticalCenter)
 }
 
-fn fmt_meta_lbl() -> Format {
+pub(crate) fn fmt_meta_lbl() -> Format {
     Format::new()
         .set_bold()
         .set_font_size(10)
@@ -320,14 +320,14 @@ fn fmt_meta_lbl() -> Format {
         .set_align(FormatAlign::VerticalCenter)
 }
 
-fn fmt_meta_val() -> Format {
+pub(crate) fn fmt_meta_val() -> Format {
     Format::new()
         .set_font_size(10)
         .set_align(FormatAlign::Left)
         .set_align(FormatAlign::VerticalCenter)
 }
 
-fn fmt_encabezado_tabla() -> Format {
+pub(crate) fn fmt_encabezado_tabla() -> Format {
     Format::new()
         .set_bold()
         .set_font_size(10)

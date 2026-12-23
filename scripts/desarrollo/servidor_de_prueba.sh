@@ -91,11 +91,11 @@ psql_srv postgres -f "$(ruta_sql 01_roles_y_base.sql)"
 echo "== 2. Esquema base sin datos (00)"
 (export PGOPTIONS="-c role=docu_owner"; psql_srv firma_fiscal_acd -f "$(ruta_sql 00_esquema_base.sql)")
 
-# 02–08 los aplica un superusuario, igual que en el servidor real (02 usa session_replication_role).
+# 02–09 los aplica un superusuario, igual que en el servidor real (02 usa session_replication_role).
 # client_min_messages evita el ruido de los NOTICE de «ya existe» en la segunda pasada.
 for pasada in 1 2; do
-    echo "== 3.$pasada Preparación, huella, metadatos, sincronización, permisos y fases de revisión y comentarios (02–08, pasada $pasada)"
-    for archivo in 02_preparar_servidor_v2.sql 03_huella_tablas.sql 04_metadatos_esquema.sql 05_funciones_sync.sql 06_permisos_tiempo_real.sql 07_fases_revision.sql 08_comentarios.sql; do
+    echo "== 3.$pasada Preparación, huella, metadatos, sincronización, permisos y fases de revisión, comentarios y duplicados (02–09, pasada $pasada)"
+    for archivo in 02_preparar_servidor_v2.sql 03_huella_tablas.sql 04_metadatos_esquema.sql 05_funciones_sync.sql 06_permisos_tiempo_real.sql 07_fases_revision.sql 08_comentarios.sql 09_quitar_duplicados.sql; do
         (export PGOPTIONS="-c client_min_messages=warning"; psql_srv firma_fiscal_acd -f "$(ruta_sql "$archivo")" > /dev/null)
     done
 done
