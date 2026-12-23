@@ -69,8 +69,8 @@ struct Escena {
     preparar: fn(&AppData),
 }
 
-/// Escenas de permisos, asignación y reporte. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 9] = [
+/// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
+const ESCENAS: [Escena; 13] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -80,6 +80,10 @@ const ESCENAS: [Escena; 9] = [
     Escena { nombre: "permiso_notificacion", vista: 4, preparar: escena_permiso_notificacion },
     Escena { nombre: "asig_discrepancias", vista: 7, preparar: escena_asig_discrepancias },
     Escena { nombre: "reporte_discrepancias", vista: 7, preparar: escena_reporte_discrepancias },
+    Escena { nombre: "revisiones_historial", vista: 3, preparar: escena_revisiones_historial },
+    Escena { nombre: "revisiones_confirmar_fase", vista: 3, preparar: escena_revisiones_confirmar_fase },
+    Escena { nombre: "nominas_por_procesar", vista: 10, preparar: escena_nominas_por_procesar },
+    Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
 ];
 
 /// Empleados falsos de la asignación por empleado (25) y de las filas con discrepancia.
@@ -181,23 +185,12 @@ fn llenar_datos(w: &MainWindow) {
         .collect();
     a.set_registros_patronales_list(ModelRc::new(VecModel::from(rps)));
 
-    let revs: Vec<RevisionData> = (0..5)
-        .map(|i| RevisionData {
-            id: format!("rev{i}").into(),
-            nombre: format!("MAPROSSA SERVICIO Y CONSTRUCCION {i}").into(),
-            folio: format!("0503/CCE/2026/022{i}S").into(),
-            concepto_diferencia: "Diferencias en SBC".into(),
-            estatus_imss: "EN ESTUDIO".into(),
-            estatus: "EN PROCESO".into(),
-            fecha_entrega_imss: "03/02/2026".into(),
-            fecha_aprobacion_imss: "-- / -- / ----".into(),
-            fecha_maxima_aprobacion_imss: "24/02/2026".into(),
-            fecha_maxima_entrega_revision: "18/04/2026".into(),
-            fecha_maxima_entrega_imss: "02/06/2026".into(),
-            fecha_entrega_revision: "-- / -- / ----".into(),
-            ..Default::default()
-        })
-        .collect();
+    a.set_selected_rp_registro("A4455667788".into());
+    a.set_selected_rp_subdelegacion("CIUDAD ACUÑA".into());
+    a.set_revisiones_vigentes_count(3);
+    a.set_revisiones_prorrogas_count(2);
+
+    let revs = revisiones_falsas_con_fases();
     a.set_revisiones_list(ModelRc::new(VecModel::from(revs)));
 
     let obras: Vec<RegistroObraData> = (0..6)
@@ -459,6 +452,11 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_solicitar_permiso(false);
     a.set_show_compartir_revision(false);
     a.set_show_conceder_permiso_modal(false);
+    a.set_show_historial_fases_modal(false);
+    a.set_show_confirmar_fase_modal(false);
+    a.set_show_explorador_carpeta(false);
+    a.set_nominas_view_files(ModelRc::default());
+    a.set_nominas_view_files_count(0);
     a.set_permiso_noti_visible(false);
     a.set_reporte_tab_idx(0);
     a.set_reporte_liquidaciones_access_allowed(false);
@@ -521,6 +519,284 @@ fn escena_permiso_notificacion(a: &AppData) {
             .into(),
     );
     a.set_permiso_noti_visible(true);
+}
+
+fn evento_falso(
+    seq: u128,
+    tipo: crate::db::fases_revision::TipoFase,
+    estatus: &str,
+    movimiento: &str,
+    mes: u32,
+    dia: u32,
+) -> crate::db::fases_revision::EventoFase {
+    use chrono::TimeZone;
+    crate::db::fases_revision::EventoFase {
+        id: uuid::Uuid::from_u128(seq),
+        id_revision: uuid::Uuid::from_u128(9000),
+        tipo,
+        id_estatus: uuid::Uuid::from_u128(9100 + seq),
+        estatus: estatus.to_string(),
+        id_estatus_anterior: None,
+        estatus_anterior: None,
+        movimiento: movimiento.to_string(),
+        cambiado_at: chrono::Utc.with_ymd_and_hms(2026, mes, dia, 16, 0, 0).unwrap(),
+        id_analista: None,
+        analista: Some("Anakaren Montserrat Beltran Sifuentes".to_string()),
+    }
+}
+
+/// Revisiones falsas con fases variadas: iniciada; en revisión + CORP 02; finalizada + CORP 03 con prórroga;
+/// en revisión + CORP 02 con prórroga; y finalizada + CORP 02 sin prórroga.
+fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
+    use crate::db::fases_revision::{TipoFase, MOVIMIENTO_AVANCE, MOVIMIENTO_INICIO};
+    use crate::fases_revision_ui::construir_fases_revision_ui;
+
+    let mut out = Vec::new();
+    let casos: [(&str, &str, &str, &str, bool, &str, &str, Vec<crate::db::fases_revision::EventoFase>); 5] = [
+        (
+            "MAPROSSA SERVICIO Y CONSTRUCCION 0 (INICIADA)",
+            "0503/CCE/2026/0220S",
+            "INICIADA",
+            "CORP 01",
+            false,
+            "-- / -- / ----",
+            "01/01/2026",
+            vec![
+                evento_falso(1, TipoFase::Revision, "INICIADA", MOVIMIENTO_INICIO, 2, 3),
+                evento_falso(2, TipoFase::DictamenImss, "CORP 01", MOVIMIENTO_INICIO, 2, 3),
+            ],
+        ),
+        (
+            "MAPROSSA SERVICIO Y CONSTRUCCION 1 (EN REVISIÓN + CORP 02)",
+            "0503/CCE/2026/0221S",
+            "EN REVISIÓN",
+            "CORP 02",
+            false,
+            "20/02/2026",
+            "01/01/2026",
+            vec![
+                evento_falso(10, TipoFase::Revision, "INICIADA", MOVIMIENTO_INICIO, 1, 12),
+                evento_falso(11, TipoFase::Revision, "EN REVISIÓN", MOVIMIENTO_AVANCE, 2, 4),
+                evento_falso(12, TipoFase::DictamenImss, "CORP 01", MOVIMIENTO_INICIO, 1, 12),
+                evento_falso(13, TipoFase::DictamenImss, "CORP 02", MOVIMIENTO_AVANCE, 2, 20),
+            ],
+        ),
+        (
+            "MAPROSSA SERVICIO Y CONSTRUCCION 2 (FINALIZADA + CORP 03)",
+            "0503/CCE/2026/0222S",
+            "FINALIZADA",
+            "CORP 03",
+            true,
+            "20/02/2026",
+            "01/01/2026",
+            vec![
+                evento_falso(20, TipoFase::Revision, "INICIADA", MOVIMIENTO_INICIO, 1, 8),
+                evento_falso(21, TipoFase::Revision, "EN REVISIÓN", MOVIMIENTO_AVANCE, 2, 1),
+                evento_falso(22, TipoFase::Revision, "FINALIZADA", MOVIMIENTO_AVANCE, 5, 18),
+                evento_falso(23, TipoFase::DictamenImss, "CORP 01", MOVIMIENTO_INICIO, 1, 8),
+                evento_falso(24, TipoFase::DictamenImss, "CORP 02", MOVIMIENTO_AVANCE, 2, 20),
+                evento_falso(25, TipoFase::DictamenImss, "CORP 03", MOVIMIENTO_AVANCE, 4, 10),
+            ],
+        ),
+        (
+            "MAPROSSA SERVICIO Y CONSTRUCCION 3 (CON PRÓRROGA)",
+            "0503/CCE/2026/0223S",
+            "EN REVISIÓN",
+            "CORP 02",
+            true,
+            "24/02/2026",
+            "01/03/2026",
+            vec![
+                evento_falso(30, TipoFase::Revision, "INICIADA", MOVIMIENTO_INICIO, 2, 2),
+                evento_falso(31, TipoFase::Revision, "EN REVISIÓN", MOVIMIENTO_AVANCE, 3, 5),
+                evento_falso(32, TipoFase::DictamenImss, "CORP 01", MOVIMIENTO_INICIO, 2, 2),
+                evento_falso(33, TipoFase::DictamenImss, "CORP 02", MOVIMIENTO_AVANCE, 2, 24),
+            ],
+        ),
+        (
+            "MAPROSSA SERVICIO Y CONSTRUCCION 4 (FINALIZADA + CORP 02)",
+            "0503/CCE/2026/0224S",
+            "FINALIZADA",
+            "CORP 02",
+            false,
+            "15/02/2026",
+            "01/01/2026",
+            vec![
+                evento_falso(40, TipoFase::Revision, "INICIADA", MOVIMIENTO_INICIO, 1, 10),
+                evento_falso(41, TipoFase::Revision, "EN REVISIÓN", MOVIMIENTO_AVANCE, 2, 1),
+                evento_falso(42, TipoFase::Revision, "FINALIZADA", MOVIMIENTO_AVANCE, 4, 28),
+                evento_falso(43, TipoFase::DictamenImss, "CORP 01", MOVIMIENTO_INICIO, 1, 10),
+                evento_falso(44, TipoFase::DictamenImss, "CORP 02", MOVIMIENTO_AVANCE, 2, 15),
+            ],
+        ),
+    ];
+
+    for (i, (nombre, folio, est, est_imss, prorroga, f_aprob, per_ini, evs)) in casos.into_iter().enumerate() {
+        let fases_ui = construir_fases_revision_ui(est, est_imss, &evs, prorroga);
+        out.push(RevisionData {
+            id: format!("rev{i}").into(),
+            nombre: nombre.into(),
+            folio: folio.into(),
+            concepto_diferencia: "Diferencias en SBC".into(),
+            estatus_imss: est_imss.into(),
+            estatus: est.into(),
+            fecha_entrega_imss: "03/02/2026".into(),
+            fecha_aprobacion_imss: f_aprob.into(),
+            fecha_maxima_aprobacion_imss: "24/02/2026".into(),
+            fecha_maxima_entrega_revision: "18/04/2026".into(),
+            fecha_maxima_entrega_imss: "02/06/2026".into(),
+            fecha_entrega_revision: if fases_ui.finalizada { "15/04/2026".into() } else { "-- / -- / ----".into() },
+            fecha_aprobacion_prorroga: if prorroga { "10/04/2026".into() } else { "-- / -- / ----".into() },
+            fecha_entrega_con_prorroga: if prorroga { "04/05/2026".into() } else { "-- / -- / ----".into() },
+            periodo_inicio: per_ini.into(),
+            periodo_fin: "31/12/2026".into(),
+            pidio_prorroga: prorroga,
+            aprobada_imss: fases_ui.aprobada_imss,
+            entrega_revision_vencida: i == 1,
+            obras_count: 3,
+            fases_revision: fases_ui.fases_revision,
+            fases_imss: fases_ui.fases_imss,
+            siguiente_revision: fases_ui.siguiente_revision,
+            anterior_revision: fases_ui.anterior_revision,
+            siguiente_imss: fases_ui.siguiente_imss,
+            anterior_imss: fases_ui.anterior_imss,
+            finalizada: fases_ui.finalizada,
+            ..Default::default()
+        });
+    }
+    out
+}
+
+fn escena_revisiones_historial(a: &AppData) {
+    a.set_historial_fases_revision_nombre("MAPROSSA SERVICIO Y CONSTRUCCION 2 (FINALIZADA + CORP 03)".into());
+    a.set_historial_fases_revision_folio("0503/CCE/2026/0222S".into());
+    let filas = vec![
+        FaseHistorialUi {
+            fecha: "18/05/2026 17:12".into(),
+            seccion: "Estatus de la Revisión".into(),
+            movimiento: "Avance".into(),
+            fase: "FINALIZADA".into(),
+            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+        },
+        FaseHistorialUi {
+            fecha: "10/04/2026 11:40".into(),
+            seccion: "Estatus Dictamen IMSS".into(),
+            movimiento: "Avance".into(),
+            fase: "CORP 03".into(),
+            analista: "Juan Pablo Hernández Ortiz".into(),
+        },
+        FaseHistorialUi {
+            fecha: "02/03/2026 14:25".into(),
+            seccion: "Estatus de la Revisión".into(),
+            movimiento: "Retroceso".into(),
+            fase: "EN REVISIÓN".into(),
+            analista: "Lucía Fernanda Campos Rey".into(),
+        },
+        FaseHistorialUi {
+            fecha: "20/02/2026 09:50".into(),
+            seccion: "Estatus Dictamen IMSS".into(),
+            movimiento: "Avance".into(),
+            fase: "CORP 02".into(),
+            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+        },
+        FaseHistorialUi {
+            fecha: "01/02/2026 10:15".into(),
+            seccion: "Estatus de la Revisión".into(),
+            movimiento: "Avance".into(),
+            fase: "EN REVISIÓN".into(),
+            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+        },
+        FaseHistorialUi {
+            fecha: "08/01/2026 08:30".into(),
+            seccion: "Estatus Dictamen IMSS".into(),
+            movimiento: "Inicio".into(),
+            fase: "CORP 01".into(),
+            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+        },
+        FaseHistorialUi {
+            fecha: "08/01/2026 08:30".into(),
+            seccion: "Estatus de la Revisión".into(),
+            movimiento: "Inicio".into(),
+            fase: "INICIADA".into(),
+            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+        },
+    ];
+    a.set_historial_fases_items(ModelRc::new(VecModel::from(filas)));
+    a.set_show_historial_fases_modal(true);
+}
+
+/// Carga de nóminas con 52 archivos elegidos que todavía no se procesan.
+fn escena_nominas_por_procesar(a: &AppData) {
+    let archivos: Vec<crate::FileItemData> = (0..52)
+        .map(|i| crate::FileItemData {
+            id: i,
+            filename: format!("0f3a9c{i:02}-7b1e-4c55-9d20-5e8f6a1b2c{i:02}.xml").into(),
+            filesize: "6.4 KB".into(),
+            extension: "xml".into(),
+            is_archive: false,
+            rustfs_path: r"C:\Users\analista\Downloads\Nominas CONSTRUCTORA DEMO\2026\Marzo".into(),
+        })
+        .collect();
+    a.set_nominas_view_files(ModelRc::new(VecModel::from(archivos)));
+    a.set_nominas_view_files_count(52);
+    a.set_nominas_view_total_size_str("0.3 MB".into());
+    a.set_nominas_view_status_banner_text("Archivos listos para procesar y guardar".into());
+    a.set_nominas_view_state(1);
+}
+
+/// Explorador de carpetas propio con subcarpetas, XML, un ZIP y un PDF que no se carga.
+fn escena_explorador_carpeta(a: &AppData) {
+    let entrada = |nombre: &str, carpeta: bool, cargable: bool, detalle: &str| crate::EntradaCarpeta {
+        nombre: nombre.into(),
+        ruta: format!(r"C:\Users\analista\Downloads\Nominas\{nombre}").into(),
+        es_carpeta: carpeta,
+        cargable,
+        detalle: detalle.into(),
+    };
+    let acceso = |nombre: &str, ruta: &str, detalle: &str| crate::EntradaCarpeta {
+        nombre: nombre.into(),
+        ruta: ruta.into(),
+        es_carpeta: true,
+        cargable: true,
+        detalle: detalle.into(),
+    };
+    let mut entradas = vec![
+        entrada("Enero", true, true, "Carpeta"),
+        entrada("Febrero", true, true, "Carpeta"),
+        entrada("respaldo nominas.zip", false, true, "ZIP · 4.2 MB"),
+    ];
+    entradas.extend((0..14).map(|i| entrada(&format!("0f3a9c{i:02}-7b1e-4c55-9d20-5e8f6a1b2c{i:02}.xml"), false, true, "XML · 6 KB")));
+    entradas.push(entrada("cedula marzo.pdf", false, false, "PDF · no se carga"));
+    a.set_explorador_titulo("Seleccionar Carpeta con Nóminas (XML, ZIP o RAR)".into());
+    a.set_explorador_accesos(ModelRc::new(VecModel::from(vec![
+        acceso("Última carpeta usada", r"C:\Users\analista\Downloads\Nominas", "Nominas"),
+        acceso("Descargas", r"C:\Users\analista\Downloads", ""),
+        acceso("Escritorio", r"C:\Users\analista\OneDrive\Escritorio", ""),
+        acceso("Documentos", r"C:\Users\analista\OneDrive\Documentos", ""),
+        acceso("Disco C:", r"C:\", r"C:\"),
+    ])));
+    a.set_explorador_ruta_actual(r"C:\Users\analista\Downloads\Nominas".into());
+    a.set_explorador_ruta_input(r"C:\Users\analista\Downloads\Nominas".into());
+    a.set_explorador_puede_subir(true);
+    a.set_explorador_entradas(ModelRc::new(VecModel::from(entradas)));
+    a.set_explorador_total_cargables(53);
+    a.set_explorador_resumen("52 XML, 1 ZIP/RAR en esta carpeta y sus subcarpetas".into());
+    a.set_show_explorador_carpeta(true);
+}
+
+fn escena_revisiones_confirmar_fase(a: &AppData) {
+    a.set_confirmar_fase_id_revision("rev0".into());
+    a.set_confirmar_fase_revision_nombre("MAPROSSA SERVICIO Y CONSTRUCCION 0 (INICIADA)".into());
+    a.set_confirmar_fase_tipo("imss".into());
+    a.set_confirmar_fase_seccion("Estatus Dictamen IMSS".into());
+    a.set_confirmar_fase_es_retroceso(false);
+    a.set_confirmar_fase_origen("CORP 01".into());
+    a.set_confirmar_fase_destino("CORP 02".into());
+    a.set_confirmar_fase_aviso_fecha(
+        "Esta revisión aún no tiene capturada la F. Aprobación IMSS. Recuerda capturarla en Editar para que se calculen los plazos legales."
+            .into(),
+    );
+    a.set_show_confirmar_fase_modal(true);
 }
 
 /// Observación de discrepancia por fechas de obra para la celda (empleado, mes). Vacía si no hay discrepancia.

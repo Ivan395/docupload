@@ -70,12 +70,16 @@ mod contrasena_view_logic;
 mod revisiones_lote_logic;
 // Alta masiva de revisiones (ADD-03)
 mod revisiones_lote_view_logic;
+mod fases_revision_ui;
 mod entregable_logic;
 mod operacion_ui;
 pub mod sat;
 pub mod sua_export;
 pub mod paths;
 pub mod file_dialog;
+pub mod explorador_carpeta;
+#[cfg(windows)]
+mod ventana_windows;
 pub mod updater;
 pub mod validation;
 pub mod form_errors;
@@ -946,6 +950,18 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
         }
     };
 
+    // Una sola consulta para el historial de fases de todas las revisiones del registro patronal.
+    let historial_por_rev = Uuid::parse_str(rp_id.trim())
+        .ok()
+        .and_then(|id_rp| match crate::db::fases_revision::historial_de_rp(&mut *client, id_rp) {
+            Ok(mapa) => Some(mapa),
+            Err(e) => {
+                log::warn!("No se pudo consultar el historial de fases del RP: {}", e);
+                None
+            }
+        })
+        .unwrap_or_default();
+
     let app_data = ui.global::<AppData>();
     let search = app_data.get_revisiones_search().to_lowercase();
     let filter_tab = app_data.get_revisiones_filter_tab();
@@ -957,8 +973,11 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
         if r.pidio_prorroga {
             prorrogas_count += 1;
         }
-        let est = r.estatus.to_uppercase();
-        if !est.contains("FINALIZADA") && !est.contains("RECHAZADA") {
+        let finalizada = crate::db::fases_revision::indice_fase(
+            crate::db::fases_revision::TipoFase::Revision,
+            &r.estatus,
+        ) == 2;
+        if !finalizada {
             vigentes_count += 1;
         }
     }
@@ -969,16 +988,22 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
     let mut filtered: Vec<RevisionData> = revs
         .into_iter()
         .filter(|r| {
+            let finalizada = crate::db::fases_revision::indice_fase(
+                crate::db::fases_revision::TipoFase::Revision,
+                &r.estatus,
+            ) == 2;
+            let aprobada_imss = crate::db::fases_revision::indice_fase(
+                crate::db::fases_revision::TipoFase::DictamenImss,
+                &r.estatus_imss,
+            ) >= 1;
             match filter_tab {
                 1 => {
-                    let est = r.estatus.to_uppercase();
-                    if !est.contains("PROCESO") && !est.contains("REVISIÓN") && !est.contains("INICIADA") {
+                    if finalizada {
                         return false;
                     }
                 }
                 2 => {
-                    let est_imss = r.estatus_imss.to_uppercase();
-                    if !est_imss.contains("APROBADA") {
+                    if !aprobada_imss {
                         return false;
                     }
                 }
@@ -1001,7 +1026,17 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
             true
         })
         .map(|r| {
-            let aprobada_imss = r.estatus_imss.trim().eq_ignore_ascii_case("APROBADA POR IMSS");
+            let eventos = Uuid::parse_str(&r.id)
+                .ok()
+                .and_then(|id| historial_por_rev.get(&id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let fases_ui = crate::fases_revision_ui::construir_fases_revision_ui(
+                &r.estatus,
+                &r.estatus_imss,
+                eventos,
+                r.pidio_prorroga,
+            );
             let entrega_revision_vencida = entrega_vencida(r.fecha_maxima_entrega_revision, chrono::Local::now().date_naive());
             RevisionData {
                 id: r.id.into(),
@@ -1025,10 +1060,17 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
                 periodo_inicio: r.periodo_inicio.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
                 periodo_fin: r.periodo_fin.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
                 pidio_prorroga: r.pidio_prorroga,
-                aprobada_imss,
+                aprobada_imss: fases_ui.aprobada_imss,
                 entrega_revision_vencida,
                 obras_count: r.obras_count,
                 created_at_str: r.created_at.into(),
+                fases_revision: fases_ui.fases_revision,
+                fases_imss: fases_ui.fases_imss,
+                siguiente_revision: fases_ui.siguiente_revision,
+                anterior_revision: fases_ui.anterior_revision,
+                siguiente_imss: fases_ui.siguiente_imss,
+                anterior_imss: fases_ui.anterior_imss,
+                finalizada: fases_ui.finalizada,
             }
         })
         .collect();
@@ -1188,17 +1230,6 @@ fn update_global_stats(ui: &MainWindow, pool: &DbPool) {
                 }
                 let c_models: Vec<SharedString> = c_strings.into_iter().map(|s| s.into()).collect();
                 app_data.set_clases_combo(ModelRc::new(VecModel::from(c_models)));
-            }
-
-            // Estatus combos
-            if let Ok(estatus_opts) = fetch_estatus_options(&mut client) {
-                let mut e_strings = vec!["-- Seleccionar Estatus --".to_string()];
-                for eo in estatus_opts {
-                    e_strings.push(eo.nombre);
-                }
-                let e_models: Vec<SharedString> = e_strings.into_iter().map(|s| s.into()).collect();
-                app_data.set_estatus_combo(ModelRc::new(VecModel::from(e_models.clone())));
-                app_data.set_estatus_imss_combo(ModelRc::new(VecModel::from(e_models)));
             }
 
             // Conceptos combo
@@ -4003,8 +4034,6 @@ fn main() -> Result<(), slint::PlatformError> {
         crate::app_logger::registrar_panic(&mensaje);
     }));
     crate::app_logger::init_app_logger();
-    // Temporales en claro de una sesión anterior (p. ej. si la app se cerró de golpe).
-    crate::temporales::limpiar();
     // `--importar-conexion <archivo>` (lo usa el instalador): configura la conexión y termina sin abrir la ventana.
     let argumentos: Vec<String> = std::env::args().collect();
     if let Some(codigo) = crate::conexion::ejecutar_desde_argumentos(&argumentos) {
@@ -4025,6 +4054,10 @@ fn main() -> Result<(), slint::PlatformError> {
             .show();
         std::process::exit(0);
     }
+    // Temporales en claro de una sesión anterior (p. ej. si la app se cerró de golpe). Solo tras tomar la
+    // instancia única, para no borrar temporales en uso desde `--sync-once`, `--importar-conexion` o una segunda
+    // instancia.
+    crate::temporales::limpiar();
     // Cada computadora es de un solo analista (el del archivo de conexión): sin él, o si el equipo es de otro, no se abre.
     if !crate::conexion::exigir_equipo_asignado() {
         std::process::exit(0);
@@ -5508,8 +5541,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 app_data.set_rev_form_nombre("".into());
                 app_data.set_rev_form_folio("".into());
                 app_data.set_rev_form_concepto_val("-- Seleccionar Concepto Diferencia --".into());
-                app_data.set_rev_form_estatus_val("En Revision".into());
-                app_data.set_rev_form_estatus_imss_val("PENDIENTE DICTAMEN IMSS".into());
+                app_data.set_rev_form_estatus_val("Inicia en INICIADA".into());
+                app_data.set_rev_form_estatus_imss_val("Inicia en CORP 01".into());
                 app_data.set_rev_form_fecha_entrega_rev("".into());
                 app_data.set_rev_form_fecha_max_entrega_rev("".into());
                 app_data.set_rev_form_fecha_entrega_imss("".into());
@@ -5569,18 +5602,16 @@ fn main() -> Result<(), slint::PlatformError> {
                                 };
                                 app_data.set_rev_form_concepto_val(concepto_selected.into());
 
-                                let est_val = if !r.estatus.trim().is_empty() {
-                                    r.estatus.clone()
-                                } else {
-                                    "EN REVISIÓN".to_string()
-                                };
+                                let est_val = crate::db::fases_revision::fase_canonica(
+                                    crate::db::fases_revision::TipoFase::Revision,
+                                    &r.estatus,
+                                );
                                 app_data.set_rev_form_estatus_val(est_val.into());
 
-                                let est_imss_val = if !r.estatus_imss.trim().is_empty() {
-                                    r.estatus_imss.clone()
-                                } else {
-                                    "PENDIENTE DICTAMEN IMSS".to_string()
-                                };
+                                let est_imss_val = crate::db::fases_revision::fase_canonica(
+                                    crate::db::fases_revision::TipoFase::DictamenImss,
+                                    &r.estatus_imss,
+                                );
                                 app_data.set_rev_form_estatus_imss_val(est_imss_val.into());
                                 app_data.set_rev_form_fecha_entrega_imss(format_date_opt(r.fecha_entrega_imss).into());
                                 app_data.set_rev_form_fecha_aprobacion_imss(format_date_opt(r.fecha_aprobacion_imss).into());
@@ -5654,7 +5685,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         let holidays_clone = imss_inhabiles.clone();
-        app_logic.on_submit_revision(move |id, nombre, folio, concepto_val, estatus_val, estatus_imss_val, f_ent_rev, f_max_ent_rev, f_ent_imss, f_max_ent_imss, f_aprob_imss, pidio_pror, f_aprob_pror, f_ent_pror, per_ini, per_fin| {
+        app_logic.on_submit_revision(move |id, nombre, folio, concepto_val, f_ent_rev, f_max_ent_rev, f_ent_imss, f_max_ent_imss, f_aprob_imss, pidio_pror, f_aprob_pror, f_ent_pror, per_ini, per_fin| {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let Some(ui) = ui_weak.upgrade() else { return };
             let holidays_clone = holidays_clone.clone();
@@ -5739,22 +5770,6 @@ fn main() -> Result<(), slint::PlatformError> {
                         "Sin Concepto Asignado".to_string()
                     };
 
-                    let est_id = if !estatus_val.trim().is_empty() && !estatus_val.starts_with("--") {
-                        let clean_est = estatus_val.trim();
-                        client.query_one("SELECT id FROM estatus WHERE UPPER(TRIM(nombre)) = UPPER(TRIM($1)) OR UPPER(TRIM(REPLACE(nombre, 'Ó', 'O'))) = UPPER(TRIM(REPLACE($1, 'Ó', 'O'))) LIMIT 1", &[&clean_est])
-                            .or_else(|_| client.query_one("SELECT id FROM estatus WHERE UPPER(nombre) LIKE '%' || UPPER($1) || '%' LIMIT 1", &[&clean_est]))
-                            .map(|r| { let u: uuid::Uuid = r.get(0); u.to_string() }).ok()
-                    } else {
-                        None
-                    };
-
-                    let est_imss_id = if !estatus_imss_val.trim().is_empty() && !estatus_imss_val.starts_with("--") {
-                        client.query_one("SELECT id FROM estatus WHERE nombre = $1 LIMIT 1", &[&estatus_imss_val.trim()])
-                            .map(|r| { let u: uuid::Uuid = r.get(0); u.to_string() }).ok()
-                    } else {
-                        None
-                    };
-
                     let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
                     let d_aprob = parse_date_opt(f_aprob_imss.as_str());
                     let d_max_ent_rev = parse_date_opt(f_max_ent_rev.as_str())
@@ -5767,15 +5782,12 @@ fn main() -> Result<(), slint::PlatformError> {
                         None
                     };
 
+                    // Los estatus se fijan en INICIADA/CORP 01 al crear y solo cambian desde la tarjeta.
                     let item = RevisionItem {
                         id: id.to_string(),
                         id_registro_patronal: rp_id.clone(),
                         id_concepto_diferencia: conc_id,
                         concepto_diferencia: conc_name,
-                        id_estatus_imss: est_imss_id,
-                        estatus_imss: estatus_imss_val.to_string(),
-                        id_estatus: est_id,
-                        estatus: estatus_val.to_string(),
                         nombre: nombre.to_string(),
                         folio: folio.to_string(),
                         fecha_entrega_revision: parse_date_opt(f_ent_rev.as_str()),
@@ -8456,6 +8468,9 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_reporte_liquidaciones_callbacks(&main_window, db_pool.clone(), reporte_session.clone());
     // Alta masiva de revisiones (ADD-03)
     revisiones_lote_view_logic::wire_revisiones_lote_callbacks(&main_window, db_pool.clone(), imss_inhabiles.clone());
+    // Fases de la revisión (avance, retroceso e historial)
+    fases_revision_ui::wire_fases_revision(&main_window, db_pool.clone());
+    explorador_carpeta::wire_callbacks(&main_window);
     // Texto de atajos según el sistema operativo (Ctrl en Windows/Linux, ⌘ en macOS)
     main_window.global::<AppData>().set_asig_atajos_texto(crate::operacion_ui::texto_atajos().into());
     main_window.global::<AppData>().set_reporte_atajos_texto(crate::operacion_ui::texto_atajos_reporte().into());
@@ -8767,6 +8782,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 if !ventana.window().is_maximized() {
                     ventana.window().set_maximized(true);
                 }
+                #[cfg(windows)]
+                crate::ventana_windows::corregir_maximizado();
             }
         });
     }

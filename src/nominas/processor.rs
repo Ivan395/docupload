@@ -635,11 +635,28 @@ pub fn process_nominas(
             "Generando archivo Excel de nóminas (Estadísticas, Omitidas y Concentrado)...",
         );
         if let Some(parent) = output_excel_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                log::warn!(
+                    "No se pudo crear el directorio del Excel temporal de nóminas ('{}'): {}",
+                    parent.display(),
+                    e
+                );
+            }
         }
-        generate_excel(&valid_employees, &invalid_items, &stats, output_excel_path)
-            .map_err(|e| format!("Error generando Excel de Nóminas: {}", e))?;
-        generated_excel_path = Some(output_excel_path.to_path_buf());
+        // El Excel temporal no se entrega al usuario: si falla su escritura, registramos
+        // advertencia y continuamos con el guardado en la base en vez de abortar la carga.
+        match generate_excel(&valid_employees, &invalid_items, &stats, output_excel_path) {
+            Ok(()) => {
+                generated_excel_path = Some(output_excel_path.to_path_buf());
+            }
+            Err(e) => {
+                log::warn!(
+                    "No se pudo escribir el Excel temporal de nóminas ('{}'): {}. Se continúa con el guardado en la base de datos.",
+                    output_excel_path.display(),
+                    e
+                );
+            }
+        }
     }
 
     // Guardar en la base de datos PostgreSQL si hay empleados válidos

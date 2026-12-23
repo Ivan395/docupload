@@ -22,20 +22,30 @@ const INTERVALO: Duration = Duration::from_millis(450);
 type Accion = Box<dyn Fn(&MainWindow)>;
 
 fn revision(nombre: &str, aprobada: bool) -> RevisionData {
+    let est = if aprobada { "EN REVISIÓN" } else { "INICIADA" };
+    let est_imss = if aprobada { "CORP 02" } else { "CORP 01" };
+    let fases_ui = crate::fases_revision_ui::construir_fases_revision_ui(est, est_imss, &[], false);
     RevisionData {
         id: format!("rev-{nombre}").into(),
         nombre: nombre.into(),
         folio: "REV-IMSS-2025-0012".into(),
         concepto_diferencia: "Diferencias en SBC".into(),
-        estatus_imss: if aprobada { "APROBADA POR IMSS".into() } else { "EN ESTUDIO".into() },
-        estatus: "EN PROCESO".into(),
+        estatus_imss: est_imss.into(),
+        estatus: est.into(),
         fecha_entrega_imss: "03/02/2025".into(),
         fecha_aprobacion_imss: if aprobada { "20/02/2025".into() } else { "-- / -- / ----".into() },
         fecha_maxima_aprobacion_imss: "24/02/2025".into(),
         fecha_maxima_entrega_revision: "18/04/2025".into(),
         fecha_maxima_entrega_imss: "02/06/2025".into(),
         fecha_entrega_revision: "-- / -- / ----".into(),
-        aprobada_imss: aprobada,
+        aprobada_imss: fases_ui.aprobada_imss,
+        fases_revision: fases_ui.fases_revision,
+        fases_imss: fases_ui.fases_imss,
+        siguiente_revision: fases_ui.siguiente_revision,
+        anterior_revision: fases_ui.anterior_revision,
+        siguiente_imss: fases_ui.siguiente_imss,
+        anterior_imss: fases_ui.anterior_imss,
+        finalizada: fases_ui.finalizada,
         ..Default::default()
     }
 }

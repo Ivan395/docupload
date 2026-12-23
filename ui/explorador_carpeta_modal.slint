@@ -1,0 +1,596 @@
+// Explorador de carpetas propio para seleccionar carpetas de nóminas (igual en Windows y Linux).
+// Muestra subcarpetas, archivos XML/ZIP/RAR y los PDF en gris ("no se carga"), junto con
+// accesos rápidos, campo para pegar ruta y conteo recursivo en segundo plano.
+// La lógica vive en src/explorador_carpeta.rs.
+
+import { ListView, LineEdit } from "std-widgets.slint";
+import { AppData, AppLogic, EntradaCarpeta } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+
+component FilaAccesoRapido inherits Rectangle {
+    in property <EntradaCarpeta> acceso;
+    in property <bool> activo;
+
+    height: root.acceso.detalle != "" ? 46px : 34px;
+    border-radius: 6px;
+    background: root.activo ? #eff6ff : (toque.has-hover ? #e2e8f0 : transparent);
+    border-width: root.activo ? 1px : 0px;
+    border-color: #bfdbfe;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Text {
+            text: root.acceso.nombre == "Última carpeta usada" ? "🕒"
+                : root.acceso.nombre == "Descargas" ? "⬇"
+                : root.acceso.nombre == "Escritorio" ? "📌"
+                : root.acceso.nombre == "Documentos" ? "📄"
+                : root.acceso.nombre == "Carpeta personal" ? "🏠"
+                : "💾";
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 1px;
+
+            Text {
+                text: root.acceso.nombre;
+                font-size: 12px;
+                font-weight: root.activo ? 800 : 700;
+                color: root.activo ? #1d4ed8 : #1e293b;
+                overflow: elide;
+            }
+
+            if root.acceso.detalle != "" : Text {
+                text: root.acceso.detalle;
+                font-size: 10px;
+                color: root.activo ? #2563eb : #64748b;
+                overflow: elide;
+            }
+        }
+    }
+
+    toque := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { AppLogic.explorador_ir_a(root.acceso.ruta); }
+    }
+}
+
+component FilaEntradaCarpeta inherits Rectangle {
+    in property <EntradaCarpeta> entrada;
+
+    height: 36px;
+    border-radius: 6px;
+    background: root.entrada.es_carpeta && toque.has-hover ? #eff6ff
+        : (!root.entrada.cargable ? #f8fafc : transparent);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Text {
+            text: root.entrada.es_carpeta ? "📁"
+                : (root.entrada.cargable ? "📄" : "📕");
+            font-size: 13px;
+            vertical-alignment: center;
+            opacity: root.entrada.cargable ? 1.0 : 0.55;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.entrada.nombre;
+            font-size: 12px;
+            font-weight: root.entrada.es_carpeta ? 700 : (root.entrada.cargable ? 600 : 500);
+            color: root.entrada.es_carpeta ? #0f172a
+                : (root.entrada.cargable ? #065f46 : #94a3b8);
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Rectangle {
+            height: 22px;
+            cross-axis-self-alignment: center;
+            border-radius: 4px;
+            background: root.entrada.es_carpeta ? #f1f5f9
+                : (root.entrada.cargable ? #ecfdf5 : #f1f5f9);
+            border-width: 1px;
+            border-color: root.entrada.es_carpeta ? #e2e8f0
+                : (root.entrada.cargable ? #a7f3d0 : #e2e8f0);
+
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                Text {
+                    text: root.entrada.es_carpeta
+                        ? (toque.has-hover ? "Abrir ›" : root.entrada.detalle)
+                        : root.entrada.detalle;
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: root.entrada.es_carpeta ? #475569
+                        : (root.entrada.cargable ? #059669 : #64748b);
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    toque := TouchArea {
+        enabled: root.entrada.es_carpeta;
+        mouse-cursor: root.entrada.es_carpeta ? pointer : default;
+        clicked => {
+            if root.entrada.es_carpeta {
+                AppLogic.explorador_ir_a(root.entrada.ruta);
+            }
+        }
+    }
+}
+
+export component ExploradorCarpetaModal inherits ModalOverlay {
+    ancho-max: 940px;
+    alto-contenido: 640px;
+    cerrar-con-fondo: false;
+
+    private property <bool> puede_cargar: !AppData.explorador_contando && AppData.explorador_total_cargables > 0;
+
+    init => {
+        scope.focus();
+    }
+
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AppLogic.explorador_cancelar();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            // Encabezado
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 12px;
+
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 9px;
+                        background: #d1fae5;
+                        border-width: 1px;
+                        border-color: #a7f3d0;
+
+                        Text {
+                            text: "📂";
+                            font-size: 18px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 2px;
+                        alignment: center;
+
+                        Text {
+                            text: AppData.explorador_titulo != "" ? AppData.explorador_titulo : "Seleccionar carpeta con nóminas";
+                            font-size: 16px;
+                            font-weight: 800;
+                            color: #0f172a;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "Navega hasta la carpeta con tus nóminas. Se cargarán todos los XML, ZIP y RAR de la carpeta actual y sus subcarpetas.";
+                            font-size: 11.5px;
+                            color: #64748b;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 15px;
+                    background: btn_cerrar.has-hover ? #fee2e2 : #f1f5f9;
+
+                    Text {
+                        text: "✕";
+                        font-size: 12px;
+                        font-weight: 800;
+                        color: btn_cerrar.has-hover ? #b91c1c : #64748b;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    btn_cerrar := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.explorador_cancelar(); }
+                    }
+                }
+            }
+
+            // Barra de navegación: subir + campo para pegar ruta + botón Ir
+            HorizontalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    height: 34px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: AppData.explorador_puede_subir
+                        ? (btn_subir.has-hover ? #eff6ff : #ffffff)
+                        : #f8fafc;
+                    border-width: 1px;
+                    border-color: AppData.explorador_puede_subir ? #cbd5e1 : #e2e8f0;
+                    opacity: AppData.explorador_puede_subir ? 1.0 : 0.5;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 5px;
+                        alignment: center;
+
+                        Text {
+                            text: "↑";
+                            font-size: 13px;
+                            font-weight: 800;
+                            color: #1e3a8a;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "Subir";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #1e3a8a;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_subir := TouchArea {
+                        enabled: AppData.explorador_puede_subir;
+                        mouse-cursor: AppData.explorador_puede_subir ? pointer : default;
+                        clicked => { AppLogic.explorador_subir(); }
+                    }
+                }
+
+                LineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    height: 34px;
+                    cross-axis-self-alignment: center;
+                    font-size: 12px;
+                    placeholder-text: "Pega o escribe una ruta de carpeta y presiona Enter...";
+                    text <=> AppData.explorador_ruta_input;
+                    accepted(texto) => { AppLogic.explorador_ir_a(texto); }
+                }
+
+                Rectangle {
+                    height: 34px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_ir.has-hover ? #1d4ed8 : #1e3a8a;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        alignment: center;
+
+                        Text {
+                            text: "Ir";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_ir := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.explorador_ir_a(AppData.explorador_ruta_input); }
+                    }
+                }
+            }
+
+            // Ruta actual completa (sin recortar)
+            Rectangle {
+                border-radius: 6px;
+                background: #f8fafc;
+                border-width: 1px;
+                border-color: #e2e8f0;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Carpeta actual:";
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: #475569;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: AppData.explorador_ruta_actual != "" ? AppData.explorador_ruta_actual : "(ninguna)";
+                        font-size: 11px;
+                        font-family: "Noto Sans Mono";
+                        font-weight: 600;
+                        color: #0f172a;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Error de ruta o permisos
+            if AppData.explorador_error != "" : Rectangle {
+                border-radius: 6px;
+                background: #fef2f2;
+                border-width: 1px;
+                border-color: #fecaca;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "⚠";
+                        font-size: 12px;
+                        color: #b91c1c;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: AppData.explorador_error;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: #991b1b;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Cuerpo principal: accesos rápidos a la izquierda y contenido de la carpeta a la derecha
+            HorizontalLayout {
+                vertical-stretch: 1;
+                min-height: 180px;
+                spacing: 12px;
+
+                // Panel de accesos rápidos
+                Rectangle {
+                    width: 225px;
+                    border-radius: 8px;
+                    background: #f8fafc;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 6px;
+
+                        Text {
+                            text: "ACCESOS RÁPIDOS";
+                            font-size: 10px;
+                            font-weight: 800;
+                            color: #64748b;
+                            letter-spacing: 0.5px;
+                        }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for acc in AppData.explorador_accesos : FilaAccesoRapido {
+                                acceso: acc;
+                                activo: acc.ruta == AppData.explorador_ruta_actual;
+                            }
+                        }
+                    }
+                }
+
+                // Panel de subcarpetas y archivos
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    border-radius: 8px;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            padding-left: 4px;
+                            padding-right: 4px;
+
+                            Text {
+                                text: "SUBCARPETAS Y ARCHIVOS (XML, ZIP, RAR, PDF)";
+                                font-size: 10px;
+                                font-weight: 800;
+                                color: #64748b;
+                                letter-spacing: 0.5px;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: AppData.explorador_entradas.length + " elemento(s)";
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: #94a3b8;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: #f1f5f9; }
+
+                        if AppData.explorador_entradas.length == 0 : Rectangle {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                alignment: center;
+                                padding: 20px;
+                                spacing: 6px;
+
+                                Text {
+                                    text: "No hay subcarpetas ni archivos XML, ZIP, RAR o PDF directamente aquí.";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: #64748b;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if AppData.explorador_entradas.length > 0 : ListView {
+                            vertical-stretch: 1;
+                            for item in AppData.explorador_entradas : FilaEntradaCarpeta {
+                                entrada: item;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Resumen recursivo de archivos cargables y motivo si está deshabilitado
+            Rectangle {
+                border-radius: 8px;
+                background: AppData.explorador_contando ? #eff6ff
+                    : (root.puede_cargar ? #f0fdf4 : #fffbeb);
+                border-width: 1px;
+                border-color: AppData.explorador_contando ? #bfdbfe
+                    : (root.puede_cargar ? #bbf7d0 : #fde68a);
+
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 3px;
+
+                    Text {
+                        text: AppData.explorador_resumen;
+                        font-size: 12px;
+                        font-weight: 800;
+                        color: AppData.explorador_contando ? #1e40af
+                            : (root.puede_cargar ? #065f46 : #92400e);
+                        wrap: word-wrap;
+                    }
+
+                    if !root.puede_cargar && AppData.explorador_motivo_deshabilitado != "" : Text {
+                        text: AppData.explorador_motivo_deshabilitado;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: AppData.explorador_contando ? #2563eb : #b45309;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Botones inferiores
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+
+                Rectangle {
+                    height: 36px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_cancelar.has-hover ? #f1f5f9 : #ffffff;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+
+                        Text {
+                            text: "Cancelar";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #475569;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_cancelar := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.explorador_cancelar(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 36px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: root.puede_cargar
+                        ? (btn_cargar.has-hover ? #022c22 : #064e3b)
+                        : #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 6px;
+                        alignment: center;
+
+                        Text {
+                            text: "Cargar esta carpeta (" + AppData.explorador_total_cargables + ")";
+                            font-size: 12px;
+                            font-weight: 800;
+                            color: root.puede_cargar ? #ffffff : #64748b;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_cargar := TouchArea {
+                        enabled: root.puede_cargar;
+                        mouse-cursor: root.puede_cargar ? pointer : default;
+                        clicked => {
+                            if root.puede_cargar {
+                                AppLogic.explorador_confirmar();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
