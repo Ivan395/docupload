@@ -1081,6 +1081,7 @@ export global AppData {
 
     // Filtros de Revisiones y Obras
     in-out property <string> revisiones_search: "";
+    in-out property <int> revisiones_focus_buscar: 0;   // se incrementa para pedir foco en el buscador de Revisiones (Ctrl+K)
     in-out property <int> revisiones_filter_tab: 0; // 0: Todos, 1: En Proceso, 2: Aprobadas IMSS, 3: Con Prórroga
     in-out property <string> obras_search: "";
     in-out property <int> obras_filter_tab: 0; // 0: Todas, 1: Privadas, 2: Públicas
