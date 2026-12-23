@@ -4,6 +4,7 @@ import { DatePickerField } from "date_picker.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { RevisionesLoteModal } from "revisiones_lote_modal.slint";
 import { LineaFases, ConfirmarCambioFaseModal, HistorialFasesModal } from "fases_revision.slint";
+import { Buscador } from "common.slint";
 
 export component RevisionesView inherits Rectangle {
     background: #f8fafc;
@@ -433,44 +434,19 @@ export component RevisionesView inherits Rectangle {
                 alignment: start;
 
                 // Buscador
-                Rectangle {
+                buscador_rev := Buscador {
                     // Se angosta en ventanas chicas para que el orden y DESC no se salgan por la derecha
                     preferred-width: 320px;
                     min-width: 200px;
                     height: 38px;
                     cross-axis-self-alignment: center;
-                    border-radius: 6px;
-                    background: #ffffff;
-                    border-width: 1px;
-                    border-color: #cbd5e1;
+                    atajo: "Ctrl+K";
                     // Ctrl+K: pide foco y selecciona el texto del buscador (pedido por AppData)
                     property <int> req_buscar: AppData.revisiones_focus_buscar;
                     changed req_buscar => { buscador_rev.focus(); buscador_rev.select-all(); }
-
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 8px;
-                        alignment: center;
-
-                        Text { text: "🔍"; font-size: 12px; vertical-alignment: center; }
-                        buscador_rev := LineEdit {
-                            text <=> AppData.revisiones_search;
-                            placeholder-text: "Buscar por Folio IMSS, Nombre...";
-                            edited => { AppLogic.filter_revisiones_search(); }
-                        }
-                        Rectangle {
-                            height: 18px;
-                            cross-axis-self-alignment: center;
-                            border-radius: 3px;
-                            background: #f1f5f9;
-                            HorizontalLayout {
-                                padding-left: 4px;
-                                padding-right: 4px;
-                                Text { text: "Ctrl+K"; font-size: 9px; font-weight: 700; color: #94a3b8; vertical-alignment: center; }
-                            }
-                        }
-                    }
+                    text <=> AppData.revisiones_search;
+                    placeholder-text: "Buscar por Folio IMSS, Nombre...";
+                    edited => { AppLogic.filter_revisiones_search(); }
                 }
 
                 // Filtro: Todos

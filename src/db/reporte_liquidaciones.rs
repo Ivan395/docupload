@@ -1192,7 +1192,7 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
 
     // Asignar la obra de la vinculación (rvol) a los renglones sin obra, SOLO en reportes NO editados
     // por el analista: si dejó un tramo sin obra de forma intencional, se respeta.
-    tx.execute(
+    let backfilled_obras = tx.execute(
         r#"
         UPDATE reportes_detalles_liquidaciones AS rdl
         SET id_registro_obra = rvol.id_registro_obra,
@@ -1335,8 +1335,14 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         .map(|r| r.get(0))
         .collect();
 
-    crate::db::prorrateo::recalcular_prorrateo_tx(tx, &ids_reportes)
-        .map_err(|e| format!("Error recalculando prorrateo de tramos tras sincronizar: {}", e))?;
+    if inserted_count > 0 || missing_det > 0 || backfilled_obras > 0 {
+        crate::db::prorrateo::recalcular_prorrateo_tx(tx, &ids_reportes)
+            .map_err(|e| format!("Error recalculando prorrateo de tramos tras sincronizar: {}", e))?;
+    } else {
+        // Solo corrige filas viejas con obra cuyo patronal + obrera difiere del subtotal en 0.01–0.05.
+        crate::db::prorrateo::corregir_centavos_tx(tx, &ids_reportes)
+            .map_err(|e| format!("Error corrigiendo centavos de tramos tras sincronizar: {}", e))?;
+    }
 
     let copied_count = (inserted_count as i64 + missing_det) as usize;
 
@@ -1846,6 +1852,69 @@ pub fn fetch_reporte_liquidaciones(
                     "fetch_reporte_liquidaciones: Error en auto-sincronización de liquidaciones: {}",
                     e
                 );
+            }
+        }
+    } else if count_rep_liq > 0 {
+        // Revisa filas viejas con obra cuyo patronal + obrera difiera de subtotal en 0.01–0.05.
+        let hay_descuadre: bool = client
+            .query_one(
+                r#"
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM reportes_detalles_liquidaciones r2
+                    JOIN reportes_liquidaciones rl ON rl.id = r2.id_reporte_liquidacion
+                    JOIN detalles_liquidaciones d ON d.id = (
+                        SELECT x.id
+                        FROM detalles_liquidaciones x
+                        WHERE x.id_liquidacion = rl.id_liquidacion
+                          AND COALESCE(BTRIM(LOWER(x.clave)), '') = COALESCE(BTRIM(LOWER(r2.clave)), '')
+                          AND x.fecha IS NOT DISTINCT FROM r2.fecha
+                        ORDER BY x.id
+                        LIMIT 1
+                    )
+                    WHERE rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                      AND ($2 IS NULL OR rl.id_revision = $2)
+                      AND r2.id_registro_obra IS NOT NULL
+                      AND ABS(COALESCE(r2.patronal, 0) + COALESCE(r2.obrera, 0) - COALESCE(r2.subtotal, 0)) BETWEEN 0.005 AND 0.055
+                )
+                "#,
+                &[&all_rp_uuids, &rev_uuid_opt],
+            )
+            .map(|r| r.get::<_, bool>(0))
+            .unwrap_or(false);
+        if hay_descuadre {
+            let res = client.transaction().map_err(|e| crate::db::schema::format_pg_error(&e)).and_then(|mut tx| {
+                let ids: Vec<Uuid> = tx
+                    .query(
+                        r#"
+                        SELECT id FROM reportes_liquidaciones
+                        WHERE id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+                          AND ($2 IS NULL OR id_revision = $2)
+                        "#,
+                        &[&all_rp_uuids, &rev_uuid_opt],
+                    )
+                    .map_err(|e| crate::db::schema::format_pg_error(&e))?
+                    .iter()
+                    .map(|r| r.get(0))
+                    .collect();
+                let n = crate::db::prorrateo::corregir_centavos_tx(&mut tx, &ids)?;
+                if n > 0 {
+                    tx.commit().map_err(|e| crate::db::schema::format_pg_error(&e))?;
+                }
+                Ok(n)
+            });
+            if let Err(e) = res {
+                if e.contains("SOLO_LECTURA") {
+                    log::warn!(
+                        "fetch_reporte_liquidaciones: Revisión en modo solo lectura; se omite ajuste de centavos: {}",
+                        e
+                    );
+                } else {
+                    log::error!(
+                        "fetch_reporte_liquidaciones: Error ajustando centavos de prorrateo: {}",
+                        e
+                    );
+                }
             }
         }
     }
@@ -7440,6 +7509,127 @@ mod tests {
         // Con monto 1000: límite 180 < valor 500 -> supera
         assert!(!kpis[1].sin_monto);
         assert!(kpis[1].supera_18);
+    }
+
+    #[test]
+    fn sync_corrige_centavos_viejos_una_vez_y_no_toca_correctas() {
+        let mut c = crate::db::local::pruebas::conectar();
+        let mut tx = c.transaction().unwrap();
+        let cliente: Uuid = tx
+            .query_one("INSERT INTO clientes (nombre) VALUES ('EMPRESA DE PRUEBA SA DE CV') RETURNING id", &[])
+            .unwrap()
+            .get(0);
+        let rp: Uuid = tx
+            .query_one("INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, 'A0000000101') RETURNING id", &[&cliente])
+            .unwrap()
+            .get(0);
+        let rev: Uuid = tx
+            .query_one("INSERT INTO revisiones (id_registro_patronal, nombre) VALUES ($1, 'REV PRUEBA') RETURNING id", &[&rp])
+            .unwrap()
+            .get(0);
+        let emp: Uuid = tx
+            .query_one("INSERT INTO empleados (id_cliente, nombre, nss) VALUES ($1, 'TRABAJADOR PRUEBA', '00000000001') RETURNING id", &[&cliente])
+            .unwrap()
+            .get(0);
+        let obra: Uuid = tx
+            .query_one(
+                "INSERT INTO registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin, creado_usuario, activa) \
+                 VALUES ($1, $2, 'O-PRUEBA', '2025-01-01', '2025-12-31', true, true) RETURNING id",
+                &[&rev, &rp],
+            )
+            .unwrap()
+            .get(0);
+        let liq: Uuid = tx
+            .query_one(
+                "INSERT INTO liquidaciones (id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo) \
+                 VALUES ($1, $2, 'ENERO', 1, 2025) RETURNING id",
+                &[&rp, &emp],
+            )
+            .unwrap()
+            .get(0);
+        tx.execute(
+            "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias, cf, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr, gps, subtotal) \
+             VALUES ($1, 'ALTA', '2025-01-01', 30, 692.42, 61.43, 21.94, 92.15, 32.91, 490.48, 153.58, 54.85, 87.76, 1687.52)",
+            &[&liq],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO detalles_liquidaciones (id_liquidacion, clave, fecha, dias, cf, subtotal) \
+             VALUES ($1, 'MOD', '2025-01-15', 30, 300.0, 300.0)",
+            &[&liq],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO vinculaciones_obras_liquidaciones (id_liquidacion, id_registro_obra, dias_registro_obra) \
+             VALUES ($1, $2, 30)",
+            &[&liq, &obra],
+        )
+        .unwrap();
+        let rl: Uuid = tx
+            .query_one(
+                "INSERT INTO reportes_liquidaciones (id_liquidacion, id_registro_patronal, id_revision, id_empleado, mes_periodo, mes_periodo_int, anio_periodo, editado_usuario) \
+                 VALUES ($1, $2, $3, $4, 'ENERO', 1, 2025, true) RETURNING id",
+                &[&liq, &rp, &rev, &emp],
+            )
+            .unwrap()
+            .get(0);
+        tx.execute(
+            "INSERT INTO reportes_vinculaciones_obras_liquidaciones (id_registro_obra, id_reporte_liquidacion, dias_registro_obra) \
+             VALUES ($1, $2, 30)",
+            &[&obra, &rl],
+        )
+        .unwrap();
+
+        let esperado = crate::db::prorrateo::prorratear(
+            &crate::db::prorrateo::ImportesTramo {
+                cf: 692.42, pd_pat: 61.43, pd_obr: 21.94, gmp_pat: 92.15, gmp_obr: 32.91,
+                rt: 490.48, iv_pat: 153.58, iv_obr: 54.85, gps: 87.76, subtotal: 1687.52,
+                ..Default::default()
+            },
+            crate::db::prorrateo::factor_prorrateo(true, 30, 4, 0.0, 0.0, 0.0),
+        );
+        // Fila vieja con -0.01 de diferencia.
+        let r_vieja: Uuid = tx
+            .query_one(
+                "INSERT INTO reportes_detalles_liquidaciones \
+                 (id_reporte_liquidacion, clave, fecha, dias, id_registro_obra, dias_registro_obra, patronal, obrera, subtotal) \
+                 VALUES ($1, 'ALTA', '2025-01-01', 30, $2, 4, $3, $4, $5) RETURNING id",
+                &[&rl, &obra, &(esperado.patronal - 0.01), &esperado.obrera, &esperado.subtotal],
+            )
+            .unwrap()
+            .get(0);
+        // Fila correcta intacta.
+        let r_ok: Uuid = tx
+            .query_one(
+                "INSERT INTO reportes_detalles_liquidaciones \
+                 (id_reporte_liquidacion, clave, fecha, dias, id_registro_obra, dias_registro_obra, cf, patronal, obrera, subtotal) \
+                 VALUES ($1, 'MOD', '2025-01-15', 30, $2, 10, 100.0, 100.0, 0.0, 100.0) RETURNING id",
+                &[&rl, &obra],
+            )
+            .unwrap()
+            .get(0);
+
+        // Primera pasada: corrige la fila vieja y deja intacta la correcta.
+        sync_reportes_liquidaciones_for_revision_tx(&mut tx, rev).unwrap();
+        let fv = tx
+            .query_one("SELECT patronal, obrera, subtotal, dias_registro_obra FROM reportes_detalles_liquidaciones WHERE id = $1", &[&r_vieja])
+            .unwrap();
+        let suma = crate::db::prorrateo::decimal_desde_f64(fv.get(0)) + crate::db::prorrateo::decimal_desde_f64(fv.get(1));
+        assert_eq!(suma, crate::db::prorrateo::decimal_desde_f64(fv.get(2)));
+        assert_eq!(fv.get::<_, i32>(3), 4);
+        let fok = tx
+            .query_one("SELECT cf, patronal, obrera, subtotal FROM reportes_detalles_liquidaciones WHERE id = $1", &[&r_ok])
+            .unwrap();
+        assert_eq!(fok.get::<_, f64>(0), 100.0);
+        assert_eq!(fok.get::<_, f64>(1), 100.0);
+        assert_eq!(fok.get::<_, f64>(2), 0.0);
+        assert_eq!(fok.get::<_, f64>(3), 100.0);
+
+        // Segunda pasada: cero escrituras en SQLite.
+        let cambios_antes: i64 = tx.query_one("SELECT total_changes()", &[]).unwrap().get(0);
+        sync_reportes_liquidaciones_for_revision_tx(&mut tx, rev).unwrap();
+        let cambios_despues: i64 = tx.query_one("SELECT total_changes()", &[]).unwrap().get(0);
+        assert_eq!(cambios_despues, cambios_antes, "la segunda pasada no debe escribir nada");
     }
 }
 

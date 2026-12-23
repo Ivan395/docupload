@@ -1,6 +1,7 @@
 import { ScrollView, LineEdit, Button, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic, ClienteCardData } from "models.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
+import { Buscador } from "common.slint";
 
 export component ClientesView inherits Rectangle {
     background: #f8fafc;
@@ -65,30 +66,15 @@ export component ClientesView inherits Rectangle {
                 horizontal-stretch: 0;
 
                 // Buscador
-                Rectangle {
+                Buscador {
                     preferred-width: 260px;
                     min-width: 180px;
                     height: 38px;
                     cross-axis-self-alignment: center;
                     border-radius: 8px;
-                    background: #ffffff;
-                    border-width: 1px;
-                    border-color: #cbd5e1;
-
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 8px;
-                        alignment: center;
-
-                        Text { text: "🔍"; font-size: 12px; vertical-alignment: center; }
-                        LineEdit {
-                            text <=> AppData.clientes_search;
-                            placeholder-text: "Buscar por Nombre o RFC...";
-                            horizontal-stretch: 1;
-                            edited => { AppLogic.reload_clientes(); }
-                        }
-                    }
+                    text <=> AppData.clientes_search;
+                    placeholder-text: "Buscar por Nombre o RFC...";
+                    edited => { AppLogic.reload_clientes(); }
                 }
 
                 // Botón + Nuevo Cliente
