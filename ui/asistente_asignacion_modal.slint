@@ -120,7 +120,7 @@ export component AsistenteAsignacionModal inherits Rectangle {
     }
 
     tarjeta := Rectangle {
-        width: Math.min(760px, parent.width - 32px);
+        width: Math.min(900px, parent.width - 32px);
         height: Math.min(560px, parent.height - 32px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -427,60 +427,59 @@ export component AsistenteAsignacionModal inherits Rectangle {
                     clip: true;
 
                     VerticalLayout {
-                        // Encabezado de la tabla
+// Encabezado de la tabla (mismos anchos que las filas)
                         Rectangle {
                             height: 26px;
                             background: #f1f5f9;
 
                             HorizontalLayout {
                                 padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 6px;
+                                padding-right: 18px;
+                                spacing: 8px;
 
                                 Text {
                                     text: "Empleado";
-                                    horizontal-stretch: 3;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
                                     font-size: 11px;
+                                    vertical-alignment: center;
                                     font-weight: 700;
                                     color: #475569;
-                                    vertical-alignment: center;
-                                    overflow: elide;
                                 }
                                 Text {
                                     text: "NSS";
-                                    horizontal-stretch: 2;
+                                    width: 92px;
                                     font-size: 11px;
+                                    vertical-alignment: center;
                                     font-weight: 700;
                                     color: #475569;
-                                    vertical-alignment: center;
-                                    overflow: elide;
                                 }
                                 Text {
                                     text: "Mes";
-                                    horizontal-stretch: 2;
+                                    width: 76px;
                                     font-size: 11px;
+                                    vertical-alignment: center;
                                     font-weight: 700;
                                     color: #475569;
-                                    vertical-alignment: center;
-                                    overflow: elide;
                                 }
                                 Text {
-                                    text: "Obras";
-                                    horizontal-stretch: 2;
+                                    text: "Obra y días";
+                                    width: 190px;
                                     font-size: 11px;
+                                    vertical-alignment: center;
                                     font-weight: 700;
                                     color: #475569;
-                                    vertical-alignment: center;
-                                    overflow: elide;
                                 }
                                 Text {
                                     text: "Resultado";
-                                    horizontal-stretch: 4;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
                                     font-size: 11px;
+                                    vertical-alignment: center;
                                     font-weight: 700;
                                     color: #475569;
-                                    vertical-alignment: center;
-                                    overflow: elide;
                                 }
                             }
                         }
@@ -491,55 +490,61 @@ export component AsistenteAsignacionModal inherits Rectangle {
                             content-width: self.width;
 
                             VerticalLayout {
+                                alignment: start;
+
                                 for f[i] in AppData.asig_asistente_previa : Rectangle {
-                                    height: 24px;
                                     background: f.omitido ? #f8fafc : #ffffff;
 
                                     HorizontalLayout {
                                         padding-left: 8px;
-                                        padding-right: 8px;
-                                        spacing: 6px;
+                                        padding-right: 18px;
+                                        padding-top: 5px;
+                                        padding-bottom: 5px;
+                                        spacing: 8px;
 
                                         Text {
                                             text: f.nombre;
-                                            horizontal-stretch: 3;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            preferred-width: 0px;
                                             font-size: 11px;
-                                            color: f.omitido ? #94a3b8 : #0f172a;
                                             vertical-alignment: center;
-                                            overflow: elide;
+                                            color: f.omitido ? #94a3b8 : #0f172a;
+                                            wrap: word-wrap;
                                         }
                                         Text {
                                             text: f.nss;
-                                            horizontal-stretch: 2;
+                                            width: 92px;
                                             font-size: 11px;
-                                            color: f.omitido ? #94a3b8 : #334155;
                                             vertical-alignment: center;
-                                            overflow: elide;
+                                            color: f.omitido ? #94a3b8 : #334155;
+                                            wrap: word-wrap;
                                         }
                                         Text {
                                             text: f.etiqueta_mes;
-                                            horizontal-stretch: 2;
+                                            width: 76px;
                                             font-size: 11px;
-                                            color: f.omitido ? #94a3b8 : #334155;
                                             vertical-alignment: center;
-                                            overflow: elide;
+                                            color: f.omitido ? #94a3b8 : #334155;
+                                            wrap: word-wrap;
                                         }
                                         Text {
                                             text: f.obras;
-                                            horizontal-stretch: 2;
+                                            width: 190px;
                                             font-size: 11px;
-                                            color: f.omitido ? #94a3b8 : #334155;
                                             vertical-alignment: center;
-                                            overflow: elide;
+                                            color: f.omitido ? #94a3b8 : #334155;
+                                            wrap: word-wrap;
                                         }
                                         Text {
                                             text: f.resultado;
-                                            horizontal-stretch: 4;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            preferred-width: 0px;
                                             font-size: 11px;
-                                            font-weight: f.omitido ? 400 : 600;
-                                            color: f.omitido ? #b45309 : #166534;
                                             vertical-alignment: center;
-                                            overflow: elide;
+                                            color: f.omitido ? #b45309 : #166534;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
