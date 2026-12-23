@@ -124,6 +124,13 @@ export component MainWindow inherits Window {
             || AppData.show_conceder_permiso_modal
             || AppData.show_compartir_revision
             || AppData.show_solicitar_permiso
+            || AppData.cal_show_add_holiday_modal
+            || AppData.cal_show_day_detail_modal
+            || AppData.cal_show_delete_holiday_modal
+            || AppData.nominas_show_copy_modal
+            || AppData.nominas_show_edit_modal
+            || AppData.nominas_show_faltantes_modal
+            || AppData.papel_trabajo_mostrar
             || AppData.show_system_error_modal;
     // Los atajos tampoco actúan con una operación en curso
     property <bool> atajos_activos: !root.modal_abierto && !AppData.operacion_en_curso;
