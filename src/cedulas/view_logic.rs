@@ -1872,7 +1872,7 @@ pub fn guardar_cedulas_lote(
 
     let mut client = pool
         .get()
-        .map_err(|e| format!("Error conectando al pool de PostgreSQL: {}", e))?;
+        .map_err(|e| format!("No se pudo abrir la base de datos: {}", e))?;
 
     let mut stats = CedulasDbStats::default();
     let rev_uuid_opt = if !id_revision.trim().is_empty() {
@@ -1883,7 +1883,7 @@ pub fn guardar_cedulas_lote(
 
     let mut tx = client
         .transaction()
-        .map_err(|e| format!("Error iniciando transacción en PostgreSQL: {}", crate::db::schema::format_pg_error(&e)))?;
+        .map_err(|e| format!("No se pudo empezar a guardar: {}", crate::db::schema::format_pg_error(&e)))?;
 
     let total_emps: usize = businesses.iter().map(|b| b.employees.len()).sum();
     let mut current_emp_idx = 0;
@@ -2057,7 +2057,7 @@ pub fn guardar_cedulas_lote(
 
     if let Err(e) = tx.commit() {
         let detailed = crate::db::schema::format_pg_error(&e);
-        let msg = format!("Error confirmando transacción (COMMIT) en PostgreSQL: {}", detailed);
+        let msg = format!("No se pudo terminar de guardar: {}", detailed);
         crate::app_logger::log_db_error(
             "COMMIT_FAILED guardar_cedulas_lote",
             &[
@@ -2078,12 +2078,12 @@ pub fn guardar_cedulas_lote(
         let pendientes = ids_registrados.len();
         if let Err(e) = promover() {
             log::error!(
-                "Datos de cédulas guardados en PostgreSQL, pero falló la promoción en RustFS ({} archivo(s)): {}",
+                "Los datos se guardaron, pero {} archivo(s) no se pudieron guardar: {}",
                 pendientes,
                 e
             );
             stats.errores.push(format!(
-                "Los datos se guardaron, pero {} archivo(s) PDF quedaron pendientes de mover en RustFS; se reintentará automáticamente: {}",
+                "Los datos se guardaron, pero {} archivo(s) PDF quedaron pendientes de guardar; se reintentará automáticamente: {}",
                 pendientes, e
             ));
             crate::sync_local::notificar_cambios_locales();
@@ -2102,7 +2102,7 @@ pub fn guardar_cedulas_lote(
             Err(e) => {
                 log::warn!("Sin conexión para activar {pendientes} archivo(s) promovidos: {e}");
                 stats.errores.push(format!(
-                    "Archivos promovidos en RustFS pero sin activar en BD (se reintentará): {e}"
+                    "Los archivos se guardaron, pero falta registrarlos (se reintentará): {e}"
                 ));
             }
         }

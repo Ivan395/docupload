@@ -571,7 +571,7 @@ pub fn process_cedulas(
             progress_callback(
                 0,
                 total_workers,
-                "Conectando a PostgreSQL y preparando guardado secuencial de cédulas...",
+                "Preparando el guardado de las cédulas…",
             );
 
             match crate::db::create_client() {
@@ -579,14 +579,14 @@ pub fn process_cedulas(
                     progress_callback(
                         0,
                         total_workers,
-                        "Guardando cédulas en PostgreSQL (secuencial)...",
+                        "Guardando cédulas…",
                     );
 
                     let biz_list: Vec<Business> = sheets.iter().map(|(_, b)| b.clone()).collect();
                     match crate::db::save_cedulas_to_db(&mut client, &biz_list) {
                         Ok(db_stats) => {
                             log::info!(
-                                "Cédulas guardadas en PostgreSQL: {} liquidaciones, {} detalles, {} vinculaciones obras, {} empleados, {} registros obras",
+                                "Cédulas guardadas: {} liquidaciones, {} detalles, {} vinculaciones obras, {} empleados, {} registros obras",
                                 db_stats.liquidaciones_guardadas,
                                 db_stats.detalles_guardados,
                                 db_stats.vinculaciones_guardadas,
@@ -625,7 +625,7 @@ pub fn process_cedulas(
             progress_callback(
                 total_workers,
                 total_workers,
-                "Guardado de cédulas en PostgreSQL finalizado.",
+                "Cédulas guardadas.",
             );
         }
     }
