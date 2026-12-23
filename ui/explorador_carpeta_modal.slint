@@ -202,7 +202,7 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                         }
 
                         Text {
-                            text: "Navega hasta la carpeta con tus nóminas. Se cargarán todos los XML, ZIP y RAR de la carpeta actual y sus subcarpetas.";
+                            text: AppData.explorador_ayuda;
                             font-size: 11.5px;
                             color: #64748b;
                             wrap: word-wrap;
@@ -311,42 +311,6 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                     btn_ir := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { AppLogic.explorador_ir_a(AppData.explorador_ruta_input); }
-                    }
-                }
-            }
-
-            // Ruta actual completa (sin recortar)
-            Rectangle {
-                border-radius: 6px;
-                background: #f8fafc;
-                border-width: 1px;
-                border-color: #e2e8f0;
-
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: 6px;
-
-                    Text {
-                        text: "Carpeta actual:";
-                        font-size: 11px;
-                        font-weight: 700;
-                        color: #475569;
-                        vertical-alignment: center;
-                    }
-
-                    Text {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: AppData.explorador_ruta_actual != "" ? AppData.explorador_ruta_actual : "(ninguna)";
-                        font-size: 11px;
-                        font-family: "Noto Sans Mono";
-                        font-weight: 600;
-                        color: #0f172a;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
                     }
                 }
             }

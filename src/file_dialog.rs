@@ -532,6 +532,55 @@ pub fn recordar_carpeta(dir: &Path) {
     guardar_ultima_carpeta_en(&ruta_archivo_ultima_carpeta(), &limpia);
 }
 
+/// Flujo que usa el explorador de carpetas. Cada uno recuerda su propia última carpeta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TipoCarpeta {
+    #[default]
+    Nominas,
+    Cedulas,
+}
+
+impl TipoCarpeta {
+    fn archivo_recordado(self) -> &'static str {
+        match self {
+            Self::Nominas => "ultima_carpeta_nominas.txt",
+            Self::Cedulas => "ultima_carpeta_cedulas.txt",
+        }
+    }
+}
+
+fn ruta_archivo_ultima_carpeta_por_tipo(tipo: TipoCarpeta) -> PathBuf {
+    docu_local::perfil::data_dir().join(tipo.archivo_recordado())
+}
+
+/// Última carpeta usada por este tipo. Si el tipo aún no tiene una, se usa la que ya estaba
+/// guardada antes de separar por tipo (`ultima_carpeta_selector.txt`), para no perderla.
+pub fn ultima_carpeta_por_tipo(tipo: TipoCarpeta) -> Option<PathBuf> {
+    leer_ultima_carpeta_en(&ruta_archivo_ultima_carpeta_por_tipo(tipo))
+        .or_else(ultima_carpeta_recordada)
+}
+
+/// Carpeta inicial del explorador de un tipo: su última carpeta si sigue siendo legible; si no,
+/// Descargas; si no, Documentos.
+pub fn directorio_inicial_por_tipo(tipo: TipoCarpeta) -> Option<PathBuf> {
+    let ultima = ultima_carpeta_por_tipo(tipo);
+    let descargas = downloads_dir();
+    let documentos = crate::paths::documents_dir();
+    decidir_directorio_inicial(
+        ultima.as_deref(),
+        descargas.as_deref(),
+        documentos.as_deref(),
+        crate::paths::is_readable_dir,
+    )
+}
+
+/// Guarda `dir` como la última carpeta usada por un flujo concreto (solo en disco; el resto de
+/// selectores conserva su propia memoria).
+pub fn recordar_carpeta_por_tipo(tipo: TipoCarpeta, dir: &Path) {
+    let limpia = strip_windows_verbatim_prefix(dir);
+    guardar_ultima_carpeta_en(&ruta_archivo_ultima_carpeta_por_tipo(tipo), &limpia);
+}
+
 /// Guarda la carpeta que contiene `archivo` como la última carpeta usada.
 fn recordar_carpeta_de_archivo(archivo: &Path) {
     if let Some(padre) = archivo.parent() {
@@ -1491,6 +1540,22 @@ mod tests {
             "*.xml;*.zip;*.RAR"
         );
         assert_eq!(formatear_patron_filtro(&[]), "*.*");
+    }
+
+    #[test]
+    fn ultima_carpeta_se_recuerda_por_tipo_sin_mezclar_nominas_y_cedulas() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ruta_nominas = tmp.path().join(TipoCarpeta::Nominas.archivo_recordado());
+        let ruta_cedulas = tmp.path().join(TipoCarpeta::Cedulas.archivo_recordado());
+        assert_ne!(ruta_nominas, ruta_cedulas, "cada tipo tiene su propio archivo");
+
+        let carpeta_nominas = tmp.path().join("nominas_junio");
+        let carpeta_cedulas = tmp.path().join("cedulas_sua");
+        guardar_ultima_carpeta_en(&ruta_nominas, &carpeta_nominas);
+        guardar_ultima_carpeta_en(&ruta_cedulas, &carpeta_cedulas);
+
+        assert_eq!(leer_ultima_carpeta_en(&ruta_nominas), Some(carpeta_nominas));
+        assert_eq!(leer_ultima_carpeta_en(&ruta_cedulas), Some(carpeta_cedulas));
     }
 
     #[test]

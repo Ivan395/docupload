@@ -195,6 +195,12 @@ fn update_nominas_ui(ui: &MainWindow, entries: &[SelectedFileEntry]) {
     app_data.set_nominas_files(ModelRc::new(VecModel::from(models)));
 }
 
+thread_local! {
+    /// Lista de archivos de la carga de cédulas, visible desde el callback del explorador de
+    /// carpetas (que se ejecuta en el hilo de la interfaz pero debe ser `Send`).
+    static LISTA_CEDULAS_CARGA: RefCell<Option<Rc<RefCell<Vec<SelectedFileEntry>>>>> = const { RefCell::new(None) };
+}
+
 fn update_cedulas_ui(ui: &MainWindow, entries: &[SelectedFileEntry]) {
     let app_data = ui.global::<AppData>();
     let total_bytes: u64 = entries.iter().map(|e| e.filesize_bytes).sum();
@@ -2747,6 +2753,25 @@ fn spawn_cedulas_view_worker(
             HashSet::new()
         };
 
+        // Periodos de obra de todas las revisiones del registro patronal: solo sirven para avisar
+        // de cédulas cuyo mes queda fuera de cualquier revisión (no rechazan nada).
+        let mut periodos_revisiones_rp: Vec<(chrono::NaiveDate, chrono::NaiveDate)> = Vec::new();
+        if let Some(ref pool) = pool_w {
+            if !effective_rp_id.trim().is_empty() {
+                if let Ok(mut c) = pool.get() {
+                    if let Ok(revs) = fetch_revisiones_by_rp(&mut c, &effective_rp_id) {
+                        for rev in revs {
+                            if let Ok(obras) = fetch_obras_by_revision(&mut c, &rev.id) {
+                                periodos_revisiones_rp.extend(
+                                    obras.iter().filter_map(|o| Some((o.fecha_inicio?, o.fecha_fin?))),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let target_rfc_opt = if !client_rfc.trim().is_empty() {
             Some(client_rfc.as_str())
         } else {
@@ -2828,11 +2853,25 @@ fn spawn_cedulas_view_worker(
             target_nombre_opt,
             target_rp_opt,
             &revision_obras_registered,
+            &periodos_revisiones_rp,
             &temp_excel,
             &temp_dir,
             progress_cb,
         ) {
             Ok((audit_res, mut businesses, mut mismatch_report)) => {
+                // Resumen del lote: archivos que no se cargan (con su motivo) y avisos de periodo.
+                let mut resumen_lote: Vec<String> = mismatch_report
+                    .items
+                    .iter()
+                    .map(|it| format!("NO SE CARGÓ · {} · {}: {}", it.filename, it.error_type, it.details))
+                    .collect();
+                resumen_lote.extend(mismatch_report.avisos_periodo.iter().map(|a| {
+                    format!(
+                        "AVISO · {}: el mes de {} queda fuera del periodo de todas las revisiones del registro patronal; se cargó igual.",
+                        a.filename, a.periodo
+                    )
+                }));
+
                 // ── Revisión de discrepancias: el usuario decide qué cargar ──
                 // Errores de captura en datos del patrón o de los trabajadores ya no bloquean la carga:
                 // se muestran como advertencias y el hilo espera la decisión (cargar todas, algunas o ninguna).
@@ -3430,11 +3469,12 @@ fn spawn_cedulas_view_worker(
                         }
 
                         if let Some(stats) = saved_stats_opt {
-                            let rev_title = if !revision_nombre.trim().is_empty() {
-                                revision_nombre.trim().to_string()
-                            } else {
-                                "Revisión activa".to_string()
-                            };
+                            let folio_revision = app_data.get_selected_revision_folio().to_string();
+                            let rev_title = [revision_nombre.trim(), folio_revision.trim()]
+                                .into_iter()
+                                .find(|s| !s.is_empty())
+                                .unwrap_or("sin nombre ni folio")
+                                .to_string();
 
                             let msg_liq = if stats.liquidaciones_guardadas > 0 {
                                 format!(
@@ -3458,13 +3498,13 @@ fn spawn_cedulas_view_worker(
                             for aviso in &stats.errores {
                                 log::warn!("Cédulas — {}", aviso);
                             }
-                            let omitidos_count = stats.errores.len();
+                            let omitidos_count = resumen_lote.len() + stats.errores.len();
                             let omitidos_msg = if omitidos_count == 0 {
                                 String::new()
                             } else {
-                                let mut lineas: Vec<String> = stats
-                                    .errores
+                                let mut lineas: Vec<String> = resumen_lote
                                     .iter()
+                                    .chain(stats.errores.iter())
                                     .take(MAX_OMITIDOS_UI)
                                     .cloned()
                                     .collect();
@@ -4553,19 +4593,21 @@ fn main() -> Result<(), slint::PlatformError> {
             crate::app_logger::log_ui_event(
                 "Carga Cédulas",
                 "Sección Carpetas",
-                "Abrir Diálogo Seleccionar Carpeta Cédulas",
-                "Mostrando selector de carpetas para búsqueda recursiva",
+                "Abrir Explorador Carpeta Cédulas",
+                "Mostrando explorador de carpetas propio para búsqueda recursiva (PDF, ZIP, RAR)",
             );
-            match crate::file_dialog::pick_folder(
-                "Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva PDF, ZIP, RAR)",
-            ) {
-                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
-                    let escaneo = crate::file_dialog::escanear_archivos_por_extension(
-                        &folder_path,
-                        &["pdf", "zip", "rar"],
-                    );
+            // El explorador exige callbacks Send; la lista de la vista vive en el hilo de la interfaz,
+            // así que se entrega por un registro local a ese hilo (el callback corre en él).
+            LISTA_CEDULAS_CARGA.with(|c| *c.borrow_mut() = Some(cedulas_list_clone.clone()));
+            let Some(ui) = ui_weak.upgrade() else { return; };
+            crate::explorador_carpeta::abrir_explorador_carpeta(
+                &ui,
+                "Seleccionar Carpeta con Cédulas SUA (PDF, ZIP o RAR)",
+                crate::file_dialog::TipoCarpeta::Cedulas,
+                move |ui, folder_path, escaneo| {
+                    let Some(lista_rc) = LISTA_CEDULAS_CARGA.with(|c| c.borrow().clone()) else { return; };
 
-                    let mut list = cedulas_list_clone.borrow_mut();
+                    let mut list = lista_rc.borrow_mut();
                     let initial_len = list.len();
                     // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
                     let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
@@ -4586,31 +4628,23 @@ fn main() -> Result<(), slint::PlatformError> {
                             escaneo.directorios_sin_acceso
                         ),
                     );
-                    if let Some(ui) = ui_weak.upgrade() {
-                        update_cedulas_ui(&ui, &list);
-                        if added > 0 {
-                            show_toast_message(&ui, &format!("Se agregaron {} cédulas/archivos encontrados recursivamente.", added));
-                        } else if escaneo.directorios_sin_acceso > 0 {
-                            show_toast_message(
-                                &ui,
-                                &format!(
-                                    "No se encontraron cédulas SUA (PDF, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s).",
-                                    escaneo.directorios_sin_acceso
-                                ),
-                            );
-                        } else {
-                            show_toast_message(&ui, "No se encontraron cédulas SUA (PDF, ZIP o RAR) en la carpeta.");
-                        }
+                    update_cedulas_ui(ui, &list);
+                    if added > 0 {
+                        show_toast_message(ui, &format!("Se agregaron {} cédulas/archivos encontrados recursivamente.", added));
+                    } else if escaneo.directorios_sin_acceso > 0 {
+                        show_toast_message(
+                            ui,
+                            &format!(
+                                "No se encontraron cédulas SUA (PDF, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s).",
+                                escaneo.directorios_sin_acceso
+                            ),
+                        );
+                    } else {
+                        show_toast_message(ui, "No se encontraron cédulas SUA (PDF, ZIP o RAR) en la carpeta.");
                     }
-                }
-                crate::file_dialog::DialogResult::Cancelado => {}
-                crate::file_dialog::DialogResult::Error(msg) => {
-                    log::warn!("Error al seleccionar carpeta de cédulas: {}", msg);
-                    if let Some(ui) = ui_weak.upgrade() {
-                        show_toast_message(&ui, &msg);
-                    }
-                }
-            }
+                },
+                |_ui, _ruta| {},
+            );
         });
     }
 
@@ -7796,25 +7830,23 @@ fn main() -> Result<(), slint::PlatformError> {
         let pool_clone = db_pool.clone();
         app_logic.on_select_cedulas_view_folder(move || {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
-            match crate::file_dialog::pick_folder(
-                "Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva)",
-            ) {
-                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
+            let Some(ui) = ui_weak.upgrade() else { return; };
+            let ui_para_carga = ui_weak.clone();
+            let session_para_carga = session_clone.clone();
+            crate::explorador_carpeta::abrir_explorador_carpeta(
+                &ui,
+                "Seleccionar Carpeta con Cédulas SUA (PDF, ZIP o RAR)",
+                crate::file_dialog::TipoCarpeta::Cedulas,
+                move |_win, folder_path, _escaneo| {
                     handle_cedulas_upload_and_inspect(
-                        ui_weak.clone(),
-                        session_clone.clone(),
-                        pool_clone.clone(),
+                        ui_para_carga,
+                        session_para_carga,
+                        pool_clone,
                         vec![folder_path],
                     );
-                }
-                crate::file_dialog::DialogResult::Cancelado => {}
-                crate::file_dialog::DialogResult::Error(msg) => {
-                    log::warn!("Error al seleccionar carpeta de cédulas (vista): {}", msg);
-                    if let Some(ui) = ui_weak.upgrade() {
-                        show_toast_message(&ui, &msg);
-                    }
-                }
-            }
+                },
+                |_win, _ruta| {},
+            );
         });
     }
 
@@ -8251,25 +8283,24 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
 
-            match crate::file_dialog::pick_folder(
-                "Seleccionar Carpeta con Cédulas SUA (Búsqueda Recursiva)",
-            ) {
-                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
-                    app_data.set_cedulas_access_allowed(true);
-                    app_data.set_current_view(6);
+            let ui_para_carga = ui_weak.clone();
+            let session_para_carga = cedulas_session_clone.clone();
+            crate::explorador_carpeta::abrir_explorador_carpeta(
+                &ui,
+                "Seleccionar Carpeta con Cédulas SUA (PDF, ZIP o RAR)",
+                crate::file_dialog::TipoCarpeta::Cedulas,
+                move |win, folder_path, _escaneo| {
+                    win.global::<AppData>().set_cedulas_access_allowed(true);
+                    win.global::<AppData>().set_current_view(6);
                     handle_cedulas_upload_and_inspect(
-                        ui_weak.clone(),
-                        cedulas_session_clone.clone(),
-                        pool_clone.clone(),
+                        ui_para_carga,
+                        session_para_carga,
+                        pool_clone,
                         vec![folder_path],
                     );
-                }
-                crate::file_dialog::DialogResult::Cancelado => {}
-                crate::file_dialog::DialogResult::Error(msg) => {
-                    log::warn!("Error al seleccionar carpeta de cédulas desde revisión: {}", msg);
-                    show_toast_message(&ui, &msg);
-                }
-            }
+                },
+                |_win, _ruta| {},
+            );
         });
     }
 
@@ -8898,16 +8929,16 @@ mod tests_ui {
             empleados_obras_fuera_count: 12,
             archivos_cliente_invalido_count: 0,
             sin_obras_revision_warning: false,
-            periodo_rango_str: "Oct 2023 – Dic 2023".into(),
-            periodo_sub_str: "Bimestres 5 y 6 (3 Periodos Mensuales)".into(),
+            periodo_rango_str: String::new().into(),
+            periodo_sub_str: String::new().into(),
             mensuales_count: 21,
             bimestrales_count: 5,
             sbc_promedio_str: "$584.20 MXN / día".into(),
-            sbc_sub_str: "Coherente con Tabulador de Obra".into(),
+            sbc_sub_str: String::new().into(),
             sbc_min_str: "Mínimo: $248.93".into(),
             sbc_max_str: "Máximo: $2,593.50".into(),
             ramas_rt_str: "RT: 7.588%".into(),
-            ramas_sub_str: "Prestaciones en Especie y Dinero".into(),
+            ramas_sub_str: String::new().into(),
             detalle_rows: Vec::new(),
             sumatorias_rows: Vec::new(),
             gran_total_trabajadores: 342,
