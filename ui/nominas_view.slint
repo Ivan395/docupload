@@ -248,6 +248,8 @@ export component NominasView inherits Rectangle {
                 alignment: end;
                 cross-axis-alignment: center;
                 horizontal-stretch: 0;
+                // Con una revisión abierta son cuatro botones: si no caben junto al título bajan los cuatro a un renglón
+                min-width: AppData.selected_revision_id != "" ? 680px : 0px;
 
                 // Botón Detector de Nóminas Faltantes (el ancho sale del texto: antes era fijo y el de Excel no cabía)
                 Rectangle {

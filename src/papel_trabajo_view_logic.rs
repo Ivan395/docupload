@@ -385,14 +385,15 @@ pub fn wire_papel_trabajo_callbacks(
             )
         };
 
+        if let (Some(pool), Some(id_rev)) = (pool_exp.as_ref(), id_revision) {
+            persistir_sdi_factor(pool, id_rev, &sdi_raw, &factor_raw);
+        }
+
         ejecutar_con_avance(
             &win,
             "Generando papel de trabajo",
             "Construyendo libro de Excel con fórmulas vivas…",
             move || -> Result<PathBuf, String> {
-                if let (Some(pool), Some(id_rev)) = (pool_exp.as_ref(), id_revision) {
-                    persistir_sdi_factor(pool, id_rev, &sdi_raw, &factor_raw);
-                }
                 papel_trabajo_excel::exportar(&out_file, &meta, periodo, &papel)?;
                 Ok(out_file)
             },

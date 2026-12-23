@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 20] = [
+const ESCENAS: [Escena; 21] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -84,6 +84,7 @@ const ESCENAS: [Escena; 20] = [
     Escena { nombre: "revisiones_confirmar_fase", vista: 3, preparar: escena_revisiones_confirmar_fase },
     Escena { nombre: "nominas_por_procesar", vista: 10, preparar: escena_nominas_por_procesar },
     Escena { nombre: "papel_trabajo", vista: 9, preparar: escena_papel_trabajo },
+    Escena { nombre: "nominas_revision", vista: 9, preparar: escena_nominas_revision },
     Escena { nombre: "corp02_cuotas", vista: 9, preparar: escena_corp02_cuotas },
     Escena { nombre: "corp02_datos", vista: 9, preparar: escena_corp02_datos },
     Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
@@ -486,6 +487,7 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_explorador_carpeta(false);
     a.set_papel_trabajo_mostrar(false);
     a.set_corp02_mostrar(false);
+    a.set_selected_revision_id("".into());
     a.set_show_asig_asistente(false);
     a.set_nominas_view_files(ModelRc::default());
     a.set_nominas_view_files_count(0);
@@ -632,6 +634,11 @@ fn preparar_corp02_base(a: &AppData) {
     a.set_corp02_centro_cp("25900".into());
     a.set_corp02_lugar("SALTILLO, COAHUILA".into());
     a.set_corp02_fecha("07/12/2026".into());
+}
+
+/// Con una revisión abierta salen todos los botones del encabezado: deben caber sin encimarse.
+fn escena_nominas_revision(a: &AppData) {
+    a.set_selected_revision_id("r0".into());
 }
 
 fn escena_corp02_cuotas(a: &AppData) {
