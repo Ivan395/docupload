@@ -1,11 +1,13 @@
 use chrono::{Datelike, NaiveDate};
 use crate::db::local::{Client, GenericClient};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
+
+use crate::db::calendario_obra::{cargar_calendario, dias_por_mes, limites_mes, CalendarioObra};
 
 /// Fila de nómina lista para el reporte, ya cruzada con los días de la cédula
 /// del mismo periodo.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NominaReporteRowDb {
     pub id_nomina: Uuid,
     pub id_empleado: Uuid,
@@ -32,7 +34,12 @@ pub struct NominaReporteRowDb {
 
     // Días: nómina vs cédula
     pub num_dias_pagados: f64,
+    /// Días de cédula asignados a la obra en TODO el mes del periodo (no de este recibo).
     pub dias_cedula: f64,
+    /// Días de este recibo en los que el trabajador estuvo en la obra; `None` si no tiene días asignados.
+    pub dias_obra: Option<f64>,
+    /// `dias_obra` repartidos por (año, mes): una semana puede tocar dos meses.
+    pub dias_obra_por_mes: BTreeMap<(i32, u32), f64>,
 
     // Percepciones (sin deducciones)
     pub total_sueldos: f64,
@@ -52,11 +59,51 @@ pub struct NominaReporteRowDb {
     pub nombre_archivo: String,
 }
 
+impl NominaReporteRowDb {
+    /// Días del recibo que se comparan contra la cédula, por mes. Sin calendario de obra, los pagados en su periodo.
+    pub fn dias_comparables(&self) -> Vec<((i32, u32), f64)> {
+        match self.dias_obra {
+            Some(_) => self.dias_obra_por_mes.iter().map(|(k, v)| (*k, *v)).collect(),
+            None => vec![((self.anio_periodo, month_num_from_es(&self.mes_periodo)), self.num_dias_pagados)],
+        }
+    }
+
+    /// Primer y último día del recibo, en orden.
+    pub fn rango_pago(&self) -> Option<(NaiveDate, NaiveDate)> {
+        let a = self.fecha_inicial_pago.or(self.fecha_pago).or(self.fecha_final_pago)?;
+        let b = self.fecha_final_pago.or(self.fecha_pago).or(self.fecha_inicial_pago)?;
+        Some((a.min(b), a.max(b)))
+    }
+}
+
+/// Recorta cada recibo a los días en que el trabajador estuvo en la obra. Un día cubierto por dos recibos del
+/// mismo trabajador cuenta una sola vez.
+pub fn aplicar_calendario(filas: &mut [NominaReporteRowDb], cal: &CalendarioObra, revision: Option<Uuid>) {
+    let mut orden: Vec<usize> = (0..filas.len()).collect();
+    orden.sort_by_key(|i| (filas[*i].id_empleado, filas[*i].rango_pago(), filas[*i].id_nomina));
+    let mut usados: HashSet<(Uuid, NaiveDate)> = HashSet::new();
+    for i in orden {
+        let f = &mut filas[i];
+        let (Some((ini, fin)), true) = (f.rango_pago(), cal.tiene_empleado(f.id_empleado)) else {
+            continue;
+        };
+        let mut dias = cal.dias_en_obra(f.id_empleado, revision, ini, fin);
+        dias.retain(|d| !usados.contains(&(f.id_empleado, *d)));
+        dias.truncate(f.num_dias_pagados.max(0.0).ceil() as usize);
+        usados.extend(dias.iter().map(|d| (f.id_empleado, *d)));
+        f.dias_obra = Some(dias.len() as f64);
+        f.dias_obra_por_mes = dias_por_mes(&dias);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NominaReporteSummaryDb {
     pub total_nominas: usize,
     pub total_empleados: usize,
     pub dias_pagados: f64,
+    /// Días de los recibos dentro de la obra (los pagados si el trabajador no tiene días asignados).
+    pub dias_obra: f64,
+    /// Días de cédula, una sola vez por trabajador y mes.
     pub dias_cedula: f64,
     pub total_percepciones: f64,
     pub nominas_sin_cedula: usize,
@@ -197,7 +244,7 @@ pub enum AlcanceNominas {
 impl AlcanceNominas {
     /// Condición SQL sobre una tabla con columnas id_revision e id_registro_patronal (alias `t`)
     /// y empleado `e` (para el cliente). Usa `$1`, que siempre se pasa con `param()`.
-    fn condicion(&self, t: &str, e: &str) -> String {
+    pub(crate) fn condicion(&self, t: &str, e: &str) -> String {
         match self {
             AlcanceNominas::Revision(_) => format!("{t}.id_revision = $1"),
             AlcanceNominas::RegistroPatronal(_) => format!("{t}.id_registro_patronal = $1"),
@@ -206,7 +253,7 @@ impl AlcanceNominas {
         }
     }
 
-    fn param(&self) -> Option<Uuid> {
+    pub(crate) fn param(&self) -> Option<Uuid> {
         match self {
             AlcanceNominas::Revision(u)
             | AlcanceNominas::RegistroPatronal(u)
@@ -217,7 +264,7 @@ impl AlcanceNominas {
 }
 
 /// Expresión SQL del mes normalizado (1..12, o NULL si es inválido) para `reportes_liquidaciones rl`.
-const SQL_MES_RL_NOM: &str = "CASE WHEN rl.mes_periodo_int BETWEEN 1 AND 12 THEN rl.mes_periodo_int ELSE CASE UPPER(TRIM(REPLACE(REPLACE(COALESCE(rl.mes_periodo, ''), char(13), ''), char(10), ''))) WHEN 'ENERO' THEN 1 WHEN '1' THEN 1 WHEN '01' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN '2' THEN 2 WHEN '02' THEN 2 WHEN 'MARZO' THEN 3 WHEN '3' THEN 3 WHEN '03' THEN 3 WHEN 'ABRIL' THEN 4 WHEN '4' THEN 4 WHEN '04' THEN 4 WHEN 'MAYO' THEN 5 WHEN '5' THEN 5 WHEN '05' THEN 5 WHEN 'JUNIO' THEN 6 WHEN '6' THEN 6 WHEN '06' THEN 6 WHEN 'JULIO' THEN 7 WHEN '7' THEN 7 WHEN '07' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN '8' THEN 8 WHEN '08' THEN 8 WHEN 'SEPTIEMBRE' THEN 9 WHEN 'SETIEMBRE' THEN 9 WHEN '9' THEN 9 WHEN '09' THEN 9 WHEN 'OCTUBRE' THEN 10 WHEN '10' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN '11' THEN 11 WHEN 'DICIEMBRE' THEN 12 WHEN '12' THEN 12 ELSE NULL END END";
+pub(crate) const SQL_MES_RL_NOM: &str = "CASE WHEN rl.mes_periodo_int BETWEEN 1 AND 12 THEN rl.mes_periodo_int ELSE CASE UPPER(TRIM(REPLACE(REPLACE(COALESCE(rl.mes_periodo, ''), char(13), ''), char(10), ''))) WHEN 'ENERO' THEN 1 WHEN '1' THEN 1 WHEN '01' THEN 1 WHEN 'FEBRERO' THEN 2 WHEN '2' THEN 2 WHEN '02' THEN 2 WHEN 'MARZO' THEN 3 WHEN '3' THEN 3 WHEN '03' THEN 3 WHEN 'ABRIL' THEN 4 WHEN '4' THEN 4 WHEN '04' THEN 4 WHEN 'MAYO' THEN 5 WHEN '5' THEN 5 WHEN '05' THEN 5 WHEN 'JUNIO' THEN 6 WHEN '6' THEN 6 WHEN '06' THEN 6 WHEN 'JULIO' THEN 7 WHEN '7' THEN 7 WHEN '07' THEN 7 WHEN 'AGOSTO' THEN 8 WHEN '8' THEN 8 WHEN '08' THEN 8 WHEN 'SEPTIEMBRE' THEN 9 WHEN 'SETIEMBRE' THEN 9 WHEN '9' THEN 9 WHEN '09' THEN 9 WHEN 'OCTUBRE' THEN 10 WHEN '10' THEN 10 WHEN 'NOVIEMBRE' THEN 11 WHEN '11' THEN 11 WHEN 'DICIEMBRE' THEN 12 WHEN '12' THEN 12 ELSE NULL END END";
 
 /// Carga las nóminas del reporte desde `reportes_nominas`
 /// (la copia filtrada de las nóminas procesadas).
@@ -418,6 +465,8 @@ pub fn fetch_nominas_reporte<C: GenericClient>(
             fecha_timbrado: row_get_date(r, 15),
             num_dias_pagados: row_get_f64(r, 16),
             dias_cedula: row_get_f64(r, 17),
+            dias_obra: None,
+            dias_obra_por_mes: BTreeMap::new(),
             total_sueldos: row_get_f64(r, 18),
             total_gravado: row_get_f64(r, 19),
             total_exento: row_get_f64(r, 20),
@@ -434,6 +483,12 @@ pub fn fetch_nominas_reporte<C: GenericClient>(
         });
     }
 
+    let revision = match alcance {
+        AlcanceNominas::Revision(id) => Some(id),
+        _ => None,
+    };
+    let calendario = cargar_calendario(client, alcance)?;
+    aplicar_calendario(&mut result, &calendario, revision);
     Ok(result)
 }
 
@@ -689,82 +744,67 @@ pub fn sync_reportes_nominas_registro_patronal(
     Ok(total)
 }
 
-/// Nombres distintos de conceptos de percepción del reporte,
-/// ordenados alfabéticamente. Son los encabezados de columna
-/// del reporte.
-///
-/// Se leen de `reportes_detalles_nominas` (la copia filtrada),
-/// no de `detalles_nominas`.
-pub fn fetch_percepcion_conceptos(
-    client: &mut Client,
-) -> Result<Vec<String>, String> {
-    let rows = client
-        .query(
-            r#"
-            SELECT DISTINCT TRIM(rdn.concepto) AS nombre
-            FROM reportes_detalles_nominas rdn
-            JOIN reportes_nominas rn ON rn.id = rdn.id_reporte_nomina
-            JOIN conceptos c ON c.id = rdn.id_concepto
-            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
-            WHERE UPPER(TRIM(t.nombre)) = 'PERCEPCIONES'
-              AND TRIM(rdn.concepto) <> ''
-              AND rn.estado = 'ACTIVO'
-            ORDER BY 1 ASC
-            "#,
-            &[],
-        )
-        .map_err(|e| {
-            format!("Error consultando conceptos de percepción: {}", e)
-        })?;
-
-    Ok(rows
-        .iter()
-        .map(|r| r.get::<_, String>(0).trim().to_string())
-        .collect())
+/// Clave para reconocer el mismo concepto aunque cambien mayúsculas, acentos o espacios.
+pub fn clave_concepto(nombre: &str) -> String {
+    let sin_acentos: String = nombre
+        .chars()
+        .map(|c| match c {
+            'á' | 'Á' => 'A',
+            'é' | 'É' => 'E',
+            'í' | 'Í' => 'I',
+            'ó' | 'Ó' => 'O',
+            'ú' | 'Ú' | 'ü' | 'Ü' => 'U',
+            otro => otro,
+        })
+        .collect();
+    sin_acentos.split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase()
 }
 
-/// Montos por concepto de percepción de cada nómina del
-/// reporte.
-///
-/// Se acumulan (un mismo concepto puede repetir en varios
-/// renglones del CFDI) y se devuelven indexados por
-/// `id_nomina` y nombre de concepto, para alinearlos con
-/// `fetch_percepcion_conceptos`.
+/// Primera letra en mayúscula, para el encabezado de la columna.
+fn capitalizar(nombre: &str) -> String {
+    let limpio = nombre.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut letras = limpio.chars();
+    letras.next().map(|c| c.to_uppercase().collect::<String>() + letras.as_str()).unwrap_or_default()
+}
+
+/// Percepciones de las nóminas del alcance: encabezados (un concepto por columna, sin repetir) y los montos de
+/// cada nómina alineados con ellos. Un concepto que aparece en varios renglones del CFDI se suma.
 pub fn fetch_percepciones_por_nomina(
     client: &mut Client,
-) -> Result<HashMap<Uuid, HashMap<String, f64>>, String> {
-    let rows = client
-        .query(
-            r#"
-            SELECT rn.id, TRIM(rdn.concepto) AS nombre,
-                   COALESCE(rdn.importe, 0) AS importe
-            FROM reportes_detalles_nominas rdn
-            JOIN reportes_nominas rn ON rn.id = rdn.id_reporte_nomina
-            JOIN conceptos c ON c.id = rdn.id_concepto
-            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
-            WHERE UPPER(TRIM(t.nombre)) = 'PERCEPCIONES'
-              AND TRIM(rdn.concepto) <> ''
-              AND rn.estado = 'ACTIVO'
-            "#,
-            &[],
-        )
-        .map_err(|e| {
-            format!("Error consultando percepciones por nómina: {}", e)
-        })?;
+    alcance: AlcanceNominas,
+) -> Result<(Vec<String>, HashMap<Uuid, Vec<f64>>), String> {
+    let sql = format!(
+        "SELECT rn.id, TRIM(rdn.concepto), COALESCE(rdn.importe, 0) \
+         FROM reportes_detalles_nominas rdn \
+         JOIN reportes_nominas rn ON rn.id = rdn.id_reporte_nomina \
+         JOIN empleados e ON e.id = rn.id_empleado \
+         JOIN conceptos c ON c.id = rdn.id_concepto \
+         JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto \
+         WHERE UPPER(TRIM(t.nombre)) = 'PERCEPCIONES' AND TRIM(rdn.concepto) <> '' \
+           AND rn.estado = 'ACTIVO' AND {} \
+         ORDER BY rdn.concepto",
+        alcance.condicion("rn", "e")
+    );
+    let filas = client
+        .query(sql.as_str(), &[&alcance.param()])
+        .map_err(|e| format!("Error consultando percepciones por nómina: {}", e))?;
+    let renglones: Vec<(Uuid, String, f64)> = filas.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+    Ok(alinear_percepciones(&renglones))
+}
 
-    let mut map: HashMap<Uuid, HashMap<String, f64>> = HashMap::new();
-    for r in &rows {
-        let id_nomina: Uuid = r.get(0);
-        let nombre: String = r.get::<_, String>(1).trim().to_string();
-        let importe: f64 = r.get(2);
-        *map
-            .entry(id_nomina)
-            .or_default()
-            .entry(nombre)
-            .or_insert(0.0) += importe;
+fn alinear_percepciones(renglones: &[(Uuid, String, f64)]) -> (Vec<String>, HashMap<Uuid, Vec<f64>>) {
+    let mut encabezados: BTreeMap<String, String> = BTreeMap::new();
+    for (_, nombre, _) in renglones {
+        encabezados.entry(clave_concepto(nombre)).or_insert_with(|| capitalizar(nombre));
     }
-
-    Ok(map)
+    let columna: HashMap<&String, usize> = encabezados.keys().enumerate().map(|(i, k)| (k, i)).collect();
+    let mut montos: HashMap<Uuid, Vec<f64>> = HashMap::new();
+    for (id, nombre, importe) in renglones {
+        if let Some(i) = columna.get(&clave_concepto(nombre)) {
+            montos.entry(*id).or_insert_with(|| vec![0.0; encabezados.len()])[*i] += importe;
+        }
+    }
+    (encabezados.into_values().collect(), montos)
 }
 
 /// Obtiene las nóminas procesadas (de la tabla `nominas`) para el resumen
@@ -902,6 +942,8 @@ pub fn fetch_all_nominas_for_stats<C: GenericClient>(
             fecha_timbrado: row_get_date(r, 15),
             num_dias_pagados: row_get_f64(r, 16),
             dias_cedula: row_get_f64(r, 17),
+            dias_obra: None,
+            dias_obra_por_mes: BTreeMap::new(),
             total_sueldos: row_get_f64(r, 18),
             total_gravado: row_get_f64(r, 19),
             total_exento: row_get_f64(r, 20),
@@ -970,14 +1012,20 @@ pub fn fetch_percepciones_nomina(
 /// Resumen agregado de las filas ya filtradas, para los KPIs del encabezado.
 pub fn summarize_nominas(rows: &[NominaReporteRowDb]) -> NominaReporteSummaryDb {
     let mut empleados: HashSet<Uuid> = HashSet::new();
+    // La cédula es del mes completo: con varios recibos en el mes cuenta una sola vez por trabajador.
+    let mut meses_contados: HashSet<(Uuid, i32, u32)> = HashSet::new();
     let mut s = NominaReporteSummaryDb {
         total_nominas: rows.len(),
         ..Default::default()
     };
     for r in rows {
         empleados.insert(r.id_empleado);
+        let primera_del_mes =
+            meses_contados.insert((r.id_empleado, r.anio_periodo, month_num_from_es(&r.mes_periodo)));
+        let dias_cedula = if primera_del_mes { r.dias_cedula } else { 0.0 };
         s.dias_pagados += r.num_dias_pagados;
-        s.dias_cedula += r.dias_cedula;
+        s.dias_obra += r.dias_obra.unwrap_or(r.num_dias_pagados);
+        s.dias_cedula += dias_cedula;
         s.total_percepciones += r.total_percepciones;
         if r.dias_cedula <= 0.0 {
             s.nominas_sin_cedula += 1;
@@ -989,7 +1037,7 @@ pub fn summarize_nominas(rows: &[NominaReporteRowDb]) -> NominaReporteSummaryDb 
         let mes_entry = s.totales_por_mes.entry(mes_key).or_default();
         mes_entry.total_nominas += 1;
         mes_entry.dias_pagados += r.num_dias_pagados;
-        mes_entry.dias_cedula += r.dias_cedula;
+        mes_entry.dias_cedula += dias_cedula;
         mes_entry.total_percepciones += r.total_percepciones;
         if r.dias_cedula <= 0.0 {
             mes_entry.nominas_sin_cedula += 1;
@@ -1004,7 +1052,7 @@ pub fn summarize_nominas(rows: &[NominaReporteRowDb]) -> NominaReporteSummaryDb 
         });
         emp_entry.dias_pagados += r.num_dias_pagados;
         emp_entry.total_percepciones += r.total_percepciones;
-        emp_entry.dias_cedula += r.dias_cedula;
+        emp_entry.dias_cedula += dias_cedula;
     }
     // Contar empleados únicos por mes
     for mes in s.totales_por_mes.values_mut() {
@@ -1202,6 +1250,8 @@ pub struct NominaFaltanteDb {
     pub dias_cedula: f64,
     pub dias_nomina_actuales: f64,
     pub dias_faltantes: f64,
+    /// Primer día sin nómina.
+    pub desde: NaiveDate,
     pub clave: String,
     pub is_baja: bool,
     pub id_template_sugerido: Option<Uuid>,
@@ -1209,71 +1259,42 @@ pub struct NominaFaltanteDb {
     pub template_dias: f64,
 }
 
-/// Detecta nóminas faltantes cruzando las cédulas de cuotas (con clave Alta, Baja, Reing, etc.)
-/// con las nóminas registradas para cada empleado y periodo.
+/// Días de la obra que ningún recibo cubre, por trabajador y mes, según los días asignados en las cédulas.
+/// `filas` son las nóminas del mismo alcance.
 pub fn fetch_nominas_faltantes(
     client: &mut Client,
     alcance: AlcanceNominas,
+    filas: &[NominaReporteRowDb],
 ) -> Result<Vec<NominaFaltanteDb>, String> {
+    let revision = match alcance {
+        AlcanceNominas::Revision(id) => Some(id),
+        _ => None,
+    };
+    let calendario = cargar_calendario(client, alcance)?;
+    let mut rangos: HashMap<Uuid, Vec<(NaiveDate, NaiveDate)>> = HashMap::new();
+    for f in filas {
+        if let Some(r) = f.rango_pago() {
+            rangos.entry(f.id_empleado).or_default().push(r);
+        }
+    }
+
+    // Un renglón por trabajador y mes; la clave es la de su último movimiento del mes.
     let sql = format!(
         r#"
-        WITH ced_emp AS (
-            SELECT
-                rl.id_empleado,
-                TRIM(COALESCE(e.nombre, '')) AS nombre,
-                TRIM(COALESCE(e.nss, '')) AS nss,
-                TRIM(COALESCE(e.rfc, '')) AS rfc,
-                UPPER(TRIM(rl.mes_periodo)) AS mes_periodo,
-                rl.anio_periodo AS anio_periodo,
-                SUM(COALESCE(rv.dias_registro_obra, 0)) AS dias_cedula,
-                COALESCE(MAX(TRIM(rdl.clave)), 'NORMAL') AS clave
-            FROM reportes_liquidaciones rl
-            JOIN empleados e ON e.id = rl.id_empleado
-            JOIN reportes_vinculaciones_obras_liquidaciones rv ON rv.id_reporte_liquidacion = rl.id
-            JOIN registros_obras ro ON ro.id = rv.id_registro_obra
-            LEFT JOIN reportes_detalles_liquidaciones rdl ON rdl.id_reporte_liquidacion = rl.id
-            WHERE COALESCE(ro.creado_usuario, false) = true
-              AND {COND_RL_E}
-            GROUP BY rl.id_empleado, e.nombre, e.nss, e.rfc, UPPER(TRIM(rl.mes_periodo)), rl.anio_periodo
-        ),
-        nom_emp AS (
-            SELECT
-                rn.id_empleado,
-                {MES} AS mes_periodo,
-                CAST(strftime('%Y', COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago)) AS INTEGER) AS anio_periodo,
-                SUM(COALESCE(rn.num_dias_pagados, 0)) AS dias_nomina
-            FROM reportes_nominas rn
-            JOIN empleados e ON e.id = rn.id_empleado
-            WHERE (rn.fecha_final_pago IS NOT NULL OR rn.fecha_pago IS NOT NULL OR rn.fecha_inicial_pago IS NOT NULL)
-              AND rn.estado = 'ACTIVO'
-              AND {COND_RN_E}
-            GROUP BY rn.id_empleado, {MES}, CAST(strftime('%Y', COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago)) AS INTEGER)
-        )
-        SELECT
-            c.id_empleado,
-            c.nombre,
-            c.nss,
-            c.rfc,
-            c.mes_periodo,
-            c.anio_periodo,
-            c.dias_cedula,
-            COALESCE(n.dias_nomina, 0.0) AS dias_nomina_actuales,
-            (c.dias_cedula - COALESCE(n.dias_nomina, 0.0)) AS dias_faltantes,
-            c.clave
-        FROM ced_emp c
-        LEFT JOIN nom_emp n
-               ON n.id_empleado = c.id_empleado
-              AND n.mes_periodo = c.mes_periodo
-              AND n.anio_periodo = c.anio_periodo
-        WHERE c.dias_cedula > 0
-          AND (n.dias_nomina IS NULL OR n.dias_nomina < c.dias_cedula - 0.01)
-        ORDER BY c.anio_periodo ASC, c.mes_periodo ASC, c.nombre ASC
+        SELECT rl.id_empleado, TRIM(COALESCE(e.nombre, '')), TRIM(COALESCE(e.nss, '')), TRIM(COALESCE(e.rfc, '')),
+               rl.anio_periodo, {MES} AS mes_num,
+               COALESCE(MAX((SELECT NULLIF(TRIM(d.clave), '') FROM reportes_detalles_liquidaciones d
+                             WHERE d.id_reporte_liquidacion = rl.id
+                             ORDER BY d.fecha DESC NULLS LAST, d.id DESC LIMIT 1)), 'NORMAL')
+        FROM reportes_liquidaciones rl
+        JOIN empleados e ON e.id = rl.id_empleado
+        WHERE rl.estado = 'ACTIVO' AND {COND}
+        GROUP BY rl.id_empleado, e.nombre, e.nss, e.rfc, rl.anio_periodo, mes_num
+        ORDER BY rl.anio_periodo, mes_num, 2
         "#,
-        MES = mes_es_sql("COALESCE(rn.fecha_final_pago, rn.fecha_pago, rn.fecha_inicial_pago)"),
-        COND_RL_E = alcance.condicion("rl", "e"),
-        COND_RN_E = alcance.condicion("rn", "e"),
+        MES = SQL_MES_RL_NOM,
+        COND = alcance.condicion("rl", "e"),
     );
-
     let rows = client
         .query(sql.as_str(), &[&alcance.param()])
         .map_err(|e| format!("Error consultando nóminas faltantes: {}", e))?;
@@ -1281,7 +1302,17 @@ pub fn fetch_nominas_faltantes(
     let mut result = Vec::with_capacity(rows.len());
     for r in &rows {
         let emp_id: Uuid = r.get(0);
-        let clave = row_get_str(r, 9);
+        let anio = row_get_i32(r, 4);
+        let mes = u32::try_from(row_get_i32(r, 5)).unwrap_or(0);
+        let Some((ini_mes, fin_mes)) = limites_mes(anio, mes) else { continue };
+        let en_obra = calendario.dias_en_obra(emp_id, revision, ini_mes, fin_mes);
+        let sin_cubrir: Vec<NaiveDate> = en_obra
+            .iter()
+            .copied()
+            .filter(|d| !rangos.get(&emp_id).is_some_and(|v| v.iter().any(|(i, f)| d >= i && d <= f)))
+            .collect();
+        let Some(desde) = sin_cubrir.first().copied() else { continue };
+        let clave = row_get_str(r, 6);
         let is_baja = clave.to_uppercase().contains("BAJA");
 
         // Buscar plantilla más reciente disponible para este empleado
@@ -1314,11 +1345,12 @@ pub fn fetch_nominas_faltantes(
             nombre_trabajador: row_get_str(r, 1),
             nss: row_get_str(r, 2),
             rfc: row_get_str(r, 3),
-            mes_periodo: row_get_str(r, 4),
-            anio_periodo: row_get_i32(r, 5),
-            dias_cedula: row_get_f64(r, 6),
-            dias_nomina_actuales: row_get_f64(r, 7),
-            dias_faltantes: row_get_f64(r, 8),
+            mes_periodo: month_name_es(mes).to_string(),
+            anio_periodo: anio,
+            dias_cedula: en_obra.len() as f64,
+            dias_nomina_actuales: (en_obra.len() - sin_cubrir.len()) as f64,
+            dias_faltantes: sin_cubrir.len() as f64,
+            desde,
             clave,
             is_baja,
             id_template_sugerido: tpl_id,
@@ -1332,13 +1364,14 @@ pub fn fetch_nominas_faltantes(
 
 /// Clona una nómina plantilla hacia un nuevo periodo destino aplicando la fórmula
 /// proporcional: (Concepto Percepcion / Valor dia original) * dias usuario.
-pub fn create_nomina_from_template(
-    client: &mut Client,
+pub fn create_nomina_from_template<C: GenericClient>(
+    client: &mut C,
     id_empleado: Uuid,
     id_template: Uuid,
     target_mes: &str,
     target_anio: i32,
     target_dias: f64,
+    desde: Option<NaiveDate>,
     conceptos_custom: Option<&[(Uuid, f64)]>,
 ) -> Result<Uuid, String> {
     let tpl_row = client
@@ -1371,8 +1404,11 @@ pub fn create_nomina_from_template(
     let id_registro_patronal: Option<Uuid> = tpl_row.get(8);
 
     let mes_num = month_num_from_es(target_mes);
-    let f_inicio = NaiveDate::from_ymd_opt(target_anio, mes_num, 1)
-        .unwrap_or_else(|| NaiveDate::from_ymd_opt(target_anio, 1, 1).unwrap());
+    let f_inicio = match desde {
+        Some(d) => d,
+        None => NaiveDate::from_ymd_opt(target_anio, mes_num, 1)
+            .ok_or_else(|| format!("El mes de destino «{target_mes}» no es válido"))?,
+    };
     let dias_i64 = (target_dias.round() as i64).max(1);
     let f_fin = f_inicio + chrono::Duration::days(dias_i64 - 1);
     let f_pago = f_fin;
@@ -1475,29 +1511,30 @@ pub struct NominaFaltanteCreateRequest {
     pub target_mes: String,
     pub target_anio: i32,
     pub target_dias: f64,
+    pub desde: Option<NaiveDate>,
 }
 
-/// Creación masiva de nóminas faltantes usando plantillas disponibles.
+/// Creación masiva de nóminas faltantes usando plantillas disponibles, todas o ninguna.
 pub fn create_bulk_missing_nominas(
     client: &mut Client,
     requests: &[NominaFaltanteCreateRequest],
 ) -> Result<usize, String> {
-    let mut count = 0;
+    let mut tx = client.transaction().map_err(|e| format!("Creando nóminas faltantes: {e}"))?;
     for req in requests {
-        let res = create_nomina_from_template(
-            client,
+        create_nomina_from_template(
+            &mut tx,
             req.id_empleado,
             req.id_template,
             &req.target_mes,
             req.target_anio,
             req.target_dias,
+            req.desde,
             None,
-        );
-        if res.is_ok() {
-            count += 1;
-        }
+        )
+        .map_err(|e| format!("{} {}: {e}", req.target_mes, req.target_anio))?;
     }
-    Ok(count)
+    tx.commit().map_err(|e| format!("Creando nóminas faltantes: {e}"))?;
+    Ok(requests.len())
 }
 
  /// Verifica si existen cédulas para una revisión dada.
@@ -1789,7 +1826,7 @@ pub fn export_reporte_nominas_to_excel(
     ws.set_footer(clean_footer);
     ws.set_header_footer_align_with_page(true);
 
-    ws.write_string_with_format(0, 0, "Reporte de Nóminas vs Cédula - CONSTRUAUDIT", &title_fmt).map_err(|e| e.to_string())?;
+    ws.write_string_with_format(0, 0, "Reporte de Nóminas", &title_fmt).map_err(|e| e.to_string())?;
     let sub = format!(
         "Empresa / Cliente: {} | Total Nóminas: {} | Fecha de Generación: {}",
         if cliente_nombre.trim().is_empty() { "Todos los Clientes" } else { cliente_nombre.trim() },
@@ -1800,7 +1837,7 @@ pub fn export_reporte_nominas_to_excel(
 
     let base_headers = [
         "#", "Periodo", "Año", "Mes", "Reg. Patronal", "NSS", "RFC", "CURP",
-        "Nombre del Trabajador", "Días Nóm.", "Días Céd.", "Diferencia",
+        "Nombre del Trabajador", "Días pagados", "Días en obra", "Días fuera de obra",
         "Sueldos Base", "Percep. Gravadas", "Percep. Exentas", "Total Percepciones",
     ];
 
@@ -1834,9 +1871,10 @@ pub fn export_reporte_nominas_to_excel(
 
     let mut row_idx: u32 = 4;
     for (i, r) in rows.iter().enumerate() {
-        let delta = r.num_dias_pagados - r.dias_cedula;
+        let en_obra = r.dias_obra.unwrap_or(r.num_dias_pagados);
+        let delta = r.num_dias_pagados - en_obra;
         tot_dias_nom += r.num_dias_pagados;
-        tot_dias_ced += r.dias_cedula;
+        tot_dias_ced += en_obra;
         tot_sueldos += r.total_sueldos;
         tot_gravado += r.total_gravado;
         tot_exento += r.total_exento;
@@ -1853,8 +1891,8 @@ pub fn export_reporte_nominas_to_excel(
         ws.write_string_with_format(row_idx, 8, &r.nombre_trabajador, &txt_left).map_err(|e| e.to_string())?;
 
         ws.write_number_with_format(row_idx, 9, r.num_dias_pagados, &days_fmt).map_err(|e| e.to_string())?;
-        ws.write_number_with_format(row_idx, 10, r.dias_cedula, &days_fmt).map_err(|e| e.to_string())?;
-        let delta_style = if delta.abs() > 0.01 && r.dias_cedula > 0.0 { &delta_diff_fmt } else { &days_fmt };
+        ws.write_number_with_format(row_idx, 10, en_obra, &days_fmt).map_err(|e| e.to_string())?;
+        let delta_style = if delta.abs() > 0.01 { &delta_diff_fmt } else { &days_fmt };
         ws.write_number_with_format(row_idx, 11, delta, delta_style).map_err(|e| e.to_string())?;
 
         ws.write_number_with_format(row_idx, 12, r.total_sueldos, &curr_fmt).map_err(|e| e.to_string())?;
@@ -2080,6 +2118,8 @@ mod tests {
             fecha_timbrado: None,
             num_dias_pagados: dias_pag,
             dias_cedula: dias_ced,
+            dias_obra: None,
+            dias_obra_por_mes: BTreeMap::new(),
             total_sueldos: per,
             total_gravado: 0.0,
             total_exento: 0.0,
@@ -2094,6 +2134,66 @@ mod tests {
             version_nomina: String::new(),
             nombre_archivo: String::new(),
         }
+    }
+
+    /// Cinco semanas de junio (la primera empieza en mayo y la última termina en julio) contra una obra del 1 de
+    /// junio en adelante: antes sumaba 7 días de mayo y la cédula una vez por recibo.
+    #[test]
+    fn semanas_se_recortan_a_la_obra_y_la_cedula_cuenta_una_vez() {
+        use crate::db::calendario_obra::{AsignacionObraMes, CalendarioObra};
+        let (emp, rev) = (Uuid::now_v7(), Uuid::now_v7());
+        let dia = |m, d| NaiveDate::from_ymd_opt(2025, m, d).unwrap();
+        let asig = |mes, dias| AsignacionObraMes {
+            id_empleado: emp,
+            id_revision: rev,
+            revision: "R".into(),
+            obra: "OBRA A".into(),
+            anio: 2025,
+            mes,
+            dias,
+            inicio: Some(dia(6, 1)),
+            fin: Some(dia(7, 6)),
+            movimientos: Vec::new(),
+        };
+        let cal = CalendarioObra::colocar(&[asig(6, 30), asig(7, 6)]);
+        let mut filas: Vec<NominaReporteRowDb> = (0..6)
+            .map(|s| {
+                let ini = dia(5, 26) + chrono::Duration::days(7 * s);
+                let fin = ini + chrono::Duration::days(6);
+                let mut f = fila(emp, 7.0, if fin.month() == 6 { 30.0 } else { 6.0 }, 1951.6);
+                f.fecha_inicial_pago = Some(ini);
+                f.fecha_final_pago = Some(fin);
+                f.anio_periodo = 2025;
+                f.mes_periodo = month_name_es(fin.month()).to_string();
+                f
+            })
+            .collect();
+        aplicar_calendario(&mut filas, &cal, Some(rev));
+        assert_eq!(filas[0].dias_obra, Some(1.0));
+        assert_eq!(filas[5].dias_obra, Some(7.0));
+        assert_eq!(filas[5].dias_obra_por_mes[&(2025, 6)], 1.0);
+        let r = summarize_nominas(&filas);
+        assert_eq!((r.dias_pagados, r.dias_obra, r.dias_cedula), (42.0, 36.0, 36.0));
+
+        // Un recibo repetido del mismo periodo no suma días.
+        let mut repetidas = vec![filas[1].clone(), filas[1].clone()];
+        repetidas[1].id_nomina = Uuid::now_v7();
+        aplicar_calendario(&mut repetidas, &cal, Some(rev));
+        assert_eq!(summarize_nominas(&repetidas).dias_obra, 7.0);
+    }
+
+    #[test]
+    fn el_mismo_concepto_no_se_repite_en_columnas() {
+        let id = Uuid::now_v7();
+        let (encabezados, montos) = alinear_percepciones(&[
+            (id, "Sueldo".into(), 100.0),
+            (id, "sueldo ".into(), 5.0),
+            (id, "séptimo  día".into(), 20.0),
+            (id, "SEPTIMO DIA".into(), 1.0),
+        ]);
+        assert_eq!(encabezados.len(), 2);
+        assert_eq!(montos[&id].iter().sum::<f64>(), 126.0);
+        assert_eq!(encabezados[1], "Sueldo");
     }
 
     #[test]
@@ -2160,7 +2260,7 @@ mod tests {
         assert_eq!(s.total_nominas, 3);
         assert_eq!(s.total_empleados, 2, "dos empleados distintos");
         assert_eq!(s.dias_pagados, 75.0);
-        assert_eq!(s.dias_cedula, 45.0);
+        assert_eq!(s.dias_cedula, 30.0, "la cédula del mes cuenta una vez por trabajador");
         assert_eq!(s.total_percepciones, 2400.0);
         assert_eq!(s.nominas_sin_cedula, 1, "solo la fila de e2 lacks cédula");
     }

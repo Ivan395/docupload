@@ -3,6 +3,7 @@ pub mod analistas;
 pub mod asignacion_ops;
 pub mod bitacora_reportes;
 pub mod calendario;
+pub mod calendario_obra;
 pub mod catalogos;
 pub mod cedulas;
 pub mod client;

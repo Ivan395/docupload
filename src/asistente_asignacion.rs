@@ -16,8 +16,10 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use uuid::Uuid;
 
 use crate::asignacion_view_logic::{construir_matriz, etiqueta_mes, CeldaMes, FilaEmpleado, MatrizAsignacion};
-use crate::db::bitacora_reportes::ultimo_lote_revision;
+use crate::db::calendario_obra::{cargar_calendario, limites_mes, CalendarioObra};
+use crate::db::nominas_reporte::AlcanceNominas;
 use crate::db::reporte_liquidaciones::{batch_assign_multiple_obras_to_employees, ObraOptionDb};
+use crate::db::topes::vigencia_en_mes;
 use crate::db::DbPool;
 use crate::reporte_view_logic::{sync_and_load_reporte_data, ReporteSessionState};
 use crate::{show_toast_message, AppData, AppLogic, AsigAsistentePrevia, MainWindow};
@@ -401,22 +403,97 @@ fn obras_texto(ids: &[Uuid], numeros: &HashMap<Uuid, String>) -> String {
     nombres.join(", ")
 }
 
-/// Regla 0: asigna todas las obras de la revisión; el algoritmo reparte cada día por vigencia.
-pub fn planear_por_vigencia(m: &MatrizAsignacion, obras: &[ObraOptionDb], solo_sin_obra: bool) -> PlanAsistente {
+/// Días de la obra que le quedan libres al trabajador en el mes, y el aviso si otra obra ya ocupa parte.
+struct DiasLibres {
+    dias: i32,
+    aviso: Option<String>,
+}
+
+/// Cruza el tope de la obra en la celda con los días que el trabajador ya tiene en obras de otras revisiones.
+fn dias_libres(
+    f: &FilaEmpleado,
+    c: &CeldaMes,
+    obra: &ObraOptionDb,
+    tope: i32,
+    revision: Uuid,
+    calendario: &CalendarioObra,
+) -> DiasLibres {
+    let Some((ini_mes, fin_mes)) = limites_mes(i32::from(c.anio), u32::try_from(c.mes).unwrap_or(0)) else {
+        return DiasLibres { dias: tope, aviso: None };
+    };
+    let ini = obra.fecha_inicio.map_or(ini_mes, |i| i.max(ini_mes));
+    let fin = obra.fecha_fin.map_or(fin_mes, |f| f.min(fin_mes));
+    let ocupados = calendario.ocupados_por_otras(f.id_empleado, revision, ini, fin);
+    if ocupados.is_empty() {
+        return DiasLibres { dias: tope, aviso: None };
+    }
+    let libres = ((fin - ini).num_days() as i32 + 1 - ocupados.len() as i32).max(0);
+    let mut obras: Vec<String> =
+        ocupados.iter().map(|(_, o)| format!("{} ({})", o.obra, o.revision)).collect::<BTreeSet<_>>().into_iter().collect();
+    obras.truncate(3);
+    DiasLibres {
+        dias: tope.min(libres),
+        aviso: Some(format!("{} días ya están en {}", ocupados.len(), obras.join(", "))),
+    }
+}
+
+/// Regla 0: asigna las obras de la revisión según su vigencia. Con una sola obra vigente en el mes se proponen
+/// sus días exactos, sin contar los que el trabajador ya tiene en obras de otras revisiones; con varias, el
+/// algoritmo de asignación reparte cada día por vigencia.
+pub fn planear_por_vigencia(
+    m: &MatrizAsignacion,
+    obras: &[ObraOptionDb],
+    solo_sin_obra: bool,
+    revision: Uuid,
+    calendario: &CalendarioObra,
+) -> PlanAsistente {
     let ids: Vec<Uuid> = obras.iter().map(|o| o.id).collect();
-    let texto = format!("Vigentes en cada día ({})", ids.len());
+    let numeros = numeros_por_id(obras);
     let mut acc = Constructor::default();
     for (f, c) in celdas_de(m) {
         if let Some(motivo) = motivo_exclusion(c, solo_sin_obra) {
             acc.omitir(previa_de(f, c, String::new(), motivo.to_string(), true));
-        } else if ids.is_empty() {
+            continue;
+        }
+        if ids.is_empty() {
             acc.omitir(previa_de(f, c, String::new(), "la revisión no tiene obras".to_string(), true));
-        } else {
-            let fila = previa_de(f, c, texto.clone(), verbo(c).to_string(), false);
-            acc.asignar(c.id_reporte, ids.clone(), None, fila);
+            continue;
+        }
+        // Obras que pueden contar en el mes: las ya puestas (se reemplazan) y las opciones de la celda.
+        let vigentes: Vec<&ObraOptionDb> = obras.iter().filter(|o| dias_vigentes(c, o) > 0).collect();
+        match vigentes.as_slice() {
+            [] => acc.omitir(previa_de(f, c, String::new(), "ninguna obra está vigente en el mes".to_string(), true)),
+            [obra] => {
+                let tope = dias_vigentes(c, obra);
+                let libres = dias_libres(f, c, obra, tope, revision, calendario);
+                let nota = libres.aviso.as_deref().map(|a| format!(" · {a}")).unwrap_or_default();
+                if libres.dias <= 0 {
+                    acc.omitir(previa_de(f, c, obra.numero.clone(), format!("sin días libres{nota}"), true));
+                    continue;
+                }
+                let texto = format!("{} · {} días", obra.numero, libres.dias);
+                let fila = previa_de(f, c, texto, format!("{}{nota}", verbo(c)), false);
+                acc.asignar(c.id_reporte, vec![obra.id], i16::try_from(libres.dias).ok(), fila);
+            }
+            varias => {
+                let ids_mes: Vec<Uuid> = varias.iter().map(|o| o.id).collect();
+                let aviso = varias
+                    .iter()
+                    .find_map(|o| dias_libres(f, c, o, dias_vigentes(c, o), revision, calendario).aviso)
+                    .map(|a| format!(" · revisa: {a}"))
+                    .unwrap_or_default();
+                let texto = format!("{} (reparto por día)", obras_texto(&ids_mes, &numeros));
+                let fila = previa_de(f, c, texto, format!("{}{aviso}", verbo(c)), false);
+                acc.asignar(c.id_reporte, ids_mes, None, fila);
+            }
         }
     }
     acc.finalizar()
+}
+
+/// Días del mes en los que la obra está vigente y el trabajador disponible, sin contar otras obras de la celda.
+fn dias_vigentes(c: &CeldaMes, obra: &ObraOptionDb) -> i32 {
+    vigencia_en_mes(c.anio, c.mes, obra.fecha_inicio, obra.fecha_fin, &c.movimientos).unwrap_or(c.disponibles).min(c.disponibles)
 }
 
 /// Regla 1: asigna una sola obra a todos los empleado-mes de los meses indicados.
@@ -693,7 +770,14 @@ fn obra_seleccionada(app: &AppData) -> Result<Uuid, String> {
         .ok_or_else(|| "Elija una obra.".to_string())
 }
 
-/// Calcula el plan según la regla elegida. Pura salvo las consultas de la regla de copia.
+fn revision_de(st: &ReporteSessionState) -> Result<Uuid, String> {
+    st.current_revision_id
+        .as_deref()
+        .and_then(|r| Uuid::parse_str(r).ok())
+        .ok_or_else(|| "Seleccione una revisión antes de continuar.".to_string())
+}
+
+/// Calcula el plan según la regla elegida. Consulta la base para las reglas por vigencia y de copia.
 fn calcular_plan(
     ui: &MainWindow,
     pool: &Option<Arc<DbPool>>,
@@ -710,7 +794,16 @@ fn calcular_plan(
     let m = construir_matriz(&st.all_rows, &st.obras_options);
 
     match regla {
-        0 => Ok(planear_por_vigencia(&m, &st.obras_options, solo_sin_obra)),
+        0 => {
+            let revision = revision_de(&st)?;
+            let mut client = pool
+                .as_ref()
+                .ok_or_else(|| "Sin conexión a la base de datos.".to_string())?
+                .get()
+                .map_err(|e| format!("conexión a la base de datos: {e}"))?;
+            let calendario = cargar_calendario(&mut *client, AlcanceNominas::Revision(revision))?;
+            Ok(planear_por_vigencia(&m, &st.obras_options, solo_sin_obra, revision, &calendario))
+        }
         1 => {
             let obra_id = obra_seleccionada(&app)?;
             let desde = app.get_asig_asistente_mes_desde_idx();
@@ -797,22 +890,6 @@ fn aplicar_grupos(client: &mut Client, rev: Uuid, plan: &PlanAsistente) -> Resul
         reportes_total += reportes.len();
     }
     Ok((reportes_total, total_lotes))
-}
-
-/// Actualiza las propiedades de deshacer con el último lote de la revisión.
-fn actualizar_deshacer(ui: &MainWindow, ultimo: Option<(Uuid, String)>) {
-    let app_data = ui.global::<AppData>();
-    match ultimo {
-        Some((_, accion)) => {
-            let hora = chrono::Local::now().format("%H:%M");
-            app_data.set_asig_ultimo_cambio(format!("{accion} · {hora}").into());
-            app_data.set_asig_puede_deshacer(true);
-        }
-        None => {
-            app_data.set_asig_ultimo_cambio(SharedString::default());
-            app_data.set_asig_puede_deshacer(false);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -981,24 +1058,13 @@ pub fn wire_asistente_callbacks(
                 "Aplicando el asistente de asignación…",
                 "Asignando obras a los empleado-mes de la vista previa, por lotes, y recalculando el prorrateo.",
                 move || match pool_hilo.get() {
-                    Err(e) => (Err(format!("conexión a la base de datos: {e}")), None),
-                    Ok(mut client) => {
-                        let resultado = aplicar_grupos(&mut client, rev, &plan);
-                        let deshacer = match ultimo_lote_revision(&mut *client, rev) {
-                            Ok(d) => d,
-                            Err(e) => {
-                                log::error!("Asistente de asignación: consulta de bitácora: {e}");
-                                None
-                            }
-                        };
-                        (resultado, deshacer)
-                    }
+                    Err(e) => Err(format!("conexión a la base de datos: {e}")),
+                    Ok(mut client) => aplicar_grupos(&mut client, rev, &plan),
                 },
-                move |ui, (resultado, deshacer)| {
+                move |ui, resultado: Result<(usize, usize), String>| {
                     let app = ui.global::<AppData>();
                     app.set_asig_procesando(false);
                     sync_and_load_reporte_data(ui, &pool_recarga, &session_recarga, &rev_str, false);
-                    actualizar_deshacer(ui, deshacer);
                     match resultado {
                         Ok((n, k)) => {
                             app.set_show_asig_asistente(false);
@@ -1116,6 +1182,7 @@ mod tests {
             observacion: String::new(),
             cedula_actualizada: false,
             opciones: Vec::new(),
+            movimientos: Vec::new(),
         }
     }
 
@@ -1152,7 +1219,7 @@ mod tests {
 
     #[test]
     fn por_vigencia_solo_sin_obra_omite_con_motivo() {
-        let plan = planear_por_vigencia(&matriz_base(), &obras_base(), true);
+        let plan = planear_por_vigencia(&matriz_base(), &obras_base(), true, Uuid::nil(), &CalendarioObra::default());
         assert_eq!(plan.aplicables, 1);
         assert_eq!(plan.omitidos, 2);
         assert_eq!(plan.grupos.len(), 1);
@@ -1166,11 +1233,38 @@ mod tests {
 
     #[test]
     fn por_vigencia_todos_reasigna_y_agrupa() {
-        let plan = planear_por_vigencia(&matriz_base(), &obras_base(), false);
+        let plan = planear_por_vigencia(&matriz_base(), &obras_base(), false, Uuid::nil(), &CalendarioObra::default());
         assert_eq!(plan.aplicables, 2);
         assert_eq!(plan.omitidos, 1);
         assert_eq!(plan.grupos.len(), 1);
         assert_eq!(plan.grupos[0].1.len(), 2);
+    }
+
+    /// El trabajador ya tiene 11 de los 15 días de la obra en otra revisión: solo se proponen los 4 libres.
+    #[test]
+    fn por_vigencia_descuenta_los_dias_de_otra_revision() {
+        use crate::db::calendario_obra::AsignacionObraMes;
+        let f = |d| chrono::NaiveDate::from_ymd_opt(2026, 1, d).unwrap();
+        let mut b = obra(101, "B");
+        (b.fecha_inicio, b.fecha_fin) = (Some(f(3)), Some(f(17)));
+        let otra = AsignacionObraMes {
+            id_empleado: id(1),
+            id_revision: id(70),
+            revision: "R1".into(),
+            obra: "A".into(),
+            anio: 2026,
+            mes: 1,
+            dias: 13,
+            inicio: Some(f(1)),
+            fin: Some(f(13)),
+            movimientos: Vec::new(),
+        };
+        let cal = CalendarioObra::colocar(&[otra]);
+        let plan = planear_por_vigencia(&matriz_base(), &[b.clone()], true, id(71), &cal);
+        assert_eq!(plan.grupos, vec![(vec![id(101)], vec![id(1)], Some(4))]);
+        assert!(plan.previa.iter().any(|p| p.obras.contains("4 días") && p.resultado.contains("A (R1)")));
+        let sin_otra = planear_por_vigencia(&matriz_base(), &[b], true, id(71), &CalendarioObra::default());
+        assert_eq!(sin_otra.grupos[0].2, Some(15));
     }
 
     #[test]

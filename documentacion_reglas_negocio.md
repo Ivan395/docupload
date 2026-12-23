@@ -586,7 +586,7 @@ Sea $\text{dias\_base} = \text{dias\_cedula}$ y $d_{\text{obra}}$ los días asig
   $$\text{factor} = \frac{d_{\text{obra}}}{\text{dias\_base}}$$
 
   *(En PostgreSQL `batch_save_reporte_row_updates`, este factor se acota con `.clamp(0.0, 10.0)` y se aplica con `ROUND((COALESCE(dl.col, rdl.col, 0.0) * factor)::numeric, 2)`).*
-- Cada una de las 11 ramas (`cf`, `exc_pat`, `exc_obr`, `pd_pat`, `pd_obr`, `gmp_pat`, `gmp_obr`, `rt`, `iv_pat`, `iv_obr`, `gps`) y el `subtotal` se multiplican por $\text{factor}$ y se redondean a 2 decimales (`round2(v) = (v * 100.0).round() / 100.0`).
+- Cada una de las 11 ramas (`cf`, `exc_pat`, `exc_obr`, `pd_pat`, `pd_obr`, `gmp_pat`, `gmp_obr`, `rt`, `iv_pat`, `iv_obr`, `gps`) y el `subtotal` se multiplican por $\text{factor}$ y se redondean a 2 decimales (`round2(v) = (v * 100.0).round() / 100.0`). Los centavos que sobran o faltan al redondear rama por rama se reparten entre las ramas cuyo redondeo se alejó más del valor exacto, para que patronal + obrera = subtotal (`repartir_centavos`).
 - **Totales patronal y obrera en memoria (`recalculate_row_in_memory`)**:
 
   $$\text{Patronal} = \operatorname{round2}(\text{CF} + \text{Exc\_Pat} + \text{PD\_Pat} + \text{GMP\_Pat} + \text{RT} + \text{IV\_Pat} + \text{GPS})$$
@@ -823,3 +823,10 @@ Exporta `./output/Reporte_Nominas_<Cliente>_<YYYYMMDD_HHMMSS>.xlsx` sobre `filte
 5. **Columna `"S. Diario"` en tabla de Vista 9**: la celda en `nominas_view_logic.rs:425` muestra `r.salario_diario_integrado` (SDI) bajo el encabezado `"S. Diario"`, mientras el Excel sí separa columnas `SDI` y `SDI Calculado`.
 6. **Totales por RP/Obra sin tabla en UI de Vista 9**: `nominas_totales_por_registro_patronal` se consulta y publica hacia `AppData`, pero no tiene bloque visual en `ui/nominas_view.slint` (solo aparece como Hoja 2 `"Resumen por Obra"` del Excel).
 7. **Campo `nominas_faltantes_search` sin input**: existe el estado en Rust pero el modal de faltantes en `.slint` no incluye caja de búsqueda.
+
+## Días de nómina en obra y papel de trabajo (0.6.18)
+
+- **Calendario de obra** (`src/db/calendario_obra.rs`): coloca los días asignados de cada trabajador dentro de la vigencia de la obra, con el trabajador activo y sin repetir días que ya tiene en otra obra del mismo registro patronal, aunque sea de otra revisión.
+- **Días en obra de un recibo**: los días de su periodo de pago que el calendario coloca en la revisión. Un día cubierto por dos recibos cuenta una vez. La comparación contra la cédula es por trabajador y mes, y la cédula cuenta una sola vez.
+- **Asistente por vigencia**: propone los días libres del trabajador y avisa en qué obra están los demás.
+- **Papel de trabajo** (`src/papel_trabajo.rs`): base pagada = Σ GPS de la obra ÷ 0.01 sin redondear por renglón; nómina de la obra = sueldo + séptimo día (en semana partida, séptimo día 0 y sueldo = días × salario diario); base omitida = nómina × factor de integración (1.04931507) − base pagada + días × (SDI propuesto − SDI cotizado). Las demás percepciones se muestran y no entran.

@@ -73,6 +73,7 @@ mod revisiones_lote_view_logic;
 mod fases_revision_ui;
 mod entregable_logic;
 mod operacion_ui;
+mod papel_trabajo;
 pub mod sat;
 pub mod sua_export;
 pub mod paths;
@@ -8519,29 +8520,22 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // La vista de nóminas no depende de una revisión seleccionada (las nóminas
-    // viven en revisiones sintéticas por periodo), así que se habilita siempre
-    // que el reporte tenga datos que mostrar.
+    // La vista de nóminas se habilita en cuanto hay nóminas en el reporte; los datos se cargan al abrirla.
     if let Some(pool_nom) = db_pool.clone() {
         let ui_weak = main_window.as_weak();
-        let sess = nominas_session.clone();
         std::thread::spawn(move || {
             // Se reintenta hasta que el pool tenga una conexión disponible.
             for _ in 0..30 {
-                let tiene = pool_nom
-                    .get()
-                    .ok()
-                    .and_then(|mut client| {
-                        crate::db::nominas_reporte::fetch_nominas_reporte(&mut client, crate::db::nominas_reporte::AlcanceNominas::Todo).ok()
-                    })
-                    .map(|v| !v.is_empty())
-                    .unwrap_or(false);
-
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.global::<AppData>().set_nominas_access_allowed(tiene);
-                    if tiene {
-                        let _ = sync_and_load_nominas_data(&ui, &pool_nom, &sess, None);
-                    }
+                let hay = pool_nom.get().ok().and_then(|mut client| {
+                    client
+                        .query_one("SELECT EXISTS (SELECT 1 FROM reportes_nominas WHERE estado = 'ACTIVO')", &[])
+                        .ok()
+                        .map(|f| f.get::<_, bool>(0))
+                });
+                if let Some(hay) = hay {
+                    let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                        ui.global::<AppData>().set_nominas_access_allowed(hay);
+                    });
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));

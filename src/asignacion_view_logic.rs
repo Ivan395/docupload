@@ -15,7 +15,7 @@ use crate::db::bitacora_reportes::{deshacer_lote, ultimo_lote_revision};
 use crate::db::asignacion_ops::revertir_reportes_empleado;
 use crate::db::reporte_liquidaciones::{
     add_obra_vinculacion_for_employee, batch_assign_multiple_obras_to_employees,
-    batch_save_reporte_row_updates, ObraOptionDb,
+    batch_save_reporte_row_updates, EmployeeMovement, ObraOptionDb,
     ReporteLiquidacionRowDb,
 };
 use crate::db::topes::{efectivos_de, movimientos_de, tope_dias_obra, vigencia_en_mes};
@@ -71,6 +71,8 @@ pub struct CeldaMes {
     pub cedula_actualizada: bool,
     /// Obras del catálogo (sin chip aquí) con tope > 0 en el mes; vacío si la celda es baja.
     pub opciones: Vec<OpcionObraCelda>,
+    /// Altas, reingresos y bajas del trabajador en el mes.
+    pub movimientos: Vec<EmployeeMovement>,
 }
 
 /// Fila de la matriz: un empleado con una celda opcional por mes.
@@ -330,6 +332,7 @@ fn construir_celda(id_reporte: Uuid, grupo: &[&ReporteLiquidacionRowDb], obras: 
         observacion,
         cedula_actualizada,
         opciones,
+        movimientos: movs,
     }
 }
 
@@ -819,22 +822,6 @@ fn refrescar_asignacion(ui: &MainWindow, session: &Arc<Mutex<ReporteSessionState
     }
 }
 
-/// Actualiza las propiedades de deshacer con el último lote de la revisión.
-fn actualizar_deshacer(ui: &MainWindow, ultimo: Option<(Uuid, String)>) {
-    let app_data = ui.global::<AppData>();
-    match ultimo {
-        Some((_, accion)) => {
-            let hora = chrono::Local::now().format("%H:%M");
-            app_data.set_asig_ultimo_cambio(format!("{accion} · {hora}").into());
-            app_data.set_asig_puede_deshacer(true);
-        }
-        None => {
-            app_data.set_asig_ultimo_cambio(SharedString::default());
-            app_data.set_asig_puede_deshacer(false);
-        }
-    }
-}
-
 /// Ejecuta una acción de BD sobre la revisión activa EN SEGUNDO PLANO y luego recarga el reporte.
 ///
 /// La acción recibe una copia del estado de la sesión (no bloquea la interfaz ni el lock de sesión).
@@ -883,24 +870,13 @@ fn ejecutar_accion<F>(
         "Aplicando el cambio, registrándolo en la bitácora y recalculando el prorrateo.",
         move || {
             match pool_hilo.get() {
-                Err(e) => (Err(format!("conexión a la base de datos: {e}")), None),
-                Ok(mut client) => {
-                    let resultado = accion(&mut *client, rev, &instantanea);
-                    let deshacer = match ultimo_lote_revision(&mut *client, rev) {
-                        Ok(d) => d,
-                        Err(e) => {
-                            log::error!("Asignación por empleado: consulta de bitácora: {e}");
-                            None
-                        }
-                    };
-                    (resultado, deshacer)
-                }
+                Err(e) => Err(format!("conexión a la base de datos: {e}")),
+                Ok(mut client) => accion(&mut *client, rev, &instantanea),
             }
         },
-        move |ui, (resultado, deshacer): (Result<String, String>, Option<(Uuid, String)>)| {
+        move |ui, resultado: Result<String, String>| {
             ui.global::<AppData>().set_asig_procesando(false);
             sync_and_load_reporte_data(ui, &pool_recarga, &session_recarga, &rev_str, false);
-            actualizar_deshacer(ui, deshacer);
             match resultado {
                 Ok(mensaje) => show_toast_message(ui, &mensaje),
                 Err(e) => {
@@ -1328,7 +1304,7 @@ pub fn wire_asignacion_callbacks(
                     None => Ok("No hay cambios para deshacer.".to_string()),
                     Some((lote, accion)) => {
                         deshacer_lote(client, lote)?;
-                        Ok(format!("Se deshizo: {accion}"))
+                        Ok(format!("Se deshizo: {}", crate::db::bitacora_reportes::nombre_accion(&accion)))
                     }
                 }
             });

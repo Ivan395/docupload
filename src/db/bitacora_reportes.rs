@@ -23,6 +23,20 @@ pub const ACCION_REVERTIR: &str = "REVERTIR";
 pub const ACCION_DESHACER: &str = "DESHACER";
 pub const ACCION_DESACTIVAR_OBRA: &str = "DESACTIVAR_OBRA";
 
+/// Nombre de la acción para el analista (los códigos de arriba solo se guardan en la bitácora).
+pub fn nombre_accion(accion: &str) -> &str {
+    match accion.trim() {
+        ACCION_DIAS => "cambio de días",
+        ACCION_VINCULAR => "obra agregada",
+        ACCION_DESVINCULAR => "obra quitada",
+        ACCION_ASIGNAR_LOTE => "asignación de obras",
+        ACCION_REVERTIR => "regreso al original",
+        ACCION_DESHACER => "cambio deshecho",
+        ACCION_DESACTIVAR_OBRA => "obra desactivada",
+        otra => otra,
+    }
+}
+
 /// Reactiva las obras que el lote desactivó (`registros_obras.activa`). Deshacer una desactivación
 /// debe devolver la obra al catálogo activo.
 const SQL_REACTIVAR_OBRAS_DEL_LOTE: &str = "UPDATE registros_obras SET activa = true, desactivada_at = NULL \

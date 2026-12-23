@@ -273,7 +273,7 @@ export component NominasView inherits Rectangle {
 
             KpiCard { label: "NÓMINAS"; value: AppData.nominas_kpi_total_str; accent: #1e3a8a; }
             KpiCard { label: "TRABAJADORES"; value: AppData.nominas_kpi_empleados_str; accent: #2563eb; }
-            KpiCard { label: "DÍAS PAGADOS (NÓMINA)"; value: AppData.nominas_kpi_dias_pagados_str; accent: #0891b2; }
+            KpiCard { label: "DÍAS EN OBRA (DE PAGADOS)"; value: AppData.nominas_kpi_dias_pagados_str; accent: #0891b2; }
             KpiCard { label: "DÍAS CÉDULA"; value: AppData.nominas_kpi_dias_cedula_str; accent: #7c3aed; }
             KpiCard { label: "DIFERENCIA"; value: AppData.nominas_kpi_dias_delta_str; accent: #c2410c; }
             KpiCard { label: "TOTAL PERCEPCIONES"; value: AppData.nominas_kpi_percepciones_str; accent: #15803d; }
@@ -484,9 +484,10 @@ export component NominasView inherits Rectangle {
                                 Text { width: 88px; text: "F. Fin"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
                                 Text { width: 88px; text: "F. Pago"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
                                 Text { width: 82px; text: "F. CFDI"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { width: 92px; text: "Días Nóm. ✏"; font-size: 11px; font-weight: 700; color: #1d4ed8; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { width: 70px; text: "Días Céd."; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { width: 60px; text: "Dif."; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { width: 92px; text: "Pagados ✏"; font-size: 11px; font-weight: 700; color: #1d4ed8; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { width: 70px; text: "En obra"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { width: 78px; text: "Cédula mes"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { width: 60px; text: "Dif. mes"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
 
                                 // Columnas dinamicas: un encabezado por cada concepto de percepcion
                                 for h in AppData.nominas_percepcion_headers : Text {
@@ -600,6 +601,16 @@ export component NominasView inherits Rectangle {
 
                                 Text {
                                     width: 70px;
+                                    text: item.dias_obra_str;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #0891b2;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    width: 78px;
                                     text: item.dias_cedula_str;
                                     font-size: 12px;
                                     font-weight: 700;
