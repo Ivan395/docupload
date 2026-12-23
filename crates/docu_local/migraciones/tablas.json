@@ -41,6 +41,7 @@
   "reportes_detalles_nominas",
   "reportes_vinculaciones_obras_liquidaciones",
   "respaldo_depuracion",
+  "revisiones_fases",
   "revisiones_permisos",
   "subdelegacion",
   "vinculaciones_obras_liquidaciones"
@@ -1058,26 +1059,6 @@
    ],
    "indices": [
     {
-     "nombre": "uq_registros_patronales_id_cliente_registro",
-     "unico": true,
-     "columnas": [
-      "id_cliente",
-      "registro"
-     ],
-     "nulls_not_distinct": false,
-     "where": null
-    },
-    {
-     "nombre": "uq_registros_patronales_id_rel_del_sub",
-     "unico": true,
-     "columnas": [
-      "id",
-      "id_rel_del_sub"
-     ],
-     "nulls_not_distinct": false,
-     "where": null
-    },
-    {
      "nombre": "idx_registros_patronales_id_cliente",
      "unico": false,
      "columnas": [
@@ -1109,6 +1090,26 @@
      "unico": false,
      "columnas": [
       "registro"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_registros_patronales_id_cliente_registro",
+     "unico": true,
+     "columnas": [
+      "id_cliente",
+      "registro"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_registros_patronales_id_rel_del_sub",
+     "unico": true,
+     "columnas": [
+      "id",
+      "id_rel_del_sub"
      ],
      "nulls_not_distinct": false,
      "where": null
@@ -1481,7 +1482,7 @@
      "columnas_ref": [
       "id"
      ],
-     "on_delete": "CASCADE"
+     "on_delete": "RESTRICT"
     },
     {
      "columnas": [
@@ -1491,7 +1492,7 @@
      "columnas_ref": [
       "id"
      ],
-     "on_delete": "CASCADE"
+     "on_delete": "RESTRICT"
     },
     {
      "columnas": [
@@ -1526,6 +1527,24 @@
    ],
    "indices": [
     {
+     "nombre": "idx_revisiones_id_concepto_diferencia",
+     "unico": false,
+     "columnas": [
+      "id_concepto_diferencia"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "idx_revisiones_id_registro_patronal",
+     "unico": false,
+     "columnas": [
+      "id_registro_patronal"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    },
+    {
      "nombre": "uq_revisiones_id_registro_patronal_folio",
      "unico": true,
      "columnas": [
@@ -1541,24 +1560,6 @@
      "columnas": [
       "id_registro_patronal",
       "nombre"
-     ],
-     "nulls_not_distinct": false,
-     "where": null
-    },
-    {
-     "nombre": "idx_revisiones_id_concepto_diferencia",
-     "unico": false,
-     "columnas": [
-      "id_concepto_diferencia"
-     ],
-     "nulls_not_distinct": false,
-     "where": null
-    },
-    {
-     "nombre": "idx_revisiones_id_registro_patronal",
-     "unico": false,
-     "columnas": [
-      "id_registro_patronal"
      ],
      "nulls_not_distinct": false,
      "where": null
@@ -1874,16 +1875,6 @@
    ],
    "indices": [
     {
-     "nombre": "uq_archivos_cedulas_rp_sha",
-     "unico": true,
-     "columnas": [
-      "id_registro_patronal",
-      "sha256"
-     ],
-     "nulls_not_distinct": false,
-     "where": null
-    },
-    {
      "nombre": "idx_archivos_cedulas_rp_periodo",
      "unico": false,
      "columnas": [
@@ -1902,6 +1893,16 @@
      ],
      "nulls_not_distinct": false,
      "where": "((estado)::text = 'STAGED'::text)"
+    },
+    {
+     "nombre": "uq_archivos_cedulas_rp_sha",
+     "unico": true,
+     "columnas": [
+      "id_registro_patronal",
+      "sha256"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
     }
    ]
   },
@@ -2589,18 +2590,6 @@
    ],
    "indices": [
     {
-     "nombre": "uq_liquidaciones_rp_emp_periodo",
-     "unico": true,
-     "columnas": [
-      "id_registro_patronal",
-      "id_empleado",
-      "anio_periodo",
-      "mes_periodo_int"
-     ],
-     "nulls_not_distinct": true,
-     "where": null
-    },
-    {
      "nombre": "idx_liquidaciones_emp_rp",
      "unico": false,
      "columnas": [
@@ -2657,6 +2646,18 @@
       "mes_periodo_int"
      ],
      "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_liquidaciones_rp_emp_periodo",
+     "unico": true,
+     "columnas": [
+      "id_registro_patronal",
+      "id_empleado",
+      "anio_periodo",
+      "mes_periodo_int"
+     ],
+     "nulls_not_distinct": true,
      "where": null
     }
    ]
@@ -3427,20 +3428,20 @@
    ],
    "indices": [
     {
-     "nombre": "uq_empleados_duplicados_descartados",
-     "unico": true,
+     "nombre": "idx_empleados_duplicados_descartados_cliente",
+     "unico": false,
      "columnas": [
-      "id_empleado_a",
-      "id_empleado_b"
+      "id_cliente"
      ],
      "nulls_not_distinct": false,
      "where": null
     },
     {
-     "nombre": "idx_empleados_duplicados_descartados_cliente",
-     "unico": false,
+     "nombre": "uq_empleados_duplicados_descartados",
+     "unico": true,
      "columnas": [
-      "id_cliente"
+      "id_empleado_a",
+      "id_empleado_b"
      ],
      "nulls_not_distinct": false,
      "where": null
@@ -3531,20 +3532,20 @@
    ],
    "indices": [
     {
-     "nombre": "uq_empleados_nss_equivalencias_cliente_nss",
-     "unico": true,
+     "nombre": "idx_empleados_nss_equivalencias_empleado",
+     "unico": false,
      "columnas": [
-      "id_cliente",
-      "nss_alterno"
+      "id_empleado"
      ],
      "nulls_not_distinct": false,
      "where": null
     },
     {
-     "nombre": "idx_empleados_nss_equivalencias_empleado",
-     "unico": false,
+     "nombre": "uq_empleados_nss_equivalencias_cliente_nss",
+     "unico": true,
      "columnas": [
-      "id_empleado"
+      "id_cliente",
+      "nss_alterno"
      ],
      "nulls_not_distinct": false,
      "where": null
@@ -4050,16 +4051,6 @@
    ],
    "indices": [
     {
-     "nombre": "uq_registros_obras_id_revision_numero",
-     "unico": true,
-     "columnas": [
-      "id_revision",
-      "numero"
-     ],
-     "nulls_not_distinct": false,
-     "where": null
-    },
-    {
      "nombre": "idx_registros_obras_id_registro_patronal",
      "unico": false,
      "columnas": [
@@ -4085,6 +4076,16 @@
      ],
      "nulls_not_distinct": false,
      "where": "activa"
+    },
+    {
+     "nombre": "uq_registros_obras_id_revision_numero",
+     "unico": true,
+     "columnas": [
+      "id_revision",
+      "numero"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
     }
    ]
   },
@@ -4258,18 +4259,6 @@
    ],
    "indices": [
     {
-     "nombre": "uq_rl_rev_emp_periodo",
-     "unico": true,
-     "columnas": [
-      "id_revision",
-      "id_empleado",
-      "anio_periodo",
-      "mes_periodo_int"
-     ],
-     "nulls_not_distinct": true,
-     "where": null
-    },
-    {
      "nombre": "idx_reportes_liquidaciones_empleado",
      "unico": false,
      "columnas": [
@@ -4336,6 +4325,18 @@
       "mes_periodo_int"
      ],
      "nulls_not_distinct": false,
+     "where": null
+    },
+    {
+     "nombre": "uq_rl_rev_emp_periodo",
+     "unico": true,
+     "columnas": [
+      "id_revision",
+      "id_empleado",
+      "anio_periodo",
+      "mes_periodo_int"
+     ],
+     "nulls_not_distinct": true,
      "where": null
     }
    ]
@@ -5413,6 +5414,136 @@
    ]
   },
   {
+   "tabla": "revisiones_fases",
+   "columnas": [
+    {
+     "nombre": "id",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_revision",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "tipo",
+     "tipo": "text",
+     "tipo_pg": "character varying(20)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_estatus",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "id_estatus_anterior",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "movimiento",
+     "tipo": "text",
+     "tipo_pg": "character varying(15)",
+     "nulo": false,
+     "defecto": null
+    },
+    {
+     "nombre": "cambiado_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "id_analista",
+     "tipo": "uuid",
+     "tipo_pg": "uuid",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "inserted_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "updated_at",
+     "tipo": "timestamptz",
+     "tipo_pg": "timestamp with time zone",
+     "nulo": false,
+     "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    }
+   ],
+   "fks": [
+    {
+     "columnas": [
+      "id_analista"
+     ],
+     "tabla_ref": "analistas",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "id_estatus_anterior"
+     ],
+     "tabla_ref": "estatus",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "RESTRICT"
+    },
+    {
+     "columnas": [
+      "id_estatus"
+     ],
+     "tabla_ref": "estatus",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "RESTRICT"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
+    }
+   ],
+   "indices": [
+    {
+     "nombre": "idx_revisiones_fases_rev_tipo_fecha",
+     "unico": false,
+     "columnas": [
+      "id_revision",
+      "tipo",
+      "cambiado_at"
+     ],
+     "nulls_not_distinct": false,
+     "where": null
+    }
+   ]
+  },
+  {
    "tabla": "revisiones_permisos",
    "columnas": [
     {
@@ -5544,16 +5675,6 @@
     },
     {
      "columnas": [
-      "id_revision"
-     ],
-     "tabla_ref": "revisiones",
-     "columnas_ref": [
-      "id"
-     ],
-     "on_delete": "CASCADE"
-    },
-    {
-     "columnas": [
       "id_registro_obra"
      ],
      "tabla_ref": "registros_obras",
@@ -5561,6 +5682,16 @@
       "id"
      ],
      "on_delete": "SET NULL"
+    },
+    {
+     "columnas": [
+      "id_revision"
+     ],
+     "tabla_ref": "revisiones",
+     "columnas_ref": [
+      "id"
+     ],
+     "on_delete": "CASCADE"
     }
    ],
    "indices": [

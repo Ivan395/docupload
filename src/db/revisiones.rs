@@ -137,9 +137,9 @@ pub fn fetch_revisiones_by_rp(client: &mut Client, id_rp: &str) -> Result<Vec<Re
             r.id_concepto_diferencia,
             COALESCE(c.nombre, 'Sin Concepto Asignado') AS concepto_diferencia,
             r.id_estatus_imss,
-            COALESCE(e_imss.nombre, 'PENDIENTE DICTAMEN IMSS') AS estatus_imss,
+            COALESCE(e_imss.nombre, 'CORP 01') AS estatus_imss,
             r.id_estatus,
-            COALESCE(e.nombre, 'EN REVISIÓN') AS estatus,
+            COALESCE(e.nombre, 'INICIADA') AS estatus,
             COALESCE(r.nombre, 'Revisión Sin Nombre') AS nombre,
             COALESCE(r.folio, 'S/F') AS folio,
             r.fecha_entrega_imss,
@@ -342,12 +342,56 @@ pub fn parse_optional_uuid(val: Option<&str>) -> Option<Uuid> {
     }
 }
 
+/// Resuelve la fase inicial canónica (`INICIADA` / `CORP 01` si no trae estatus, o la fase equivalente
+/// si llega un estatus desde un lote o formulario) y garantiza que exista en la tabla `estatus`.
+fn resolver_fase_inicial_tx<C: GenericClient>(
+    c: &mut C,
+    tipo: crate::db::fases_revision::TipoFase,
+    id_opt: Option<&str>,
+    nombre_raw: &str,
+) -> Result<(Uuid, &'static str), String> {
+    use crate::db::fases_revision::{fase_canonica, obtener_o_crear_estatus_tx};
+
+    let nombre_desde_id: Option<String> = if let Some(uuid) = parse_optional_uuid(id_opt) {
+        c.query_opt("SELECT nombre FROM estatus WHERE id = $1 LIMIT 1", &[&uuid])
+            .map_err(|e| format!("Error consultando estatus: {}", e))?
+            .map(|r| r.get(0))
+    } else {
+        None
+    };
+
+    let fuente = nombre_desde_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            let t = nombre_raw.trim();
+            if t.is_empty() || t.starts_with("--") {
+                None
+            } else {
+                Some(t)
+            }
+        })
+        .unwrap_or("");
+
+    let canon = fase_canonica(tipo, fuente);
+    let id = obtener_o_crear_estatus_tx(c, canon)?;
+    Ok((id, canon))
+}
+
 pub fn create_revision(client: &mut Client, item: &RevisionItem) -> Result<RevisionItem, String> {
-    create_revision_tx(client, item)
+    let mut tx = client
+        .transaction()
+        .map_err(|e| format!("Error iniciando transacción al crear revisión: {}", e))?;
+    let creada = create_revision_tx(&mut tx, item)?;
+    tx.commit()
+        .map_err(|e| format!("Error confirmando creación de revisión: {}", e))?;
+    Ok(creada)
 }
 
 /// Versión genérica de `create_revision` para ejecutar dentro de una transacción.
 pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> Result<RevisionItem, String> {
+    use crate::db::fases_revision::{registrar_inicio_tx, TipoFase};
+
     let rp_uuid = Uuid::parse_str(&item.id_registro_patronal)
         .map_err(|e| format!("ID de Registro Patronal inválido: {}", e))?;
 
@@ -363,8 +407,19 @@ pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> R
     }
 
     let conc_uuid = parse_optional_uuid(item.id_concepto_diferencia.as_deref());
-    let estatus_imss_uuid = parse_optional_uuid(item.id_estatus_imss.as_deref());
-    let estatus_uuid = parse_optional_uuid(item.id_estatus.as_deref());
+    let (estatus_uuid, estatus_nombre) =
+        resolver_fase_inicial_tx(c, TipoFase::Revision, item.id_estatus.as_deref(), &item.estatus)?;
+    let (estatus_imss_uuid, estatus_imss_nombre) = resolver_fase_inicial_tx(
+        c,
+        TipoFase::DictamenImss,
+        item.id_estatus_imss.as_deref(),
+        &item.estatus_imss,
+    )?;
+    if estatus_imss_nombre == "CORP 03" && !item.pidio_prorroga {
+        return Err(
+            "No se puede asignar CORP 03 si la revisión no tiene prórroga registrada.".to_string(),
+        );
+    }
 
     let query = r#"
         INSERT INTO revisiones (
@@ -431,6 +486,8 @@ pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> R
     let new_id: Uuid = row.get(0);
     let created_at: String = row.get(1);
 
+    registrar_inicio_tx(c, new_id, estatus_uuid, estatus_imss_uuid)?;
+
     crate::app_logger::log_db_write(
         "revisiones",
         "INSERT",
@@ -441,8 +498,10 @@ pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> R
     let mut res = item.clone();
     res.id = new_id.to_string();
     res.id_concepto_diferencia = conc_uuid.map(|u| u.to_string());
-    res.id_estatus_imss = estatus_imss_uuid.map(|u| u.to_string());
-    res.id_estatus = estatus_uuid.map(|u| u.to_string());
+    res.id_estatus_imss = Some(estatus_imss_uuid.to_string());
+    res.estatus_imss = estatus_imss_nombre.to_string();
+    res.id_estatus = Some(estatus_uuid.to_string());
+    res.estatus = estatus_nombre.to_string();
     res.nombre = clean_nombre;
     res.folio = folio_opt.unwrap_or_else(|| "S/F".to_string());
     res.created_at = created_at;
@@ -450,31 +509,54 @@ pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> R
 }
 
 pub fn update_revision(client: &mut Client, item: &RevisionItem) -> Result<RevisionItem, String> {
+    use crate::db::fases_revision::{indice_fase, TipoFase};
+
     let rev_uuid = Uuid::parse_str(&item.id)
         .map_err(|e| format!("ID de Revisión inválido: {}", e))?;
 
+    // Los estatus solo cambian mediante `fases_revision::{avanzar, regresar}` para mantener el historial.
+    let actual = client
+        .query_opt(
+            "SELECT r.id_estatus, COALESCE(e.nombre, 'INICIADA'), \
+                    r.id_estatus_imss, COALESCE(e_imss.nombre, 'CORP 01') \
+               FROM revisiones r \
+               LEFT JOIN estatus e ON e.id = r.id_estatus \
+               LEFT JOIN estatus e_imss ON e_imss.id = r.id_estatus_imss \
+              WHERE r.id = $1",
+            &[&rev_uuid],
+        )
+        .map_err(|e| format!("Error consultando revisión: {}", e))?
+        .ok_or_else(|| "La revisión no existe.".to_string())?;
+    let id_estatus_actual: Option<Uuid> = actual.get(0);
+    let estatus_actual: String = actual.get(1);
+    let id_estatus_imss_actual: Option<Uuid> = actual.get(2);
+    let estatus_imss_actual: String = actual.get(3);
+
+    if !item.pidio_prorroga && indice_fase(TipoFase::DictamenImss, &estatus_imss_actual) == 2 {
+        return Err(
+            "No se puede quitar la prórroga mientras el dictamen IMSS esté en CORP 03. Regresa primero el dictamen a CORP 02."
+                .to_string(),
+        );
+    }
+
     let conc_uuid = parse_optional_uuid(item.id_concepto_diferencia.as_deref());
-    let estatus_imss_uuid = parse_optional_uuid(item.id_estatus_imss.as_deref());
-    let estatus_uuid = parse_optional_uuid(item.id_estatus.as_deref());
 
     let query = r#"
         UPDATE revisiones SET
             id_concepto_diferencia = $2,
-            id_estatus_imss = $3,
-            id_estatus = $4,
-            nombre = $5,
-            folio = $6,
-            fecha_entrega_imss = $7,
-            fecha_aprobacion_imss = $8,
-            fecha_maxima_aprobacion_imss = $9,
-            fecha_maxima_entrega_revision = $10,
-            fecha_maxima_entrega_imss = $11,
-            fecha_entrega_revision = $12,
-            fecha_aprobacion_prorroga = $13,
-            fecha_entrega_con_prorroga = $14,
-            pidio_prorroga = $15,
-            periodo_inicio = $16,
-            periodo_fin = $17
+            nombre = $3,
+            folio = $4,
+            fecha_entrega_imss = $5,
+            fecha_aprobacion_imss = $6,
+            fecha_maxima_aprobacion_imss = $7,
+            fecha_maxima_entrega_revision = $8,
+            fecha_maxima_entrega_imss = $9,
+            fecha_entrega_revision = $10,
+            fecha_aprobacion_prorroga = $11,
+            fecha_entrega_con_prorroga = $12,
+            pidio_prorroga = $13,
+            periodo_inicio = $14,
+            periodo_fin = $15
         WHERE id = $1;
     "#;
 
@@ -492,8 +574,6 @@ pub fn update_revision(client: &mut Client, item: &RevisionItem) -> Result<Revis
             &[
                 &rev_uuid,
                 &conc_uuid,
-                &estatus_imss_uuid,
-                &estatus_uuid,
                 &clean_nombre,
                 &folio_opt,
                 &item.fecha_entrega_imss,
@@ -523,8 +603,10 @@ pub fn update_revision(client: &mut Client, item: &RevisionItem) -> Result<Revis
 
     let mut res = item.clone();
     res.id_concepto_diferencia = conc_uuid.map(|u| u.to_string());
-    res.id_estatus_imss = estatus_imss_uuid.map(|u| u.to_string());
-    res.id_estatus = estatus_uuid.map(|u| u.to_string());
+    res.id_estatus_imss = id_estatus_imss_actual.map(|u| u.to_string());
+    res.estatus_imss = estatus_imss_actual.trim().to_string();
+    res.id_estatus = id_estatus_actual.map(|u| u.to_string());
+    res.estatus = estatus_actual.trim().to_string();
     res.nombre = clean_nombre;
     res.folio = folio_opt.unwrap_or_else(|| "S/F".to_string());
     Ok(res)

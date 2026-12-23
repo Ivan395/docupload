@@ -182,6 +182,7 @@ fn aplicar_en_hilo(ui: &MainWindow, pool: Option<Arc<DbPool>>, holidays: Arc<RwL
             ui.global::<AppData>().set_revisiones_lote_procesando(false);
             match resultado {
                 Ok(resumen) => {
+                    crate::sync_local::notificar_cambios_locales();
                     ui.global::<AppData>().set_show_revisiones_lote_modal(false);
                     crate::load_revisiones_ui(&ui, &pool_ui, &rp_id);
                     crate::update_global_stats(&ui, &pool_ui);
@@ -403,7 +404,7 @@ mod tests {
                 nombre: "R".into(),
                 folio: None,
                 concepto: String::new(),
-                estatus: String::new(),
+                estatus: "INICIADA".to_string(),
                 periodo_inicio: None,
                 periodo_fin: None,
                 fecha_aprobacion_imss: None,

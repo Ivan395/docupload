@@ -1,0 +1,750 @@
+// Componentes de las fases de una revisión: línea de pasos (`LineaFases`),
+// modal de confirmación de avance/retroceso y modal del historial de movimientos.
+import { ScrollView } from "std-widgets.slint";
+import { AppData, AppLogic, FaseUi } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+
+export component LineaFases inherits Rectangle {
+    in property <string> titulo;
+    in property <[FaseUi]> pasos;
+    in property <string> siguiente: "";
+    in property <string> anterior: "";
+    callback avanzar();
+    callback regresar();
+
+    border-radius: 8px;
+    background: #f8fafc;
+    border-width: 1px;
+    border-color: #e2e8f0;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 10px;
+
+        // Título a la izquierda y botones de transición a la derecha.
+        // FlexboxLayout permite envolver si el ancho se estrecha sin cortar textos.
+        FlexboxLayout {
+            alignment: space-between;
+            cross-axis-alignment: center;
+            spacing: 8px;
+
+            Text {
+                text: root.titulo;
+                font-size: 11.5px;
+                font-weight: 800;
+                color: #1e293b;
+                vertical-alignment: center;
+            }
+
+            if root.siguiente != "" || root.anterior != "" : HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+
+                if root.anterior != "" : Rectangle {
+                    height: 24px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 5px;
+                    background: btn_regresar.has-hover ? #e2e8f0 : #ffffff;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        alignment: center;
+                        Text {
+                            text: "Regresar";
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            color: #475569;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_regresar := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.regresar(); }
+                    }
+                }
+
+                if root.siguiente != "" : Rectangle {
+                    height: 24px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 5px;
+                    background: btn_avanzar.has-hover ? #1d4ed8 : #1e3a8a;
+
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        alignment: center;
+                        Text {
+                            text: "Avanzar a " + root.siguiente;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_avanzar := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.avanzar(); }
+                    }
+                }
+            }
+        }
+
+        // Pasos en fila: círculo + conectores horizontales, nombre y fecha debajo
+        HorizontalLayout {
+            spacing: 0px;
+
+            for paso[i] in root.pasos : VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                min-width: 0px;
+                spacing: 4px;
+                alignment: start;
+
+                // Círculo centrado con mitades de conector a izquierda y derecha
+                HorizontalLayout {
+                    height: 24px;
+                    spacing: 0px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 2px;
+                        cross-axis-self-alignment: center;
+                        background: i == 0 ? transparent : (paso.estado == 0 ? #cbd5e1 : #059669);
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 12px;
+                        background: paso.estado == 2 ? #059669 : (paso.estado == 1 ? #1e3a8a : #f1f5f9);
+                        border-width: paso.estado == 0 ? 1px : 0px;
+                        border-color: #cbd5e1;
+
+                        Text {
+                            text: paso.estado == 2 ? "✓" : "" + paso.numero;
+                            font-size: 11px;
+                            font-weight: 800;
+                            color: paso.estado == 0 ? #64748b : #ffffff;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 2px;
+                        cross-axis-self-alignment: center;
+                        background: i == root.pasos.length - 1 ? transparent : (paso.estado == 2 ? #059669 : #cbd5e1);
+                    }
+                }
+
+                // Nombre de la fase (siempre completo, sin elipsis)
+                HorizontalLayout {
+                    padding-left: 3px;
+                    padding-right: 3px;
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: paso.nombre;
+                        font-size: 10.5px;
+                        font-weight: paso.estado == 1 ? 800 : 700;
+                        color: paso.estado == 2 ? #065f46 : (paso.estado == 1 ? #1e3a8a : #64748b);
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // Fecha debajo: "desde DD/MM/AAAA", fecha de término o "Pendiente"
+                HorizontalLayout {
+                    padding-left: 3px;
+                    padding-right: 3px;
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: paso.fecha;
+                        font-size: 9.5px;
+                        font-weight: paso.estado == 1 ? 700 : 500;
+                        color: paso.estado == 1 ? #1d4ed8 : (paso.estado == 2 ? #475569 : #94a3b8);
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ConfirmarCambioFaseModal inherits ModalOverlay {
+    ancho-max: 520px;
+    alto-contenido: cuerpo_conf.preferred-height;
+
+    // FocusScope captura Escape y Enter al abrir el modal
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        init => { self.focus(); }
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AppLogic.cancelar_cambio_fase();
+                return EventResult.accept;
+            }
+            if event.text == Key.Return {
+                AppLogic.confirmar_cambio_fase();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        cuerpo_conf := VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            // Encabezado
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 19px;
+                        background: AppData.confirmar_fase_es_retroceso ? #fef3c7 : #eff6ff;
+                        border-width: 1px;
+                        border-color: AppData.confirmar_fase_es_retroceso ? #fde68a : #bfdbfe;
+
+                        Text {
+                            text: AppData.confirmar_fase_es_retroceso ? "←" : "➔";
+                            font-size: 16px;
+                            font-weight: 800;
+                            color: AppData.confirmar_fase_es_retroceso ? #b45309 : #1e3a8a;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 3px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        alignment: center;
+
+                        Text {
+                            text: (AppData.confirmar_fase_es_retroceso ? "¿Regresar " : "¿Avanzar ")
+                                + AppData.confirmar_fase_seccion
+                                + " de " + AppData.confirmar_fase_origen
+                                + " a " + AppData.confirmar_fase_destino + "?";
+                            font-size: 15px;
+                            font-weight: 800;
+                            color: #0f172a;
+                            wrap: word-wrap;
+                        }
+
+                        if AppData.confirmar_fase_revision_nombre != "" : Text {
+                            text: "Revisión: " + AppData.confirmar_fase_revision_nombre;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: #64748b;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 14px;
+                    background: btn_cerrar_conf.has-hover ? #f1f5f9 : transparent;
+
+                    Text {
+                        text: "✕";
+                        font-size: 12px;
+                        font-weight: 800;
+                        color: #64748b;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    btn_cerrar_conf := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.cancelar_cambio_fase(); }
+                    }
+                }
+            }
+
+            // Resumen visual del cambio
+            Rectangle {
+                border-radius: 8px;
+                background: #f8fafc;
+                border-width: 1px;
+                border-color: #e2e8f0;
+
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    alignment: center;
+
+                    Rectangle {
+                        height: 26px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: #ffffff;
+                        border-width: 1px;
+                        border-color: #cbd5e1;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: AppData.confirmar_fase_origen;
+                                font-size: 11.5px;
+                                font-weight: 800;
+                                color: #334155;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "→";
+                        font-size: 14px;
+                        font-weight: 800;
+                        color: #64748b;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        height: 26px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: AppData.confirmar_fase_es_retroceso ? #fffbeb : #eff6ff;
+                        border-width: 1px;
+                        border-color: AppData.confirmar_fase_es_retroceso ? #fcd34d : #93c5fd;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: AppData.confirmar_fase_destino;
+                                font-size: 11.5px;
+                                font-weight: 800;
+                                color: AppData.confirmar_fase_es_retroceso ? #92400e : #1e3a8a;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Nota de bitácora (fecha/hora y analista)
+            Rectangle {
+                border-radius: 8px;
+                background: #eff6ff;
+                border-width: 1px;
+                border-color: #bfdbfe;
+
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    Text { text: "ℹ"; font-size: 13px; font-weight: 800; color: #1d4ed8; vertical-alignment: center; }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: "Se registrará la fecha y hora actuales junto con el analista en el historial de fases.";
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: #1e3a8a;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Nota adicional cuando es retroceso
+            if AppData.confirmar_fase_es_retroceso : Rectangle {
+                border-radius: 8px;
+                background: #f8fafc;
+                border-width: 1px;
+                border-color: #cbd5e1;
+
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    Text { text: "🕒"; font-size: 13px; vertical-alignment: center; }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: "El historial conservará ambos movimientos (el avance anterior y este retroceso).";
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: #334155;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Recordatorio al avanzar a CORP 02 sin F. Aprobación IMSS capturada
+            if AppData.confirmar_fase_aviso_fecha != "" : Rectangle {
+                border-radius: 8px;
+                background: #fffbeb;
+                border-width: 1px;
+                border-color: #fde68a;
+
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    Text { text: "⚠"; font-size: 13px; font-weight: 800; color: #b45309; vertical-alignment: center; }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: AppData.confirmar_fase_aviso_fecha;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: #92400e;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: #e2e8f0; }
+
+            // Botones
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+
+                Rectangle {
+                    height: 34px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_cancel_fase.has-hover ? #f1f5f9 : #ffffff;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        alignment: center;
+                        Text {
+                            text: "Cancelar";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #475569;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_cancel_fase := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.cancelar_cambio_fase(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 34px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: AppData.confirmar_fase_es_retroceso
+                        ? (btn_ok_fase.has-hover ? #b45309 : #d97706)
+                        : (btn_ok_fase.has-hover ? #1d4ed8 : #1e3a8a);
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: AppData.confirmar_fase_es_retroceso
+                                ? ("Regresar a " + AppData.confirmar_fase_destino)
+                                : ("Avanzar a " + AppData.confirmar_fase_destino);
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_ok_fase := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.confirmar_cambio_fase(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HistorialFasesModal inherits ModalOverlay {
+    ancho-max: 860px;
+    alto-contenido: 560px;
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        init => { self.focus(); }
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AppLogic.cerrar_historial_fases();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            // Encabezado
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Text {
+                        text: "Historial de fases";
+                        font-size: 16px;
+                        font-weight: 800;
+                        color: #0f172a;
+                    }
+
+                    Text {
+                        text: AppData.historial_fases_revision_nombre
+                            + (AppData.historial_fases_revision_folio != "" && AppData.historial_fases_revision_folio != "S/F"
+                                ? (" · Folio: " + AppData.historial_fases_revision_folio)
+                                : "");
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #64748b;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 14px;
+                    background: btn_cerrar_hist.has-hover ? #f1f5f9 : transparent;
+
+                    Text {
+                        text: "✕";
+                        font-size: 12px;
+                        font-weight: 800;
+                        color: #64748b;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    btn_cerrar_hist := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.cerrar_historial_fases(); }
+                    }
+                }
+            }
+
+            // Cabecera de tabla
+            Rectangle {
+                height: 32px;
+                border-radius: 6px;
+                background: #f1f5f9;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+
+                    Text { width: 135px; text: "FECHA"; font-size: 10.5px; font-weight: 800; color: #475569; vertical-alignment: center; }
+                    Text { width: 155px; text: "SECCIÓN"; font-size: 10.5px; font-weight: 800; color: #475569; vertical-alignment: center; }
+                    Text { width: 95px; text: "MOVIMIENTO"; font-size: 10.5px; font-weight: 800; color: #475569; vertical-alignment: center; }
+                    Text { width: 140px; text: "FASE"; font-size: 10.5px; font-weight: 800; color: #475569; vertical-alignment: center; }
+                    Text { horizontal-stretch: 1; min-width: 120px; text: "ANALISTA"; font-size: 10.5px; font-weight: 800; color: #475569; vertical-alignment: center; }
+                }
+            }
+
+            // Estado vacío
+            if AppData.historial_fases_items.length == 0 : Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                background: #f8fafc;
+                border-width: 1px;
+                border-color: #e2e8f0;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    padding: 20px;
+                    Text {
+                        text: "Aún no hay movimientos registrados en el historial de fases.";
+                        font-size: 12.5px;
+                        font-weight: 700;
+                        color: #475569;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Cada avance o retroceso de fase quedará registrado aquí con fecha, hora y analista.";
+                        font-size: 11px;
+                        color: #94a3b8;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Filas con desplazamiento (más reciente arriba)
+            if AppData.historial_fases_items.length > 0 : ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 4px;
+                    padding-right: 10px;
+
+                    for item[idx] in AppData.historial_fases_items : Rectangle {
+                        border-radius: 6px;
+                        background: Math.mod(idx, 2) == 0 ? #ffffff : #f8fafc;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 10px;
+
+                            Text {
+                                width: 135px;
+                                text: item.fecha;
+                                font-size: 11.5px;
+                                font-family: "Noto Sans Mono";
+                                font-weight: 600;
+                                color: #334155;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            Text {
+                                width: 155px;
+                                text: item.seccion;
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                color: #0f172a;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                width: 95px;
+                                alignment: start;
+                                Rectangle {
+                                    height: 22px;
+                                    cross-axis-self-alignment: center;
+                                    border-radius: 4px;
+                                    background: item.movimiento == "Retroceso" || item.movimiento == "Regreso"
+                                        ? #fffbeb
+                                        : (item.movimiento == "Avance" ? #ecfdf5 : #f1f5f9);
+                                    border-width: 1px;
+                                    border-color: item.movimiento == "Retroceso" || item.movimiento == "Regreso"
+                                        ? #fde68a
+                                        : (item.movimiento == "Avance" ? #a7f3d0 : #cbd5e1);
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        Text {
+                                            text: item.movimiento;
+                                            font-size: 10.5px;
+                                            font-weight: 800;
+                                            color: item.movimiento == "Retroceso" || item.movimiento == "Regreso"
+                                                ? #92400e
+                                                : (item.movimiento == "Avance" ? #065f46 : #475569);
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: 140px;
+                                text: item.fase;
+                                font-size: 11.5px;
+                                font-weight: 800;
+                                color: #1e3a8a;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 120px;
+                                text: item.analista != "" ? item.analista : "—";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: #334155;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: #e2e8f0; }
+
+            // Pie
+            HorizontalLayout {
+                alignment: end;
+
+                Rectangle {
+                    height: 34px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_pie_cerrar_hist.has-hover ? #e2e8f0 : #f1f5f9;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Cerrar";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #334155;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_pie_cerrar_hist := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.cerrar_historial_fases(); }
+                    }
+                }
+            }
+        }
+    }
+}

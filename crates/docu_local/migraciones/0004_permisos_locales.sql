@@ -56,6 +56,29 @@ BEGIN
     SELECT RAISE(ABORT, 'SOLO_LECTURA: la revisión es de otro analista y no tienes permiso vigente para editarla. Solicita permiso a su dueño.');
 END;
 
+-- revisiones_fases
+
+DROP TRIGGER IF EXISTS permiso_revisiones_fases_ins;
+CREATE TRIGGER permiso_revisiones_fases_ins BEFORE INSERT ON revisiones_fases
+WHEN (SELECT valor FROM sync_estado WHERE clave = 'aplicando_bajada') IS NOT '1' AND (EXISTS (SELECT 1 FROM revisiones_bloqueadas b WHERE b.id = NEW.id_revision))
+BEGIN
+    SELECT RAISE(ABORT, 'SOLO_LECTURA: la revisión es de otro analista y no tienes permiso vigente para editarla. Solicita permiso a su dueño.');
+END;
+
+DROP TRIGGER IF EXISTS permiso_revisiones_fases_upd;
+CREATE TRIGGER permiso_revisiones_fases_upd BEFORE UPDATE OF id, id_revision, tipo, id_estatus, id_estatus_anterior, movimiento, cambiado_at, id_analista ON revisiones_fases
+WHEN (SELECT valor FROM sync_estado WHERE clave = 'aplicando_bajada') IS NOT '1' AND (EXISTS (SELECT 1 FROM revisiones_bloqueadas b WHERE b.id = OLD.id_revision) OR EXISTS (SELECT 1 FROM revisiones_bloqueadas b WHERE b.id = NEW.id_revision))
+BEGIN
+    SELECT RAISE(ABORT, 'SOLO_LECTURA: la revisión es de otro analista y no tienes permiso vigente para editarla. Solicita permiso a su dueño.');
+END;
+
+DROP TRIGGER IF EXISTS permiso_revisiones_fases_del;
+CREATE TRIGGER permiso_revisiones_fases_del BEFORE DELETE ON revisiones_fases
+WHEN (SELECT valor FROM sync_estado WHERE clave = 'aplicando_bajada') IS NOT '1' AND (EXISTS (SELECT 1 FROM revisiones_bloqueadas b WHERE b.id = OLD.id_revision))
+BEGIN
+    SELECT RAISE(ABORT, 'SOLO_LECTURA: la revisión es de otro analista y no tienes permiso vigente para editarla. Solicita permiso a su dueño.');
+END;
+
 -- exportaciones_reportes
 
 DROP TRIGGER IF EXISTS permiso_exportaciones_reportes_ins;
