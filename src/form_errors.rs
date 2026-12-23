@@ -44,7 +44,7 @@ impl ErroresFormulario {
     /// cuenta como vacío. Devuelve true si el campo tiene valor.
     pub fn requerido(&mut self, campo: &str, valor: &str, etiqueta: &str) -> bool {
         if es_vacio(valor) {
-            self.agregar(campo, format!("{} es obligatorio.", etiqueta));
+            self.agregar(campo, format!("{etiqueta} {}.", obligatorio_segun(etiqueta)));
             false
         } else {
             true
@@ -83,6 +83,16 @@ pub fn resumen_para(n: usize) -> String {
         0 => String::new(),
         1 => "Hay 1 campo con error. Corrígelo (está marcado en rojo) e intenta de nuevo.".to_string(),
         n => format!("Hay {} campos con error. Corrígelos (están marcados en rojo) e intenta de nuevo.", n),
+    }
+}
+
+/// Concuerda «obligatorio» con el artículo de la etiqueta («La calle» → «es obligatoria»).
+fn obligatorio_segun(etiqueta: &str) -> &'static str {
+    match etiqueta.split_whitespace().next() {
+        Some("La") => "es obligatoria",
+        Some("Los") => "son obligatorios",
+        Some("Las") => "son obligatorias",
+        _ => "es obligatorio",
     }
 }
 
@@ -253,6 +263,10 @@ mod tests {
         assert_eq!(e.len(), 3);
         assert_eq!(e.mensaje("rfc"), Some("Formato inválido"));
         assert_eq!(e.mensaje("nombre"), Some("El nombre es obligatorio."));
+        assert_eq!(obligatorio_segun("La calle"), "es obligatoria");
+        assert_eq!(obligatorio_segun("Los días de obra"), "son obligatorios");
+        assert_eq!(obligatorio_segun("Las fechas"), "son obligatorias");
+        assert_eq!(obligatorio_segun("Lada"), "es obligatorio");
         assert!(e.resumen().contains("3 campos"));
     }
 

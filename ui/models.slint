@@ -1721,8 +1721,8 @@ export global AppData {
     in-out property <string> reporte_expanded_row_id: "";
 
     // Calendario Fiscal & Revisiones IMSS
-    in-out property <int> cal_view_year: 2026;
-    in-out property <int> cal_view_month: 9;
+    in-out property <int> cal_view_year: 0; // 0: sin elegir, se abre en el mes actual
+    in-out property <int> cal_view_month: 0;
     in-out property <string> cal_month_name: "Septiembre 2026";
     in-out property <[CalendarDayCell]> cal_day_cells: [];
     in-out property <[CalendarRevisionItem]> cal_revisions_list: [];

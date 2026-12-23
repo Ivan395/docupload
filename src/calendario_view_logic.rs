@@ -100,21 +100,21 @@ pub fn load_calendar_ui(
 
     let app_data = ui.global::<AppData>();
 
+    let today = chrono::Local::now().date_naive();
     let year = target_year.unwrap_or_else(|| {
         let y = app_data.get_cal_view_year();
-        if y > 2000 { y } else { 2026 }
+        if y > 2000 { y } else { today.year() }
     });
 
     let month = target_month.unwrap_or_else(|| {
         let m = app_data.get_cal_view_month();
-        if (1..=12).contains(&m) { m as u32 } else { 9 }
+        if (1..=12).contains(&m) { m as u32 } else { today.month() }
     });
 
     let sel_id_storage = app_data.get_cal_selected_revision_id().to_string();
     let sel_rev_id_str = selected_rev_id.map(|s| s.to_string()).unwrap_or(sel_id_storage);
     let sel_rev_opt = if sel_rev_id_str.is_empty() { None } else { Some(sel_rev_id_str.as_str()) };
 
-    let today = chrono::Local::now().date_naive();
     let cells_data = generate_month_cells(year, month, today, &holidays, &revisions, sel_rev_opt);
 
     // Month name
