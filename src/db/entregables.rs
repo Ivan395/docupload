@@ -43,14 +43,49 @@ fn limpia(valor: Option<String>) -> String {
     valor.map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
-/// Obtiene de la BD los datos del encabezado oficial de una revisión.
+/// Subdelegaciones del estado de Coahuila (normalizadas sin acentos y en mayúsculas).
+const SUBDELEGACIONES_COAHUILA: [&str; 5] = [
+    "SALTILLO",
+    "TORREON",
+    "MONCLOVA",
+    "PIEDRAS NEGRAS",
+    "CIUDAD ACUNA",
+];
+
+/// Normaliza un nombre geográfico para comparación: sin acentos, en mayúsculas y con espacios simples.
+fn clave_geografica(texto: &str) -> String {
+    unidecode::unidecode(texto)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_uppercase()
+}
+
+/// Si la delegación capturada coincide con la subdelegación y esta pertenece a Coahuila,
+/// devuelve `"COAHUILA"` para el encabezado de los Excel oficiales. En cualquier otro caso
+/// conserva la delegación recortada.
+pub fn normalizar_delegacion(delegacion: &str, subdelegacion: &str) -> String {
+    let del_limpia = delegacion.trim();
+    let del_clave = clave_geografica(del_limpia);
+    let sub_clave = clave_geografica(subdelegacion);
+    if !del_clave.is_empty()
+        && del_clave == sub_clave
+        && SUBDELEGACIONES_COAHUILA.contains(&sub_clave.as_str())
+    {
+        "COAHUILA".to_string()
+    } else {
+        del_limpia.to_string()
+    }
+}
+
+/// Obtiene de la BD los datos del encabezado oficial de una revisión y el rango de fechas del periodo.
 ///
 /// Prioridad del periodo: periodo de la revisión → vigencias (MIN/MAX) de las
 /// obras creadas por usuario → vacío.
-pub fn fetch_reporte_header_meta(
+pub fn fetch_reporte_header_y_periodo(
     client: &mut crate::db::local::Client,
     id_revision: Uuid,
-) -> Result<ReporteFinalHeaderMeta, String> {
+) -> Result<(ReporteFinalHeaderMeta, Option<(NaiveDate, NaiveDate)>), String> {
     let fila = client
         .query_opt(
             "SELECT
@@ -88,21 +123,39 @@ pub fn fetch_reporte_header_meta(
     let periodo_fin: Option<NaiveDate> = fila.get(9);
     let obras_inicio: Option<NaiveDate> = fila.get(10);
     let obras_fin: Option<NaiveDate> = fila.get(11);
-    let periodo_obra = formatear_periodo(
-        periodo_inicio.or(obras_inicio),
-        periodo_fin.or(obras_fin),
-    );
+    let inicio_ef = periodo_inicio.or(obras_inicio);
+    let fin_ef = periodo_fin.or(obras_fin);
+    let periodo_obra = formatear_periodo(inicio_ef, fin_ef);
+    let periodo = match (inicio_ef, fin_ef) {
+        (Some(i), Some(f)) => Some((i, f)),
+        _ => None,
+    };
 
-    Ok(ReporteFinalHeaderMeta {
-        delegacion: limpia(fila.get(5)),
-        subdelegacion: limpia(fila.get(6)),
+    let subdelegacion = limpia(fila.get(6));
+    let delegacion = normalizar_delegacion(&limpia(fila.get(5)), &subdelegacion);
+
+    let meta = ReporteFinalHeaderMeta {
+        delegacion,
+        subdelegacion,
         cliente_nombre,
         rp_registro: limpia(fila.get(4)),
         rfc: limpia(fila.get(2)),
         periodo_obra,
         representante_legal: limpia(fila.get(3)),
         revision_folio,
-    })
+    };
+    Ok((meta, periodo))
+}
+
+/// Obtiene de la BD los datos del encabezado oficial de una revisión.
+///
+/// Prioridad del periodo: periodo de la revisión → vigencias (MIN/MAX) de las
+/// obras creadas por usuario → vacío.
+pub fn fetch_reporte_header_meta(
+    client: &mut crate::db::local::Client,
+    id_revision: Uuid,
+) -> Result<ReporteFinalHeaderMeta, String> {
+    fetch_reporte_header_y_periodo(client, id_revision).map(|(meta, _)| meta)
 }
 
 /// Valida tipo de entregable y formato del hash SHA-256 antes de registrar.
@@ -240,6 +293,21 @@ mod tests {
     #[test]
     fn formatear_periodo_ninguna() {
         assert_eq!(formatear_periodo(None, None), "");
+    }
+
+    #[test]
+    fn normalizar_delegacion_coahuila_papel_trabajo() {
+        for sub in ["SALTILLO", "TORREON", "TORREÓN", "MONCLOVA", "PIEDRAS NEGRAS", "CIUDAD ACUÑA", "ciudad acuña"] {
+            assert_eq!(normalizar_delegacion(sub, sub), "COAHUILA", "sub={sub}");
+        }
+        assert_eq!(normalizar_delegacion("Torreón", "TORREON"), "COAHUILA");
+        assert_eq!(normalizar_delegacion("  Saltillo ", "SALTILLO"), "COAHUILA");
+        // Si ya viene una delegación distinta, se respeta.
+        assert_eq!(normalizar_delegacion("COAHUILA", "SALTILLO"), "COAHUILA");
+        assert_eq!(normalizar_delegacion("NUEVO LEON", "SALTILLO"), "NUEVO LEON");
+        // Si coincide pero no es de Coahuila, se respeta.
+        assert_eq!(normalizar_delegacion("MONTERREY", "MONTERREY"), "MONTERREY");
+        assert_eq!(normalizar_delegacion("", ""), "");
     }
 
     #[test]

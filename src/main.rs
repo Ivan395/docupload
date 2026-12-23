@@ -74,6 +74,8 @@ mod fases_revision_ui;
 mod entregable_logic;
 mod operacion_ui;
 mod papel_trabajo;
+mod papel_trabajo_excel;
+mod papel_trabajo_view_logic;
 pub mod sat;
 pub mod sua_export;
 pub mod paths;
@@ -8497,6 +8499,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // 57. Callbacks de Reporte Nóminas
     wire_nominas_callbacks(&main_window, db_pool.clone(), nominas_session.clone());
+    // 57a. Callbacks del modal de Papel de trabajo
+    papel_trabajo_view_logic::wire_papel_trabajo_callbacks(&main_window, db_pool.clone());
 
     // 57b. Callbacks de la vista de Carga de Nóminas (máquina de estados)
     crate::nominas_upload_view_logic::wire_nominas_upload_callbacks(
