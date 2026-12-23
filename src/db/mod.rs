@@ -8,6 +8,7 @@ pub mod catalogos;
 pub mod cedulas;
 pub mod client;
 pub mod config;
+pub mod corp02_datos;
 pub mod entregables;
 pub mod diagnostico_integridad;
 pub mod equivalencias_nss;

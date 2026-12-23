@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 18] = [
+const ESCENAS: [Escena; 21] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -84,6 +84,9 @@ const ESCENAS: [Escena; 18] = [
     Escena { nombre: "revisiones_confirmar_fase", vista: 3, preparar: escena_revisiones_confirmar_fase },
     Escena { nombre: "nominas_por_procesar", vista: 10, preparar: escena_nominas_por_procesar },
     Escena { nombre: "papel_trabajo", vista: 9, preparar: escena_papel_trabajo },
+    Escena { nombre: "nominas_revision", vista: 9, preparar: escena_nominas_revision },
+    Escena { nombre: "corp02_cuotas", vista: 9, preparar: escena_corp02_cuotas },
+    Escena { nombre: "corp02_datos", vista: 9, preparar: escena_corp02_datos },
     Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
     Escena { nombre: "asig_obra", vista: 7, preparar: escena_asig_obra },
@@ -483,6 +486,8 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_confirmar_fase_modal(false);
     a.set_show_explorador_carpeta(false);
     a.set_papel_trabajo_mostrar(false);
+    a.set_corp02_mostrar(false);
+    a.set_selected_revision_id("".into());
     a.set_show_asig_asistente(false);
     a.set_nominas_view_files(ModelRc::default());
     a.set_nominas_view_files_count(0);
@@ -539,6 +544,113 @@ fn escena_papel_trabajo(a: &AppData) {
     a.set_papel_trabajo_otras_percepciones_str("$975.80".into());
     a.set_papel_trabajo_avisos(lista(&["Las nóminas cubren 300 días y las cédulas 321: revisa los faltantes antes de usar la base omitida."]));
     a.set_papel_trabajo_mostrar(true);
+}
+
+fn preparar_corp02_base(a: &AppData) {
+    a.set_corp02_subtitulo("EMPRESA DE PRUEBA SA DE CV · 0000/CCE/2026/0001 · 01/06/2025 AL 13/11/2025".into());
+    a.set_corp02_meses(ModelRc::new(VecModel::from(vec![
+        Corp02MesFila {
+            mes: "jun-25".into(),
+            imss_cuotas: "$250.00".into(),
+            imss_act: "$12.00".into(),
+            imss_rec: "$80.00".into(),
+            imss_total: "$342.00".into(),
+            rcv_cuotas: "$200.00".into(),
+            rcv_act: "$10.00".into(),
+            rcv_rec: "$60.00".into(),
+            rcv_total: "$270.00".into(),
+            gran_total: "$612.00".into(),
+            es_total: false,
+        },
+        Corp02MesFila {
+            mes: "jul-25".into(),
+            imss_cuotas: "$260.00".into(),
+            imss_act: "$11.50".into(),
+            imss_rec: "$75.00".into(),
+            imss_total: "$346.50".into(),
+            rcv_cuotas: "$0.00".into(),
+            rcv_act: "$0.00".into(),
+            rcv_rec: "$0.00".into(),
+            rcv_total: "$0.00".into(),
+            gran_total: "$346.50".into(),
+            es_total: false,
+        },
+        Corp02MesFila {
+            mes: "TOTAL".into(),
+            imss_cuotas: "$510.00".into(),
+            imss_act: "$23.50".into(),
+            imss_rec: "$155.00".into(),
+            imss_total: "$688.50".into(),
+            rcv_cuotas: "$200.00".into(),
+            rcv_act: "$10.00".into(),
+            rcv_rec: "$60.00".into(),
+            rcv_total: "$270.00".into(),
+            gran_total: "$958.50".into(),
+            es_total: true,
+        },
+    ])));
+    a.set_corp02_base_guarderias_str("$4,500.00".into());
+    a.set_corp02_base_omitida_str("$4,499.20".into());
+    a.set_corp02_diferencia_base_str("$0.80".into());
+    a.set_corp02_sdi_nota("Con SDI recordado: $350.00".into());
+    a.set_corp02_avisos(lista(&[
+        "Meses del periodo sin archivo de diferencias: ago 2025, sep 2025.",
+    ]));
+    a.set_corp02_omitidos(lista(&[
+        "duplicado.pdf: repetido",
+        "nota.pdf: El archivo «nota.pdf» no es un «RESUMEN DE DIFERENCIAS» del SUA.",
+    ]));
+    a.set_corp02_omitidos_expandidos(false);
+
+    a.set_corp02_razon_social("EMPRESA DE PRUEBA SA DE CV".into());
+    a.set_corp02_folio("0000/CCE/2026/0001".into());
+    a.set_corp02_registro("A0000000101".into());
+    a.set_corp02_rfc("ABC010101AB1".into());
+    a.set_corp02_curp("".into());
+    a.set_corp02_subdelegacion("SALTILLO".into());
+    a.set_corp02_periodo("01/06/2025 AL 13/11/2025".into());
+    a.set_corp02_representante("REPRESENTANTE DE PRUEBA".into());
+    a.set_corp02_fiscal_calle("CALLE PRUEBA".into());
+    a.set_corp02_fiscal_num_ext("126".into());
+    a.set_corp02_fiscal_num_int("".into());
+    a.set_corp02_fiscal_colonia("CENTRO".into());
+    a.set_corp02_fiscal_municipio("SALTILLO".into());
+    a.set_corp02_fiscal_localidad("SALTILLO".into());
+    a.set_corp02_fiscal_entidad("COAHUILA".into());
+    a.set_corp02_fiscal_cp("25000".into());
+    a.set_corp02_telefono("8440000000".into());
+    a.set_corp02_correo("correo@ejemplo.com".into());
+    a.set_corp02_espontanea(true);
+    a.set_corp02_trabajadores("2".into());
+    a.set_corp02_obras_opciones(lista(&["OBRA-001 · SIROC", "OBRA-002 · SIROC"]));
+    a.set_corp02_obra_idx(0);
+    a.set_corp02_centro_calle("AV. INDUSTRIAL".into());
+    a.set_corp02_centro_num_ext("300".into());
+    a.set_corp02_centro_num_int("101".into());
+    a.set_corp02_centro_colonia("ZONA INDUSTRIAL".into());
+    a.set_corp02_centro_municipio("RAMOS ARIZPE".into());
+    a.set_corp02_centro_localidad("RAMOS ARIZPE".into());
+    a.set_corp02_centro_entidad("COAHUILA".into());
+    a.set_corp02_centro_cp("25900".into());
+    a.set_corp02_lugar("SALTILLO, COAHUILA".into());
+    a.set_corp02_fecha("07/12/2026".into());
+}
+
+/// Con una revisión abierta salen todos los botones del encabezado: deben caber sin encimarse.
+fn escena_nominas_revision(a: &AppData) {
+    a.set_selected_revision_id("r0".into());
+}
+
+fn escena_corp02_cuotas(a: &AppData) {
+    preparar_corp02_base(a);
+    a.set_corp02_paso(0);
+    a.set_corp02_mostrar(true);
+}
+
+fn escena_corp02_datos(a: &AppData) {
+    preparar_corp02_base(a);
+    a.set_corp02_paso(1);
+    a.set_corp02_mostrar(true);
 }
 
 /// Pestaña "Asignación por obra" con una obra elegida: las columnas deben quedar bajo su encabezado.

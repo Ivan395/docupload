@@ -117,6 +117,15 @@ pub fn resolve_business_context(
     resolve_business_context_for_revision(tx, biz, None)
 }
 
+/// Mayor `(año, mes)` legible de los empleados de una cédula.
+fn periodo_mas_reciente_biz(biz: &Business) -> Option<(i16, i16)> {
+    biz.employees
+        .iter()
+        .filter_map(resolve_periodo_cedula)
+        .map(|(mes, anio)| (anio, mes))
+        .max()
+}
+
 fn update_cliente_and_rp_from_biz(
     tx: &mut Transaction,
     id_cliente: Uuid,
@@ -129,6 +138,29 @@ fn update_cliente_and_rp_from_biz(
         return Ok(());
     }
 
+    // Manda la cédula del periodo más reciente: si es más vieja o no trae periodo legible,
+    // solo se rellenan campos vacíos ('' o prima 0) para no retroceder el catálogo.
+    let periodo_biz = periodo_mas_reciente_biz(biz);
+    let periodo_actual: Option<(i16, i16)> = tx
+        .query_opt(
+            r#"
+            SELECT anio_periodo, mes_periodo_int
+            FROM liquidaciones
+            WHERE id_registro_patronal = $1
+              AND anio_periodo IS NOT NULL
+              AND mes_periodo_int BETWEEN 1 AND 12
+            ORDER BY anio_periodo DESC, mes_periodo_int DESC
+            LIMIT 1
+            "#,
+            &[&id_registro_patronal],
+        )?
+        .map(|r| (r.get(0), r.get(1)));
+    let solo_rellenar = match (periodo_biz, periodo_actual) {
+        (Some(nuevo), Some(actual)) => nuevo < actual,
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
+
     // 1. Actualizar Registro Patronal con la información obtenida de las cédulas
     let act_upper = biz.actividad.as_deref().map(|s| crate::cedulas::business::clean_actividad(s)).filter(|s| !s.is_empty());
     let dom_upper = biz.domicilio.as_deref().map(|s| crate::cedulas::business::clean_domicilio(s)).filter(|s| !s.is_empty());
@@ -139,9 +171,28 @@ fn update_cliente_and_rp_from_biz(
     let subdel_upper = biz.subdelegacion.as_deref().map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty());
     let cod_del_upper = biz.codigo_delegacion.as_deref().map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty());
     let cod_subdel_upper = biz.codigo_subdelegacion.as_deref().map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty());
-    let prima_float = biz.prima.as_deref().and_then(|s| s.trim().parse::<f64>().ok());
+    let prima_float = biz
+        .prima
+        .as_deref()
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|p| *p > 0.0);
 
-    tx.execute(
+    let sql_update_rp = if solo_rellenar {
+        r#"
+        UPDATE registros_patronales
+        SET actividad = COALESCE(NULLIF(BTRIM(actividad), ''), $2),
+            domicilio = COALESCE(NULLIF(BTRIM(domicilio), ''), $3),
+            codigo_postal = COALESCE(NULLIF(BTRIM(codigo_postal), ''), $4),
+            entidad = COALESCE(NULLIF(BTRIM(entidad), ''), $5),
+            area_geografica = COALESCE(NULLIF(BTRIM(area_geografica), ''), $6),
+            delegacion = COALESCE(NULLIF(BTRIM(delegacion), ''), $7),
+            subdelegacion = COALESCE(NULLIF(BTRIM(subdelegacion), ''), $8),
+            codigo_delegacion = COALESCE(NULLIF(BTRIM(codigo_delegacion), ''), $9),
+            codigo_subdelegacion = COALESCE(NULLIF(BTRIM(codigo_subdelegacion), ''), $10),
+            prima_riesgo = COALESCE(NULLIF(prima_riesgo, 0), $11)
+        WHERE id = $1
+        "#
+    } else {
         r#"
         UPDATE registros_patronales
         SET actividad = COALESCE($2, actividad),
@@ -155,7 +206,11 @@ fn update_cliente_and_rp_from_biz(
             codigo_subdelegacion = COALESCE($10, codigo_subdelegacion),
             prima_riesgo = COALESCE($11, prima_riesgo)
         WHERE id = $1
-        "#,
+        "#
+    };
+
+    tx.execute(
+        sql_update_rp,
         &[
             &id_registro_patronal,
             &truncate_str(act_upper.as_deref(), 300),
@@ -309,7 +364,16 @@ fn update_cliente_and_rp_from_biz(
         }
     }
 
-    tx.execute(
+    let sql_update_cliente = if solo_rellenar {
+        r#"
+        UPDATE clientes
+        SET razon_social = COALESCE(NULLIF(BTRIM(razon_social), ''), $2),
+            rfc = COALESCE($3, rfc),
+            curp = COALESCE($4, curp),
+            id_clasificacion_cliente = COALESCE($5, id_clasificacion_cliente)
+        WHERE id = $1
+        "#
+    } else {
         r#"
         UPDATE clientes
         SET razon_social = COALESCE($2, razon_social),
@@ -317,7 +381,11 @@ fn update_cliente_and_rp_from_biz(
             curp = COALESCE($4, curp),
             id_clasificacion_cliente = COALESCE($5, id_clasificacion_cliente)
         WHERE id = $1
-        "#,
+        "#
+    };
+
+    tx.execute(
+        sql_update_cliente,
         &[
             &id_cliente,
             &truncate_str(rz_upper.as_deref(), 300),
@@ -1707,6 +1775,11 @@ mod tests {
 
         // 1. Business sin CURP y con RFC de 12 caracteres (3 letras y 9 números) -> MORAL
         let mut biz = Business::new();
+        biz.employees.push(CedulaEmployee {
+            mes_periodo_int: 5,
+            anio_periodo: Some("2026".to_string()),
+            ..Default::default()
+        });
         biz.razon_social = Some("NUEVA RAZON SOCIAL SA DE CV".to_string());
         biz.rfc = Some("XAXX01010100".to_string()); // 12 chars -> MORAL
         biz.curp = None;
@@ -1770,6 +1843,130 @@ mod tests {
         assert_eq!(row_c2.get::<_, Option<String>>(1).as_deref(), Some("FISICA"));
 
         let _ = tx.rollback();
+    }
+
+    fn biz_con_periodo(mes: i16, anio: &str, razon: &str, act: &str, dom: &str, prima: &str) -> Business {
+        let mut biz = Business::new();
+        biz.employees.push(CedulaEmployee {
+            mes_periodo_int: mes,
+            anio_periodo: Some(anio.to_string()),
+            ..Default::default()
+        });
+        biz.razon_social = Some(razon.to_string());
+        biz.actividad = Some(act.to_string());
+        biz.domicilio = Some(dom.to_string());
+        biz.prima = Some(prima.to_string());
+        biz
+    }
+
+    fn insertar_base_catalogo(tx: &mut Transaction, razon: &str, act: Option<&str>, dom: Option<&str>, prima: Option<f64>) -> (Uuid, Uuid, Uuid) {
+        let c_id = Uuid::now_v7();
+        tx.execute(
+            "INSERT INTO clientes (id, nombre, razon_social, rfc) VALUES ($1, 'CLI_PRUEBA', $2, 'ABC010101AB1')",
+            &[&c_id, &razon],
+        ).unwrap();
+        let rp_id = Uuid::now_v7();
+        tx.execute(
+            "INSERT INTO registros_patronales (id, id_cliente, registro, actividad, domicilio, prima_riesgo) VALUES ($1, $2, 'A0000000101', $3, $4, $5)",
+            &[&rp_id, &c_id, &act, &dom, &prima],
+        ).unwrap();
+        let emp_id = Uuid::now_v7();
+        tx.execute(
+            "INSERT INTO empleados (id, id_cliente, nombre, nss) VALUES ($1, $2, 'TRABAJADOR DE PRUEBA', '00000000001')",
+            &[&emp_id, &c_id],
+        ).unwrap();
+        (c_id, rp_id, emp_id)
+    }
+
+    fn insertar_liq_periodo(tx: &mut Transaction, rp_id: Uuid, emp_id: Uuid, mes: i16, anio: i16) {
+        tx.execute(
+            "INSERT INTO liquidaciones (id, id_registro_patronal, id_empleado, mes_periodo, mes_periodo_int, anio_periodo) VALUES ($1, $2, $3, 'MES', $4, $5)",
+            &[&Uuid::now_v7(), &rp_id, &emp_id, &mes, &anio],
+        ).unwrap();
+    }
+
+    #[test]
+    fn nueva_a_vieja_no_retrocede_catalogo() {
+        let mut client = crate::db::local::pruebas::conectar();
+        let mut tx = client.transaction().unwrap();
+        let (c_id, rp_id, emp_id) = insertar_base_catalogo(
+            &mut tx,
+            "EMPRESA NUEVA SA DE CV",
+            Some("ACTIVIDAD 2026"),
+            Some("DOMICILIO 2026"),
+            Some(5.12345),
+        );
+        insertar_liq_periodo(&mut tx, rp_id, emp_id, 5, 2026);
+
+        let biz_vieja = biz_con_periodo(3, "2025", "EMPRESA VIEJA SA DE CV", "ACTIVIDAD 2025", "DOMICILIO 2025", "2.50000");
+        update_cliente_and_rp_from_biz(&mut tx, c_id, rp_id, &biz_vieja).unwrap();
+
+        let rp = tx.query_one("SELECT actividad, domicilio, prima_riesgo FROM registros_patronales WHERE id = $1", &[&rp_id]).unwrap();
+        assert_eq!(rp.get::<_, Option<String>>(0).as_deref(), Some("ACTIVIDAD 2026"));
+        assert_eq!(rp.get::<_, Option<String>>(1).as_deref(), Some("DOMICILIO 2026"));
+        assert_eq!(rp.get::<_, Option<f64>>(2), Some(5.12345));
+        let rz: Option<String> = tx.query_one("SELECT razon_social FROM clientes WHERE id = $1", &[&c_id]).unwrap().get(0);
+        assert_eq!(rz.as_deref(), Some("EMPRESA NUEVA SA DE CV"));
+
+        // Sin periodo legible también se trata como más vieja.
+        let mut biz_sin_periodo = Business::new();
+        biz_sin_periodo.razon_social = Some("OTRA RAZON SA DE CV".to_string());
+        biz_sin_periodo.actividad = Some("OTRA ACTIVIDAD".to_string());
+        biz_sin_periodo.prima = Some("1.00000".to_string());
+        update_cliente_and_rp_from_biz(&mut tx, c_id, rp_id, &biz_sin_periodo).unwrap();
+        let rp2 = tx.query_one("SELECT actividad, prima_riesgo FROM registros_patronales WHERE id = $1", &[&rp_id]).unwrap();
+        assert_eq!(rp2.get::<_, Option<String>>(0).as_deref(), Some("ACTIVIDAD 2026"));
+        assert_eq!(rp2.get::<_, Option<f64>>(1), Some(5.12345));
+        let rz2: Option<String> = tx.query_one("SELECT razon_social FROM clientes WHERE id = $1", &[&c_id]).unwrap().get(0);
+        assert_eq!(rz2.as_deref(), Some("EMPRESA NUEVA SA DE CV"));
+    }
+
+    #[test]
+    fn vieja_a_nueva_actualiza_catalogo() {
+        let mut client = crate::db::local::pruebas::conectar();
+        let mut tx = client.transaction().unwrap();
+        let (c_id, rp_id, emp_id) = insertar_base_catalogo(
+            &mut tx,
+            "EMPRESA VIEJA SA DE CV",
+            Some("ACTIVIDAD 2025"),
+            Some("DOMICILIO 2025"),
+            Some(2.50000),
+        );
+        insertar_liq_periodo(&mut tx, rp_id, emp_id, 3, 2025);
+
+        let biz_nueva = biz_con_periodo(5, "2026", "EMPRESA NUEVA SA DE CV", "ACTIVIDAD 2026", "DOMICILIO 2026", "5.12345");
+        update_cliente_and_rp_from_biz(&mut tx, c_id, rp_id, &biz_nueva).unwrap();
+
+        let rp = tx.query_one("SELECT actividad, domicilio, prima_riesgo FROM registros_patronales WHERE id = $1", &[&rp_id]).unwrap();
+        assert_eq!(rp.get::<_, Option<String>>(0).as_deref(), Some("ACTIVIDAD 2026"));
+        assert_eq!(rp.get::<_, Option<String>>(1).as_deref(), Some("DOMICILIO 2026"));
+        assert_eq!(rp.get::<_, Option<f64>>(2), Some(5.12345));
+        let rz: Option<String> = tx.query_one("SELECT razon_social FROM clientes WHERE id = $1", &[&c_id]).unwrap().get(0);
+        assert_eq!(rz.as_deref(), Some("EMPRESA NUEVA SA DE CV"));
+    }
+
+    #[test]
+    fn vieja_con_campos_vacios_solo_rellena_vacios() {
+        let mut client = crate::db::local::pruebas::conectar();
+        let mut tx = client.transaction().unwrap();
+        let (c_id, rp_id, emp_id) = insertar_base_catalogo(
+            &mut tx,
+            "",
+            Some(""),
+            Some("DOMICILIO 2026"),
+            Some(0.0),
+        );
+        insertar_liq_periodo(&mut tx, rp_id, emp_id, 5, 2026);
+
+        let biz_vieja = biz_con_periodo(3, "2025", "EMPRESA DE PRUEBA SA DE CV", "ACTIVIDAD 2025", "DOMICILIO 2025", "3.25000");
+        update_cliente_and_rp_from_biz(&mut tx, c_id, rp_id, &biz_vieja).unwrap();
+
+        let rp = tx.query_one("SELECT actividad, domicilio, prima_riesgo FROM registros_patronales WHERE id = $1", &[&rp_id]).unwrap();
+        assert_eq!(rp.get::<_, Option<String>>(0).as_deref(), Some("ACTIVIDAD 2025"));
+        assert_eq!(rp.get::<_, Option<String>>(1).as_deref(), Some("DOMICILIO 2026"));
+        assert_eq!(rp.get::<_, Option<f64>>(2), Some(3.25));
+        let rz: Option<String> = tx.query_one("SELECT razon_social FROM clientes WHERE id = $1", &[&c_id]).unwrap().get(0);
+        assert_eq!(rz.as_deref(), Some("EMPRESA DE PRUEBA SA DE CV"));
     }
 }
 
