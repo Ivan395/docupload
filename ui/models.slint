@@ -34,6 +34,21 @@ export struct CampoErrorUi {
     mensaje: string,
 }
 
+// Fila mensual de la tabla de cuotas de diferencias en el modal «Cuotas y CORP-02».
+export struct Corp02MesFila {
+    mes: string,
+    imss_cuotas: string,
+    imss_act: string,
+    imss_rec: string,
+    imss_total: string,
+    rcv_cuotas: string,
+    rcv_act: string,
+    rcv_rec: string,
+    rcv_total: string,
+    gran_total: string,
+    es_total: bool,
+}
+
 // Revisión de discrepancias antes de cargar cédulas/nóminas (ver src/carga_revision_ui.rs)
 export struct CargaArchivoUi {
     nombre: string,
@@ -1847,6 +1862,51 @@ export global AppData {
     in-out property <string> papel_trabajo_otras_percepciones_str: "$0.00";
     in-out property <[string]> papel_trabajo_avisos: [];
 
+    // Modal «Cuotas y CORP-02» (cuotas de diferencias, formato CORP-02 y escrito Word)
+    in-out property <bool> corp02_mostrar: false;
+    in-out property <int> corp02_paso: 0;
+    in-out property <string> corp02_subtitulo: "";
+    in-out property <[Corp02MesFila]> corp02_meses: [];
+    in-out property <string> corp02_base_guarderias_str: "$0.00";
+    in-out property <string> corp02_base_omitida_str: "-";
+    in-out property <string> corp02_diferencia_base_str: "-";
+    in-out property <string> corp02_sdi_nota: "";
+    in-out property <[string]> corp02_avisos: [];
+    in-out property <[string]> corp02_omitidos: [];
+    in-out property <bool> corp02_omitidos_expandidos: false;
+    in-out property <string> corp02_razon_social: "";
+    in-out property <string> corp02_folio: "";
+    in-out property <string> corp02_registro: "";
+    in-out property <string> corp02_rfc: "";
+    in-out property <string> corp02_curp: "";
+    in-out property <string> corp02_subdelegacion: "";
+    in-out property <string> corp02_periodo: "";
+    in-out property <string> corp02_representante: "";
+    in-out property <string> corp02_fiscal_calle: "";
+    in-out property <string> corp02_fiscal_num_ext: "";
+    in-out property <string> corp02_fiscal_num_int: "";
+    in-out property <string> corp02_fiscal_colonia: "";
+    in-out property <string> corp02_fiscal_municipio: "";
+    in-out property <string> corp02_fiscal_localidad: "";
+    in-out property <string> corp02_fiscal_entidad: "";
+    in-out property <string> corp02_fiscal_cp: "";
+    in-out property <string> corp02_telefono: "";
+    in-out property <string> corp02_correo: "";
+    in-out property <bool> corp02_espontanea: true;
+    in-out property <string> corp02_trabajadores: "0";
+    in-out property <[string]> corp02_obras_opciones: [];
+    in-out property <int> corp02_obra_idx: 0;
+    in-out property <string> corp02_centro_calle: "";
+    in-out property <string> corp02_centro_num_ext: "";
+    in-out property <string> corp02_centro_num_int: "";
+    in-out property <string> corp02_centro_colonia: "";
+    in-out property <string> corp02_centro_municipio: "";
+    in-out property <string> corp02_centro_localidad: "";
+    in-out property <string> corp02_centro_entidad: "";
+    in-out property <string> corp02_centro_cp: "";
+    in-out property <string> corp02_lugar: "";
+    in-out property <string> corp02_fecha: "";
+
     // Modal global de Error de Sistema / Guardado Atómico (PostgreSQL + rustfs)
     // Errores del formulario/modal abierto (solo hay uno abierto a la vez).
     // form_errors: error por campo; form_error_*: causa general (servidor, red o validación).
@@ -2378,6 +2438,15 @@ callback recargar_cedulas_view();
     callback papel_trabajo_cambiar_sdi(string);
     callback papel_trabajo_cambiar_factor(string);
     callback papel_trabajo_exportar();
+
+    // Callbacks del modal «Cuotas y CORP-02»
+    callback corp02_abrir();
+    callback corp02_cerrar();
+    callback corp02_elegir_carpeta();
+    callback corp02_elegir_archivos();
+    callback corp02_seleccionar_obra(int);
+    callback corp02_exportar_excel();
+    callback corp02_exportar_word();
 
     // Actualizaciones de Software
     callback check_for_updates();

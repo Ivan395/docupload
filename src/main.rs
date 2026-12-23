@@ -77,6 +77,11 @@ mod operacion_ui;
 mod papel_trabajo;
 mod papel_trabajo_excel;
 mod papel_trabajo_view_logic;
+pub mod cuotas_diferencias;
+pub mod corp02;
+pub mod corp02_excel;
+pub mod corp02_escrito;
+mod corp02_view_logic;
 pub mod sat;
 pub mod sua_export;
 pub mod paths;
@@ -8566,6 +8571,8 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_nominas_callbacks(&main_window, db_pool.clone(), nominas_session.clone());
     // 57a. Callbacks del modal de Papel de trabajo
     papel_trabajo_view_logic::wire_papel_trabajo_callbacks(&main_window, db_pool.clone());
+    // 57a2. Callbacks del modal de Cuotas y CORP-02
+    corp02_view_logic::wire_corp02_callbacks(&main_window, db_pool.clone());
 
     // 57b. Callbacks de la vista de Carga de Nóminas (máquina de estados)
     crate::nominas_upload_view_logic::wire_nominas_upload_callbacks(
