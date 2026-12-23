@@ -96,6 +96,42 @@ component MesDiaChip inherits Rectangle {
     }
 }
 
+// Fila de resumen numérico dentro del modal de Papel de trabajo.
+component PapelResumenFila inherits Rectangle {
+    in property <string> etiqueta;
+    in property <string> valor;
+    in property <bool> destacado: false;
+    in property <color> color_valor: #0f172a;
+
+    height: 32px;
+    background: root.destacado ? #eff6ff : transparent;
+    border-radius: root.destacado ? 6px : 0px;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
+
+        Text {
+            text: root.etiqueta;
+            font-size: 12px;
+            font-weight: root.destacado ? 700 : 600;
+            color: root.destacado ? #1e3a8a : #475569;
+            horizontal-stretch: 1;
+            cross-axis-self-alignment: center;
+        }
+
+        Text {
+            text: root.valor;
+            font-size: root.destacado ? 13.5px : 12.5px;
+            font-weight: root.destacado ? 800 : 700;
+            color: root.color_valor;
+            horizontal-alignment: right;
+            cross-axis-self-alignment: center;
+        }
+    }
+}
+
 export component NominasView inherits Rectangle {
     background: #f8fafc;
 
@@ -235,6 +271,31 @@ export component NominasView inherits Rectangle {
                     btn_falt := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { AppLogic.nominas_open_faltantes_modal(); }
+                    }
+                }
+
+                if AppData.selected_revision_id != "" : Rectangle {
+                    height: 38px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_papel.has-hover ? #1d4ed8 : #1e3a8a;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Papel de trabajo";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+
+                    btn_papel := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.papel_trabajo_abrir(); }
                     }
                 }
 
@@ -1953,6 +2014,294 @@ export component NominasView inherits Rectangle {
                         btn_f_close := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { AppLogic.nominas_close_faltantes_modal(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ─── 9. Modal de Papel de trabajo ────────────────────────────────────
+    if AppData.papel_trabajo_mostrar : Rectangle {
+        background: #00000045;
+
+        TouchArea {
+            // bloquear clics al fondo
+        }
+
+        Rectangle {
+            width: Math.min(700px, parent.width - 40px);
+            height: Math.min(670px, parent.height - 40px);
+            border-radius: 12px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: #cbd5e1;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            drop-shadow-color: #0f172a33;
+            drop-shadow-blur: 24px;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: "Papel de trabajo";
+                            font-size: 17px;
+                            font-weight: 800;
+                            color: #0f172a;
+                        }
+                        if AppData.papel_trabajo_subtitulo != "" : Text {
+                            text: AppData.papel_trabajo_subtitulo;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: #64748b;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: close_pt.has-hover ? #fee2e2 : #f8fafc;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        Text {
+                            text: "✕";
+                            font-size: 14px;
+                            font-weight: 800;
+                            color: #b91c1c;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        close_pt := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.papel_trabajo_cerrar(); }
+                        }
+                    }
+                }
+
+                FormErrorBanner { }
+
+                // Parámetros editables
+                Rectangle {
+                    background: #f8fafc;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 14px;
+
+                        FormField {
+                            horizontal-stretch: 1;
+                            label: "Salario diario integrado propuesto";
+                            campo: "sdi_propuesto";
+                            required: false;
+                            ayuda: "Déjalo vacío si no se propone aumento de salario.";
+
+                            LineEdit {
+                                height: 34px;
+                                placeholder-text: "Ej. 350.00";
+                                text: AppData.papel_trabajo_sdi_input;
+                                edited(val) => {
+                                    AppLogic.limpiar_error_campo("sdi_propuesto");
+                                    AppLogic.papel_trabajo_cambiar_sdi(val);
+                                }
+                                accepted => {
+                                    AppLogic.papel_trabajo_exportar();
+                                }
+                            }
+                        }
+
+                        FormField {
+                            horizontal-stretch: 1;
+                            label: "Factor de integración";
+                            campo: "factor_integracion";
+                            required: true;
+                            ayuda: "Mínimo de ley primer año: 1.04931507";
+
+                            LineEdit {
+                                height: 34px;
+                                placeholder-text: "1.04931507";
+                                text: AppData.papel_trabajo_factor_input;
+                                edited(val) => {
+                                    AppLogic.limpiar_error_campo("factor_integracion");
+                                    AppLogic.papel_trabajo_cambiar_factor(val);
+                                }
+                                accepted => {
+                                    AppLogic.papel_trabajo_exportar();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Resumen en vivo y avisos
+                ScrollView {
+                    content-width: self.width;
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        padding-right: 12px;
+                        spacing: 12px;
+
+                        Rectangle {
+                            background: #ffffff;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #e2e8f0;
+
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 2px;
+
+                                PapelResumenFila {
+                                    etiqueta: "Días de cédula";
+                                    valor: AppData.papel_trabajo_dias_cedula_str;
+                                }
+                                Rectangle { height: 1px; background: #f1f5f9; }
+                                PapelResumenFila {
+                                    etiqueta: "Días de nómina";
+                                    valor: AppData.papel_trabajo_dias_nomina_str;
+                                }
+                                Rectangle { height: 1px; background: #f1f5f9; }
+                                PapelResumenFila {
+                                    etiqueta: "Base pagada";
+                                    valor: AppData.papel_trabajo_base_pagada_str;
+                                }
+                                Rectangle { height: 1px; background: #f1f5f9; }
+                                PapelResumenFila {
+                                    etiqueta: "Nómina de la obra";
+                                    valor: AppData.papel_trabajo_nomina_obra_str;
+                                }
+                                Rectangle { height: 1px; background: #f1f5f9; }
+                                PapelResumenFila {
+                                    etiqueta: "Nómina integrada";
+                                    valor: AppData.papel_trabajo_nomina_integrada_str;
+                                }
+                                Rectangle { height: 1px; background: #f1f5f9; }
+                                PapelResumenFila {
+                                    etiqueta: "Diferencia en salario";
+                                    valor: AppData.papel_trabajo_diferencia_salario_str;
+                                }
+                                Rectangle { height: 1px; background: #f1f5f9; }
+                                PapelResumenFila {
+                                    etiqueta: "Base omitida";
+                                    valor: AppData.papel_trabajo_base_omitida_str;
+                                    destacado: true;
+                                    color_valor: #1e3a8a;
+                                }
+                                Rectangle { height: 1px; background: #f1f5f9; }
+                                PapelResumenFila {
+                                    etiqueta: "Salario integrado necesario";
+                                    valor: AppData.papel_trabajo_sdi_necesario_str;
+                                    destacado: true;
+                                    color_valor: #15803d;
+                                }
+                                Rectangle { height: 1px; background: #f1f5f9; }
+                                PapelResumenFila {
+                                    etiqueta: "Otras percepciones no incluidas";
+                                    valor: AppData.papel_trabajo_otras_percepciones_str;
+                                    color_valor: #64748b;
+                                }
+                            }
+                        }
+
+                        if AppData.papel_trabajo_avisos.length > 0 : Rectangle {
+                            background: #fef3c7;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #fcd34d;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 4px;
+
+                                Text {
+                                    text: "Avisos antes de usar el resultado";
+                                    font-size: 12px;
+                                    font-weight: 800;
+                                    color: #92400e;
+                                }
+
+                                for aviso in AppData.papel_trabajo_avisos : Text {
+                                    text: "• " + aviso;
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: #92400e;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Botones de acción
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    Rectangle {
+                        height: 36px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: btn_pt_can.has-hover ? #f1f5f9 : #f8fafc;
+                        border-width: 1px;
+                        border-color: #cbd5e1;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: center;
+                            Text {
+                                text: "Cancelar";
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                color: #475569;
+                                cross-axis-self-alignment: center;
+                            }
+                        }
+
+                        btn_pt_can := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.papel_trabajo_cerrar(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 36px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: btn_pt_ok.has-hover ? #15803d : #16a34a;
+
+                        HorizontalLayout {
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            alignment: center;
+                            Text {
+                                text: "Guardar Excel…";
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                color: #ffffff;
+                                cross-axis-self-alignment: center;
+                            }
+                        }
+
+                        btn_pt_ok := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.papel_trabajo_exportar(); }
                         }
                     }
                 }
