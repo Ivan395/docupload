@@ -1130,6 +1130,7 @@ export global AppData {
     in-out property <bool> show_explorador_carpeta: false;
     in-out property <string> explorador_titulo: "";
     in-out property <string> explorador_ruta_actual: "";
+    in-out property <string> explorador_ayuda: "";
     in-out property <string> explorador_ruta_input: "";
     in-out property <bool> explorador_puede_subir: false;
     in-out property <[EntradaCarpeta]> explorador_accesos: [];
@@ -1297,16 +1298,16 @@ export global AppData {
     in-out property <int> total_files_count: 0;
 
     // Indicadores generales superiores
-    in-out property <string> cedulas_periodo_rango_str: "Oct 2023 – Dic 2023";
-    in-out property <string> cedulas_periodo_sub_str: "Bimestres 5 y 6 (3 Periodos Mensuales)";
+    in-out property <string> cedulas_periodo_rango_str: "";
+    in-out property <string> cedulas_periodo_sub_str: "";
     in-out property <int> cedulas_mensuales_count: 0;
     in-out property <int> cedulas_bimestrales_count: 0;
     in-out property <string> cedulas_sbc_promedio_str: "$0.00 MXN / día";
-    in-out property <string> cedulas_sbc_sub_str: "Coherente con Tabulador de Obra";
+    in-out property <string> cedulas_sbc_sub_str: "";
     in-out property <string> cedulas_sbc_min_str: "Mínimo: $0.00";
-    in-out property <string> cedulas_sbc_max_str: "Máximo (Topado UMA): $2,714.25";
-    in-out property <string> cedulas_ramas_rt_str: "RT: 7.58875%";
-    in-out property <string> cedulas_ramas_sub_str: "Prestaciones en Especie y Dinero (100% Homologado)";
+    in-out property <string> cedulas_sbc_max_str: "";
+    in-out property <string> cedulas_ramas_rt_str: "";
+    in-out property <string> cedulas_ramas_sub_str: "";
 
     // Tabla: Detalle Extraído de Cédulas SUA (Paginada de 100 en 100)
     in-out property <[CedulaDetalleRow]> cedulas_detalle_list: [];
