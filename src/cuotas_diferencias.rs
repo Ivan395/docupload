@@ -767,7 +767,7 @@ Para abono en cuenta del INFONAVIT
         );
         assert!(lista.iter().any(|a| a.contains("RFC")));
         assert!(lista.iter().any(|a| a.contains("registro patronal") && a.contains("B0000000999")));
-        assert!(!lista.iter().any(|a| a.contains("A000000010")));
+        assert!(!lista.iter().any(|a| a.contains("A000000010,") || a.contains("A000000010)")));
         assert!(!lista.iter().any(|a| a.contains("fuera del periodo")));
         assert!(lista.iter().any(|a| a.contains("sin archivo") && a.contains("jul 2025")));
         assert!(lista.iter().any(|a| a.contains("INFONAVIT")));

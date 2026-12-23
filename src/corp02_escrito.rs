@@ -273,7 +273,7 @@ fn construir_document_xml(datos: &DatosCorp02, meta: &ReporteFinalHeaderMeta) ->
     parrafo(&mut xml, "Saludos.", "left", false, 480);
 
     // Espacio para firma autógrafa.
-    parrafo_vacio(&mut xml, 360);
+    parrafo_vacio(&mut xml, 240);
     parrafo(&mut xml, "___________________________________", "center", true, 40);
     parrafo(&mut xml, representante, "center", true, 0);
     parrafo(&mut xml, "Apoderado legal de la empresa", "center", true, 0);
@@ -281,7 +281,7 @@ fn construir_document_xml(datos: &DatosCorp02, meta: &ReporteFinalHeaderMeta) ->
 
     // Hoja carta (8.5 x 11 in) con margen superior amplio para el membrete del cliente.
     xml.push_str(
-        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="2160" w:right="1440" w:bottom="1134" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
+        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1800" w:right="1440" w:bottom="850" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
     );
     xml.push_str("</w:body></w:document>");
     xml
@@ -329,7 +329,8 @@ mod tests {
     #[test]
     fn exportar_docx_valido_escapa_xml_y_corrige_ortografia() {
         let dir = tempfile::tempdir().unwrap();
-        let ruta = dir.path().join("escrito_corp02.docx");
+        let carpeta = std::env::var_os("CORP02_SALIDA").map_or(dir.path().to_path_buf(), Into::into);
+        let ruta = carpeta.join("escrito_corp02.docx");
         let meta = ReporteFinalHeaderMeta {
             delegacion: "SALTILLO".into(),
             subdelegacion: "SALTILLO".into(),

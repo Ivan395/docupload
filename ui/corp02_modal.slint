@@ -41,6 +41,8 @@ component DatoSoloLectura inherits Rectangle {
 }
 
 component ResumenBaseCard inherits Rectangle {
+    min-width: 0px;
+    preferred-width: 0px;
     in property <string> etiqueta;
     in property <string> valor;
     in property <string> nota: "";
@@ -86,6 +88,9 @@ component CeldaCuota inherits Text {
     in property <bool> resaltar: false;
     in property <TextHorizontalAlignment> alinear: right;
 
+    // Sin ancho propio, todas las columnas se reparten igual en cada renglón
+    min-width: 0px;
+    preferred-width: 0px;
     text: root.valor;
     font-size: root.encabezado ? 10px : 11px;
     font-weight: (root.encabezado || root.total || root.resaltar) ? 700 : 500;
@@ -331,12 +336,12 @@ export component Corp02Modal inherits ModalOverlay {
                                         CeldaCuota { horizontal-stretch: 1; valor: "Cuotas IMSS"; encabezado: true; }
                                         CeldaCuota { horizontal-stretch: 1; valor: "Actualización"; encabezado: true; }
                                         CeldaCuota { horizontal-stretch: 1; valor: "Recargos"; encabezado: true; }
-                                        CeldaCuota { horizontal-stretch: 1; valor: "Total"; encabezado: true; }
-                                        CeldaCuota { horizontal-stretch: 1; valor: "RCV"; encabezado: true; }
+                                        CeldaCuota { horizontal-stretch: 1; valor: "Total IMSS"; encabezado: true; }
+                                        CeldaCuota { horizontal-stretch: 1; valor: "Cuotas RCV"; encabezado: true; }
                                         CeldaCuota { horizontal-stretch: 1; valor: "Actualización"; encabezado: true; }
                                         CeldaCuota { horizontal-stretch: 1; valor: "Recargos"; encabezado: true; }
-                                        CeldaCuota { horizontal-stretch: 1; valor: "Total"; encabezado: true; }
-                                        CeldaCuota { horizontal-stretch: 1.1; valor: "Gran total"; encabezado: true; }
+                                        CeldaCuota { horizontal-stretch: 1; valor: "Total RCV"; encabezado: true; }
+                                        CeldaCuota { horizontal-stretch: 1; valor: "Gran total"; encabezado: true; }
                                     }
                                 }
 
@@ -377,7 +382,7 @@ export component Corp02Modal inherits ModalOverlay {
                                         CeldaCuota { horizontal-stretch: 1; valor: fila.rcv_act; total: fila.es_total; }
                                         CeldaCuota { horizontal-stretch: 1; valor: fila.rcv_rec; total: fila.es_total; }
                                         CeldaCuota { horizontal-stretch: 1; valor: fila.rcv_total; total: fila.es_total; resaltar: true; }
-                                        CeldaCuota { horizontal-stretch: 1.1; valor: fila.gran_total; total: fila.es_total; resaltar: true; }
+                                        CeldaCuota { horizontal-stretch: 1; valor: fila.gran_total; total: fila.es_total; resaltar: true; }
                                     }
                                 }
                             }
@@ -736,7 +741,7 @@ export component Corp02Modal inherits ModalOverlay {
                                     }
 
                                     FormField {
-                                        horizontal-stretch: 1.1;
+                                        horizontal-stretch: 1;
                                         label: "Fecha";
                                         campo: "corp02_fecha";
                                         required: true;
@@ -908,7 +913,7 @@ export component Corp02Modal inherits ModalOverlay {
                         padding-right: 16px;
                         alignment: center;
                         Text {
-                            text: "Cancelar";
+                            text: "Cerrar";
                             font-size: 12.5px;
                             font-weight: 600;
                             color: #475569;

@@ -830,3 +830,16 @@ Exporta `./output/Reporte_Nominas_<Cliente>_<YYYYMMDD_HHMMSS>.xlsx` sobre `filte
 - **Días en obra de un recibo**: los días de su periodo de pago que el calendario coloca en la revisión. Un día cubierto por dos recibos cuenta una vez. La comparación contra la cédula es por trabajador y mes, y la cédula cuenta una sola vez.
 - **Asistente por vigencia**: propone los días libres del trabajador y avisa en qué obra están los demás.
 - **Papel de trabajo** (`src/papel_trabajo.rs`): base pagada = Σ GPS de la obra ÷ 0.01 sin redondear por renglón; nómina de la obra = sueldo + séptimo día (en semana partida, séptimo día 0 y sueldo = días × salario diario); base omitida = nómina × factor de integración (1.04931507) − base pagada + días × (SDI propuesto − SDI cotizado). Las demás percepciones se muestran y no entran.
+
+## Cuotas pagadas y CORP-02 (0.6.19)
+
+- **Origen de los importes** (`src/cuotas_diferencias.rs`): se leen de los PDF «RESUMEN DE DIFERENCIAS» del SUA, columna «DIFERENCIAS». La actualización y los recargos son los que calculó el SUA a la fecha de su proceso; la app no los recalcula. Si un mes viene dos veces se usa el de fecha de proceso más reciente, y un PDF cuyas partes no suman su total impreso se rechaza y se dice por qué.
+- **CORP-02** (`src/corp02_excel.rs`): el libro trae la hoja CUOTAS (un renglón por mes) y la hoja CORP-02 con sus importes ligados a la primera. Lleva IMSS y RCV; INFONAVIT se muestra en CUOTAS y no entra al formato.
+- **Comprobación de la base**: guarderías ÷ 1 % debe dar la base omitida del papel de trabajo, con tolerancia de $1.00 por mes.
+- **Datos recordados** (`src/db/corp02_datos.rs`): domicilio fiscal, teléfono, correo y lugar por registro patronal; centro de trabajo, cuotas leídas y tipo de corrección por revisión. Se guardan solo en el equipo, en la base cifrada, y no se sincronizan. La fecha del día y el conteo de trabajadores se proponen de nuevo al abrir, salvo que se hayan cambiado a mano.
+
+## Catálogo y cédulas viejas (0.6.19)
+
+- Una cédula de un periodo anterior al último guardado del registro patronal solo rellena datos vacíos (prima, domicilio, razón social); no reemplaza los vigentes.
+- Si ninguna cédula trae prima de riesgo se muestra «RT: N/D».
+- Los importes guardados con uno a cinco centavos de descuadre entre patronal + obrera y el subtotal se corrigen al abrir o sincronizar el reporte.

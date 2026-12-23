@@ -89,19 +89,19 @@ fn escribir_hoja_cuotas(
     let anchos: [f64; 15] = [
         11.0, // A: MES
         13.5, // B: CUOTAS IMSS
-        14.5, // C: ACTUALIZACION
+        14.5, // C: ACTUALIZACIÓN
         13.0, // D: RECARGOS
         14.0, // E: TOTAL IMSS
         13.5, // F: RCV
-        14.5, // G: ACTUALIZACION
+        14.5, // G: ACTUALIZACIÓN
         13.0, // H: RECARGOS
         14.0, // I: TOTAL RCV
         13.5, // J: INFONAVIT
-        14.5, // K: ACTUALIZACION
+        14.5, // K: ACTUALIZACIÓN
         13.0, // L: RECARGOS
         14.0, // M: TOTAL INFONAVIT
         14.5, // N: GRAN TOTAL
-        14.5, // O: GUARDERIAS
+        14.5, // O: GUARDERÍAS
     ];
     for (c, w) in anchos.iter().enumerate() {
         ws.set_column_width(c as u16, *w).map_err(err_xl)?;
@@ -147,19 +147,19 @@ fn escribir_hoja_cuotas(
     let encabezados: [&str; 15] = [
         "MES",
         "CUOTAS",
-        "ACTUALIZACION",
+        "ACTUALIZACIÓN",
         "RECARGOS",
         "TOTAL",
         "RCV",
-        "ACTUALIZACION",
+        "ACTUALIZACIÓN",
         "RECARGOS",
         "TOTAL",
         "INFONAVIT",
-        "ACTUALIZACION",
+        "ACTUALIZACIÓN",
         "RECARGOS",
         "TOTAL",
         "GRAN TOTAL",
-        "GUARDERIAS",
+        "GUARDERÍAS",
     ];
     ws.set_row_height(9, 24.0).map_err(err_xl)?;
     for (c, titulo) in encabezados.iter().enumerate() {
@@ -420,6 +420,14 @@ fn escribir_hoja_cuotas(
 
 // ─── Hoja 2: CORP-02 ─────────────────────────────────────────────────────────
 
+/// Las alturas se midieron para el contenido; el factor reparte la hoja carta completa, como el formato impreso.
+const FACTOR_ALTO: f64 = 1.3;
+
+fn alto(ws: &mut Worksheet, fila: u32, puntos: f64) -> Result<(), String> {
+    ws.set_row_height(fila, puntos * FACTOR_ALTO).map_err(err_xl)?;
+    Ok(())
+}
+
 fn fmt_caja_char(ultima: bool, primera: bool, abajo: bool) -> Format {
     let mut f = Format::new()
         .set_font_size(9)
@@ -591,13 +599,15 @@ fn escribir_hoja_corp02(
         .set_background_color(Color::RGB(0xD9D9D9))
         .set_border(FormatBorder::Thin);
     let fmt_cop_lbl = Format::new()
+        .set_indent(1)
         .set_font_size(6)
         .set_align(FormatAlign::Left)
         .set_align(FormatAlign::VerticalCenter)
         .set_text_wrap()
         .set_border(FormatBorder::Thin);
-    let fmt_cop_lbl_tot = fmt_cop_lbl.clone().set_bold().set_align(FormatAlign::Center);
+    let fmt_cop_lbl_tot = fmt_cop_lbl.clone().set_indent(0).set_bold().set_align(FormatAlign::Center);
     let fmt_cop_val = Format::new()
+        .set_indent(1)
         .set_font_size(8)
         .set_num_format(FORMATO_MONEDA_CORP)
         .set_align(FormatAlign::Right)
@@ -653,13 +663,13 @@ fn escribir_hoja_corp02(
         .set_border(FormatBorder::Thin);
 
     // ── Bloque 1: Encabezado institucional (filas 0..=6) ──
-    ws.set_row_height(0, 14.0).map_err(err_xl)?;
-    ws.set_row_height(1, 11.0).map_err(err_xl)?;
-    ws.set_row_height(2, 11.0).map_err(err_xl)?;
-    ws.set_row_height(3, 11.0).map_err(err_xl)?;
-    ws.set_row_height(4, 14.0).map_err(err_xl)?;
-    ws.set_row_height(5, 16.0).map_err(err_xl)?;
-    ws.set_row_height(6, 15.0).map_err(err_xl)?;
+    alto(ws, 0, 14.0)?;
+    alto(ws, 1, 11.0)?;
+    alto(ws, 2, 11.0)?;
+    alto(ws, 3, 11.0)?;
+    alto(ws, 4, 14.0)?;
+    alto(ws, 5, 16.0)?;
+    alto(ws, 6, 15.0)?;
 
     // Logotipo IMSS embebido
     let logo = Image::new_from_buffer(LOGO_IMSS_BYTES)
@@ -700,12 +710,11 @@ fn escribir_hoja_corp02(
     escribir_casillas(ws, 6, 36, 9, "", false)?;
 
     // ── Bloque 2: Razón social, folio, registro, CURP, RFC (filas 8..=12) ──
-    ws.set_row_height(7, 6.0).map_err(err_xl)?;
-    ws.set_row_height(8, altura_para_texto(&razon, 58, 12.0, 18.0))
-        .map_err(err_xl)?;
-    ws.set_row_height(9, 10.0).map_err(err_xl)?;
-    ws.set_row_height(10, 15.0).map_err(err_xl)?;
-    ws.set_row_height(11, 10.0).map_err(err_xl)?;
+    alto(ws, 7, 6.0)?;
+    alto(ws, 8, altura_para_texto(&razon, 58, 12.0, 18.0))?;
+    alto(ws, 9, 10.0)?;
+    alto(ws, 10, 15.0)?;
+    alto(ws, 11, 10.0)?;
 
     ws.merge_range(8, 0, 8, 30, &razon, &fmt_val_linea)
         .map_err(err_xl)?;
@@ -751,10 +760,10 @@ fn escribir_hoja_corp02(
         .map_err(err_xl)?;
 
     // ── Bloque 3: Domicilio fiscal (filas 13..=20) ──
-    ws.set_row_height(12, 6.0).map_err(err_xl)?;
+    alto(ws, 12, 6.0)?;
     ws.merge_range(13, 0, 13, 45, "DOMICILIO FISCAL", &fmt_seccion_hdr)
         .map_err(err_xl)?;
-    ws.set_row_height(13, 12.0).map_err(err_xl)?;
+    alto(ws, 13, 12.0)?;
 
     let f_calle = datos.fiscal.calle.trim().to_uppercase();
     let f_ext = datos.fiscal.num_ext.trim().to_uppercase();
@@ -769,8 +778,8 @@ fn escribir_hoja_corp02(
         .max(altura_para_texto(&f_col, 28, 11.0, 17.0))
         .max(altura_para_texto(&f_ext, 10, 11.0, 17.0))
         .max(altura_para_texto(&f_int, 10, 11.0, 17.0));
-    ws.set_row_height(14, h_f1).map_err(err_xl)?;
-    ws.set_row_height(15, 10.0).map_err(err_xl)?;
+    alto(ws, 14, h_f1)?;
+    alto(ws, 15, 10.0)?;
 
     ws.merge_range(14, 0, 14, 18, &f_calle, &fmt_val_linea)
         .map_err(err_xl)?;
@@ -791,8 +800,8 @@ fn escribir_hoja_corp02(
     let h_f2 = altura_para_texto(&f_mun, 26, 11.0, 17.0)
         .max(altura_para_texto(&f_loc, 20, 11.0, 17.0))
         .max(altura_para_texto(&f_ent, 24, 11.0, 17.0));
-    ws.set_row_height(16, h_f2).map_err(err_xl)?;
-    ws.set_row_height(17, 10.0).map_err(err_xl)?;
+    alto(ws, 16, h_f2)?;
+    alto(ws, 17, 10.0)?;
 
     ws.merge_range(16, 0, 16, 14, &f_mun, &fmt_val_linea)
         .map_err(err_xl)?;
@@ -811,8 +820,8 @@ fn escribir_hoja_corp02(
     ws.merge_range(17, 41, 17, 45, "CÓDIGO POSTAL", &fmt_lbl)
         .map_err(err_xl)?;
 
-    ws.set_row_height(18, 16.0).map_err(err_xl)?;
-    ws.set_row_height(19, 10.0).map_err(err_xl)?;
+    alto(ws, 18, 16.0)?;
+    alto(ws, 19, 10.0)?;
     ws.merge_range(18, 0, 18, 20, datos.telefono.trim(), &fmt_val_linea)
         .map_err(err_xl)?;
     ws.merge_range(18, 23, 18, 45, datos.correo.trim(), &fmt_val_linea)
@@ -823,12 +832,12 @@ fn escribir_hoja_corp02(
         .map_err(err_xl)?;
 
     // ── Bloque 4: Corrección / Periodo / Trabajadores (filas 21..=26) ──
-    ws.set_row_height(20, 6.0).map_err(err_xl)?;
-    ws.set_row_height(21, 16.0).map_err(err_xl)?;
-    ws.set_row_height(22, 9.0).map_err(err_xl)?;
-    ws.set_row_height(23, 16.0).map_err(err_xl)?;
-    ws.set_row_height(24, 9.0).map_err(err_xl)?;
-    ws.set_row_height(25, 16.0).map_err(err_xl)?;
+    alto(ws, 20, 6.0)?;
+    alto(ws, 21, 16.0)?;
+    alto(ws, 22, 9.0)?;
+    alto(ws, 23, 16.0)?;
+    alto(ws, 24, 9.0)?;
+    alto(ws, 25, 16.0)?;
 
     ws.merge_range(21, 0, 21, 4, "CORRECCIÓN:", &fmt_lbl_izq)
         .map_err(err_xl)?;
@@ -900,11 +909,11 @@ fn escribir_hoja_corp02(
 
     // ── Bloque 5: Total de C.O.P. pagadas (filas 27..=30) ──
     // Sin INFONAVIT: únicamente IMSS y R.C.V., enlazados a la hoja CUOTAS.
-    ws.set_row_height(26, 6.0).map_err(err_xl)?;
-    ws.set_row_height(27, 13.0).map_err(err_xl)?;
-    ws.set_row_height(28, 17.0).map_err(err_xl)?;
-    ws.set_row_height(29, 17.0).map_err(err_xl)?;
-    ws.set_row_height(30, 17.0).map_err(err_xl)?;
+    alto(ws, 26, 6.0)?;
+    alto(ws, 27, 13.0)?;
+    alto(ws, 28, 17.0)?;
+    alto(ws, 29, 17.0)?;
+    alto(ws, 30, 17.0)?;
 
     ws.merge_range(
         27,
@@ -1047,10 +1056,10 @@ fn escribir_hoja_corp02(
     escribir_formula_num(ws, 30, 40, "=AO29+AO30", dec_f64(gran_corp), &fmt_cop_val_tot)?;
 
     // ── Bloque 6: Domicilio del centro de trabajo (filas 32..=37) ──
-    ws.set_row_height(31, 6.0).map_err(err_xl)?;
+    alto(ws, 31, 6.0)?;
     ws.merge_range(32, 0, 32, 45, "DOMICILIO DEL CENTRO DE TRABAJO", &fmt_seccion_hdr)
         .map_err(err_xl)?;
-    ws.set_row_height(32, 12.0).map_err(err_xl)?;
+    alto(ws, 32, 12.0)?;
 
     let c_calle = datos.centro.calle.trim().to_uppercase();
     let c_ext = datos.centro.num_ext.trim().to_uppercase();
@@ -1065,8 +1074,8 @@ fn escribir_hoja_corp02(
         .max(altura_para_texto(&c_col, 28, 11.0, 22.0))
         .max(altura_para_texto(&c_ext, 10, 11.0, 22.0))
         .max(altura_para_texto(&c_int, 10, 11.0, 22.0));
-    ws.set_row_height(33, h_c1).map_err(err_xl)?;
-    ws.set_row_height(34, 10.0).map_err(err_xl)?;
+    alto(ws, 33, h_c1)?;
+    alto(ws, 34, 10.0)?;
 
     ws.merge_range(33, 0, 33, 18, &c_calle, &fmt_val_linea)
         .map_err(err_xl)?;
@@ -1087,8 +1096,8 @@ fn escribir_hoja_corp02(
     let h_c2 = altura_para_texto(&c_mun, 26, 11.0, 18.0)
         .max(altura_para_texto(&c_loc, 20, 11.0, 18.0))
         .max(altura_para_texto(&c_ent, 24, 11.0, 18.0));
-    ws.set_row_height(35, h_c2).map_err(err_xl)?;
-    ws.set_row_height(36, 10.0).map_err(err_xl)?;
+    alto(ws, 35, h_c2)?;
+    alto(ws, 36, 10.0)?;
 
     ws.merge_range(35, 0, 35, 14, &c_mun, &fmt_val_linea)
         .map_err(err_xl)?;
@@ -1108,10 +1117,10 @@ fn escribir_hoja_corp02(
         .map_err(err_xl)?;
 
     // ── Bloque 7: Documentación que presenta y Observaciones (filas 38..=45) ──
-    ws.set_row_height(37, 6.0).map_err(err_xl)?;
+    alto(ws, 37, 6.0)?;
     ws.merge_range(38, 0, 38, 45, "DOCUMENTACIÓN QUE PRESENTA", &fmt_seccion_hdr)
         .map_err(err_xl)?;
-    ws.set_row_height(38, 12.0).map_err(err_xl)?;
+    alto(ws, 38, 12.0)?;
 
     let docs = [
         "COMPROBANTE DE PAGO O DEL TRÁMITE DEL PAGO DIFERIDO O EN PARCIALIDADES DE LAS DIFERENCIAS AUTODETERMINADAS",
@@ -1120,7 +1129,7 @@ fn escribir_hoja_corp02(
     ];
     for (i, texto) in docs.iter().enumerate() {
         let r = 39 + i as u32;
-        ws.set_row_height(r, 20.0).map_err(err_xl)?;
+        alto(ws, r, 20.0)?;
         ws.merge_range(r, 0, r, 1, &format!("{}.", i + 1), &fmt_doc_num)
             .map_err(err_xl)?;
         ws.merge_range(r, 2, r, 41, *texto, &fmt_doc_txt)
@@ -1138,23 +1147,23 @@ fn escribir_hoja_corp02(
     )
     .map_err(err_xl)?;
 
-    ws.set_row_height(42, 12.0).map_err(err_xl)?;
+    alto(ws, 42, 12.0)?;
     ws.merge_range(42, 0, 42, 45, "OBSERVACIONES", &fmt_seccion_hdr)
         .map_err(err_xl)?;
     for r in 43..=45 {
-        ws.set_row_height(r, 14.0).map_err(err_xl)?;
+        alto(ws, r, 14.0)?;
         ws.merge_range(r, 0, r, 45, "", &fmt_obs).map_err(err_xl)?;
     }
 
     // ── Bloque 8: Manifiesto bajo protesta, firma, lugar/fecha y recuadro IMSS (filas 47..=53) ──
-    ws.set_row_height(46, 6.0).map_err(err_xl)?;
-    ws.set_row_height(47, 38.0).map_err(err_xl)?;
-    ws.set_row_height(48, 22.0).map_err(err_xl)?;
-    ws.set_row_height(49, 14.0).map_err(err_xl)?;
-    ws.set_row_height(50, 10.0).map_err(err_xl)?;
-    ws.set_row_height(51, 16.0).map_err(err_xl)?;
-    ws.set_row_height(52, 10.0).map_err(err_xl)?;
-    ws.set_row_height(53, 12.0).map_err(err_xl)?;
+    alto(ws, 46, 6.0)?;
+    alto(ws, 47, 38.0)?;
+    alto(ws, 48, 22.0)?;
+    alto(ws, 49, 14.0)?;
+    alto(ws, 50, 10.0)?;
+    alto(ws, 51, 16.0)?;
+    alto(ws, 52, 10.0)?;
+    alto(ws, 53, 12.0)?;
 
     ws.merge_range(
         47,
@@ -1252,11 +1261,13 @@ fn escribir_hoja_corp02(
         53,
         0,
         53,
-        45,
+        33,
         "ANTES DE LLENAR VER INSTRUCTIVO",
         &fmt_lbl_izq.clone().set_font_size(5.5),
     )
     .map_err(err_xl)?;
+    ws.merge_range(53, 34, 53, 45, "SE PRESENTA POR", &fmt_lbl.clone().set_font_size(5.5))
+        .map_err(err_xl)?;
 
     Ok(())
 }
