@@ -245,11 +245,7 @@ pub fn listar_carpeta_tipo(dir: &Path, tipo: TipoCarpeta) -> Result<Vec<EntradaL
             .unwrap_or_default();
 
         let tam = entrada.metadata().map(|m| formato_tamano(m.len())).ok();
-        let cargable_en_flujo = match (tipo, ext.as_str()) {
-            (TipoCarpeta::Nominas, "xml" | "zip" | "rar") => true,
-            (TipoCarpeta::Cedulas, "pdf" | "zip" | "rar") => true,
-            _ => false,
-        };
+        let cargable_en_flujo = extensiones_de(tipo).contains(&ext.as_str());
         if cargable_en_flujo {
             let etiqueta = ext.to_ascii_uppercase();
             let detalle = match tam {

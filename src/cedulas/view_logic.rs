@@ -1043,9 +1043,7 @@ pub fn process_and_audit_cedulas(
     for (nombre, motivo) in nombres_lote.iter().zip(motivos_descarte_extemporaneas(&lote_decision)) {
         if let Some(motivo) = motivo {
             descartados.insert(nombre.clone());
-            if validos_sua > 0 {
-                validos_sua -= 1;
-            }
+            validos_sua = validos_sua.saturating_sub(1);
             no_procesados += 1;
             mismatch_report.items.push(CedulaMismatchItem {
                 filename: nombre.clone(),
