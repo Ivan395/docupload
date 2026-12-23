@@ -9,6 +9,10 @@ use uuid::Uuid;
 
 use crate::archives::collect_or_extract_files;
 use crate::cedulas::business::{month_num_to_name, month_to_num, Business};
+use crate::cedulas::clasificacion::{
+    clasificar_documento, mes_fuera_de_periodos, motivos_descarte_extemporaneas, nombre_mes, ClavePeriodo,
+    TipoDocumentoCedula,
+};
 use crate::cedulas::employees::{DataEmployee, Employee, RegistroObra};
 use crate::cedulas::excel::Excel;
 use crate::cedulas::pdf_extractor::{clean_text, extract_with_layout};
@@ -51,6 +55,17 @@ pub struct CedulaMismatchReport {
     /// Discrepancias en datos del patrón (RP, RFC, razón social) de cédulas que SÍ se pueden
     /// cargar si el usuario lo decide (ver `advertencias_carga`).
     pub advertencias_patron: Vec<crate::advertencias_carga::AdvertenciaCarga>,
+    /// Cédulas que sí se cargan pero cuyo mes no cae en el periodo de ninguna revisión del
+    /// registro patronal. Son solo un aviso: la liquidación pertenece al registro patronal.
+    pub avisos_periodo: Vec<AvisoPeriodoCedula>,
+}
+
+/// Aviso de una cédula cargada cuyo mes queda fuera de los periodos de las revisiones.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AvisoPeriodoCedula {
+    pub filename: String,
+    /// Mes y año en texto, p. ej. «enero 2026».
+    pub periodo: String,
 }
 
 impl CedulaMismatchReport {
@@ -665,6 +680,7 @@ pub fn process_and_audit_cedulas(
     target_client_name: Option<&str>,
     target_registro_patronal: Option<&str>,
     revision_obras_registered: &HashSet<String>,
+    periodos_revisiones_rp: &[(NaiveDate, NaiveDate)],
     _output_excel_path: &Path,
     temp_dir: &Path,
     progress_callback: impl Fn(usize, usize, &str) + Send + Sync,
@@ -689,9 +705,13 @@ pub fn process_and_audit_cedulas(
         expected_cliente: target_client_name.unwrap_or("").to_string(),
         items: Vec::new(),
         advertencias_patron: Vec::new(),
+        avisos_periodo: Vec::new(),
     };
 
     let mut valid_businesses: Vec<Business> = Vec::new();
+    // Tipo y periodo de cada archivo aceptado; sirven para decidir extemporáneas y avisos al final.
+    let mut tipo_por_archivo: HashMap<String, TipoDocumentoCedula> = HashMap::new();
+    let mut clave_por_archivo: HashMap<String, ClavePeriodo> = HashMap::new();
 
     let patterns = crate::cedulas::regex_expressions::initialize_patterns()
         .map_err(|e| (format!("Error en expresiones regulares: {}", e), mismatch_report.clone()))?;
@@ -731,35 +751,28 @@ pub fn process_and_audit_cedulas(
             }
         };
 
-        let is_bimestral = crate::cedulas::ema::is_bimestral_document(&raw_text);
-        let is_ema = crate::cedulas::ema::is_ema_document(&raw_text);
-        let lower = raw_text.to_lowercase();
-        let is_sua = !is_bimestral
-            && (lower.contains("cédula de determinación de cuotas")
-                || lower.contains("cedula de determinacion de cuotas")
-                || lower.contains("sistema único de autodeterminación")
-                || lower.contains("sistema unico de autodeterminacion")
-                || lower.contains("resumen de liquidación")
-                || lower.contains("resumen de liquidacion")
-                || lower.contains("emisión mensual")
-                || lower.contains("emision mensual")
-                || (lower.contains("registro patronal") && (lower.contains("delegación imss") || lower.contains("delegacion imss"))));
-
-        if (!is_sua && !is_ema) || es_texto_insuficiente(&raw_text) {
+        // Clasificación única por contenido: solo pasan las cédulas mensuales (SUA o EMA) y las
+        // extemporáneas, que se deciden al final del lote.
+        let tipo = clasificar_documento(&raw_text);
+        if !tipo.es_cargable() {
             no_procesados += 1;
+            let error_type = match tipo {
+                TipoDocumentoCedula::Otro | TipoDocumentoCedula::SinTexto => "Formato no válido".to_string(),
+                otro => otro.categoria().to_string(),
+            };
             mismatch_report.items.push(CedulaMismatchItem {
                 filename: file_display_name,
-                error_type: "Formato no válido".to_string(),
-                expected_val: "Cédula SUA o Propuesta EMA oficial (PDF Vectorial)".to_string(),
-                found_val: "Sin formato SUA/EMA / Escaneo raster".to_string(),
-                details: "El archivo no contiene el encabezado oficial de Cédula de Cuotas SUA / EMA o carece de capa de texto OCR vectorial.".to_string(),
+                error_type,
+                expected_val: "Cédula mensual de cuotas SUA o EMA (PDF con texto)".to_string(),
+                found_val: tipo.categoria().to_string(),
+                details: tipo.motivo().to_string(),
             });
             continue;
         }
 
         let mut pdf_sections: Vec<(Business, Vec<Employee>)> = Vec::new();
 
-        if is_ema {
+        if tipo == TipoDocumentoCedula::Ema {
             match crate::cedulas::ema::parse_ema_document(&raw_text, &file_display_name) {
                 Ok((biz, emps)) => {
                     pdf_sections.push((biz, emps));
@@ -993,6 +1006,15 @@ pub fn process_and_audit_cedulas(
             }
             mismatch_report.advertencias_patron.extend(advs_seccion);
 
+            if let Some(primero) = emps.first() {
+                let mes = month_to_num(primero.mes_periodo.as_deref().unwrap_or("ENERO"));
+                let anio = primero.anio_periodo.as_deref().and_then(|a| a.trim().parse::<i32>().ok());
+                if let (true, Some(anio)) = ((1..=12).contains(&mes), anio) {
+                    clave_por_archivo
+                        .entry(file_display_name.clone())
+                        .or_insert(ClavePeriodo { rp: canonical_reg(biz.registro_patronal.as_deref().unwrap_or("")), mes, anio });
+                }
+            }
             biz.employees = emps;
             valid_businesses.push(biz);
             file_had_valid_section = true;
@@ -1000,11 +1022,60 @@ pub fn process_and_audit_cedulas(
 
         if file_had_valid_section {
             validos_sua += 1;
+            tipo_por_archivo.insert(file_display_name.clone(), tipo);
         } else {
             no_procesados += 1;
             if !file_mismatches.is_empty() {
                 archivos_cliente_invalido_count += 1;
                 mismatch_report.items.extend(file_mismatches);
+            }
+        }
+    }
+
+    // Extemporáneas: se descartan si el lote ya trae la oportuna del mismo registro patronal y mes.
+    let mut nombres_lote: Vec<String> = tipo_por_archivo.keys().cloned().collect();
+    nombres_lote.sort();
+    let lote_decision: Vec<(TipoDocumentoCedula, Option<ClavePeriodo>)> = nombres_lote
+        .iter()
+        .map(|n| (tipo_por_archivo[n], clave_por_archivo.get(n).cloned()))
+        .collect();
+    let mut descartados: HashSet<String> = HashSet::new();
+    for (nombre, motivo) in nombres_lote.iter().zip(motivos_descarte_extemporaneas(&lote_decision)) {
+        if let Some(motivo) = motivo {
+            descartados.insert(nombre.clone());
+            if validos_sua > 0 {
+                validos_sua -= 1;
+            }
+            no_procesados += 1;
+            mismatch_report.items.push(CedulaMismatchItem {
+                filename: nombre.clone(),
+                error_type: "Extemporánea descartada".to_string(),
+                expected_val: "Cédula oportuna del mismo registro patronal y mes".to_string(),
+                found_val: "Extemporánea (con actualizaciones o recargos)".to_string(),
+                details: motivo,
+            });
+        }
+    }
+    if !descartados.is_empty() {
+        valid_businesses.retain(|b| {
+            !b.employees
+                .first()
+                .and_then(|e| e.file_name.as_deref())
+                .is_some_and(|f| descartados.contains(f))
+        });
+    }
+
+    // Avisos: meses fuera del periodo de todas las revisiones del registro patronal. No se rechazan.
+    for nombre in &nombres_lote {
+        if descartados.contains(nombre) {
+            continue;
+        }
+        if let Some(c) = clave_por_archivo.get(nombre) {
+            if mes_fuera_de_periodos(c.anio, c.mes, periodos_revisiones_rp) {
+                mismatch_report.avisos_periodo.push(AvisoPeriodoCedula {
+                    filename: nombre.clone(),
+                    periodo: format!("{} {}", nombre_mes(c.mes), c.anio),
+                });
             }
         }
     }
@@ -1485,12 +1556,13 @@ pub fn build_cedulas_audit_from_businesses(
         bimestrales_count: bimonthly_count,
 
         sbc_promedio_str: format!("${:.2} MXN / día", avg_sbc),
-        sbc_sub_str: "Coherente con Tabulador de Obra".to_string(),
+        // Solo datos calculados de los documentos cargados; sin validaciones fijas.
+        sbc_sub_str: String::new(),
         sbc_min_str: format!("Mínimo: ${:.2}", min_sbc),
-        sbc_max_str: format!("Máximo (Topado UMA): ${:.2}", max_sbc),
+        sbc_max_str: format!("Máximo: ${:.2}", max_sbc),
 
         ramas_rt_str: prima_rt_str,
-        ramas_sub_str: "Prestaciones en Especie y Dinero (100% Homologado)".to_string(),
+        ramas_sub_str: String::new(),
 
         detalle_rows,
         sumatorias_rows,

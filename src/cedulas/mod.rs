@@ -1,5 +1,6 @@
 pub mod almacen;
 pub mod business;
+pub mod clasificacion;
 pub mod employees;
 pub mod excel;
 pub mod pdf_extractor;
