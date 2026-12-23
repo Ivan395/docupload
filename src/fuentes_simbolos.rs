@@ -4,15 +4,16 @@
 //! algunas flechas. Slint los busca entonces en el sistema, pero en Windows su respaldo elige la fuente por
 //! escritura (Segoe UI), que tampoco los tiene: salían como cuadros vacíos (el botón ✕ de cerrar, por ejemplo).
 //!
-//! Aquí se escriben dos fuentes pequeñas (subconjuntos de Noto Sans Symbols 2 y Noto Sans Math, licencia OFL,
+//! Aquí se escriben tres fuentes pequeñas (subconjuntos de Noto Sans Symbols 2, Symbols y Math, licencia OFL,
 //! solo los símbolos que usa la interfaz) en la carpeta de datos del usuario y se anuncian a Slint con
 //! `SLINT_FONT_PATH`. Slint las pone en la familia genérica «sans-serif», que se consulta justo después de
 //! Noto Sans y antes del respaldo del sistema: los símbolos se ven igual en Windows, Linux y macOS.
-//! Los emoji de color no están en estas fuentes y siguen usando la fuente de emoji del sistema.
+//! Los emoji de color no están en estas fuentes y siguen usando la fuente de emoji del sistema. Los que Unicode
+//! presenta como texto por defecto (✏ 🗑 ⚖ ⚙ 🏛 🗂…) sí están: Windows no los toma de su fuente de emoji.
 
 use std::path::{Path, PathBuf};
 
-const FUENTES: [(&str, &[u8]); 2] = [
+const FUENTES: [(&str, &[u8]); 3] = [
     (
         "NotoSansSymbols2-Simbolos.ttf",
         include_bytes!("../ui/fonts/NotoSansSymbols2-Simbolos.ttf"),
@@ -20,6 +21,10 @@ const FUENTES: [(&str, &[u8]); 2] = [
     (
         "NotoSansMath-Simbolos.ttf",
         include_bytes!("../ui/fonts/NotoSansMath-Simbolos.ttf"),
+    ),
+    (
+        "NotoSansSymbols-Simbolos.ttf",
+        include_bytes!("../ui/fonts/NotoSansSymbols-Simbolos.ttf"),
     ),
 ];
 
@@ -68,10 +73,10 @@ fn escribir_fuentes(dir: &Path) -> std::io::Result<()> {
 mod pruebas {
     use super::*;
 
-    /// Cada símbolo que la interfaz usa fuera de Noto Sans debe estar en alguna de las dos fuentes.
+    /// Cada símbolo que la interfaz usa fuera de Noto Sans debe estar en alguna de las fuentes.
     #[test]
     fn las_fuentes_cubren_los_simbolos_sin_glifo_en_windows() {
-        let simbolos = "←→⇅⇒⇧∅∑∩≈≠⌘─═▲▸▼○●★☐☰✎✓✕➔⟳";
+        let simbolos = "←→⇅⇒⇧∅∑∩≈≠⌘─═▲▸▼○●★☐☰✎✓✕➔⟳⏱☁☑⚠✏⬇🏗🏛🗂🗎🗑🗓⚖⚙";
         for c in simbolos.chars() {
             let cubierto = FUENTES.iter().any(|(_, datos)| fuente_tiene(datos, c));
             assert!(cubierto, "falta el símbolo {c} (U+{:04X}) en las fuentes de respaldo", c as u32);

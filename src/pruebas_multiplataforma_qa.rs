@@ -336,17 +336,26 @@ fn qa_1_vista_revision_reglas_ui() {
         );
     }
 
-    let pos_rechazada = card_block
-        .find("RECHAZADA")
-        .expect("Debe existir estilo de estatus RECHAZADA");
-    let rect_rech_inicio = card_block[..pos_rechazada]
-        .rfind("Rectangle")
-        .expect("Rectangle del pill RECHAZADA");
-    let bloque_rech = extraer_bloque_llaves(card_block, rect_rech_inicio).to_lowercase();
+    // Los pills viejos de estatus fueron reemplazados por Historial de fases y LineaFases (sin rojo).
+    assert!(
+        card_block.contains("Historial de fases"),
+        "La tarjeta debe mostrar el botón 'Historial de fases'"
+    );
+    assert!(
+        card_block.contains("LineaFases"),
+        "La tarjeta debe mostrar los componentes LineaFases"
+    );
+    let ruta_fases_ui = raiz.join("ui").join("fases_revision.slint");
+    let fases_src = fs::read_to_string(&ruta_fases_ui)
+        .unwrap_or_else(|e| panic!("No se pudo leer {}: {e}", ruta_fases_ui.display()));
+    let pos_linea = fases_src
+        .find("export component LineaFases")
+        .expect("Debe existir el componente LineaFases en ui/fases_revision.slint");
+    let bloque_linea = extraer_bloque_llaves(&fases_src, pos_linea).to_lowercase();
     for rojo in ROJOS {
         assert!(
-            !bloque_rech.contains(rojo),
-            "El pill de estatus 'RECHAZADA' NO debe usar color rojo ({rojo})"
+            !bloque_linea.contains(rojo),
+            "El componente LineaFases NO debe usar color rojo ({rojo})"
         );
     }
 

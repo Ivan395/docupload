@@ -165,13 +165,14 @@ fn texto_contexto(ctx: &ContextoCargaNominas) -> String {
 }
 
 /// Guarda el nuevo contexto en la sesión. Si cambia, descarta archivos pendientes,
-/// el conteo guardado y la página. Devuelve true si el contexto cambió.
+/// el conteo guardado, la página y el filtro de búsqueda. Devuelve true si el contexto cambió.
 fn aplicar_contexto(session: &mut NominasUploadSessionState, nuevo: Option<ContextoCargaNominas>) -> bool {
     let cambio = session.contexto != nuevo;
     if cambio {
         session.staged_paths.clear();
         session.saved_count = 0;
         session.current_page = 0;
+        session.search_query.clear();
         session.contexto = nuevo;
     }
     cambio
@@ -179,7 +180,9 @@ fn aplicar_contexto(session: &mut NominasUploadSessionState, nuevo: Option<Conte
 
 /// Fija el contexto y actualiza el texto que muestra la vista de carga.
 fn fijar_contexto(d: &AppData, session: &mut NominasUploadSessionState, nuevo: Option<ContextoCargaNominas>) {
-    aplicar_contexto(session, nuevo);
+    if aplicar_contexto(session, nuevo) {
+        d.set_nominas_view_detalle_search("".into());
+    }
     let texto = session.contexto.as_ref().map(texto_contexto).unwrap_or_default();
     d.set_nominas_upload_contexto(texto.into());
 }
@@ -218,7 +221,23 @@ fn pick_nominas_files(win: &MainWindow) -> Option<Vec<PathBuf>> {
             );
             Some(paths)
         }
-        crate::file_dialog::DialogResult::Cancelado => None,
+        crate::file_dialog::DialogResult::Cancelado => {
+            let carpeta = crate::file_dialog::directorio_inicial()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(sin carpeta)".to_string());
+            log::info!(
+                "Carga Nóminas: selector de archivos cancelado por el usuario (carpeta inicial: '{}')",
+                carpeta
+            );
+            crate::app_logger::log_ui_event(
+                "Carga Nóminas",
+                "Selector de Archivos",
+                "Selección Cancelada",
+                &format!("Cancelado en '{}'", carpeta),
+            );
+            show_toast_message(win, "Selección de archivos cancelada.");
+            None
+        }
         crate::file_dialog::DialogResult::Error(msg) => {
             log::warn!("Error al seleccionar archivos de nóminas: {}", msg);
             show_toast_message(win, &msg);
@@ -227,74 +246,135 @@ fn pick_nominas_files(win: &MainWindow) -> Option<Vec<PathBuf>> {
     }
 }
 
-/// Diálogo de carpeta con búsqueda recursiva segura de nóminas. None si cancela, hay error o no hay archivos.
-fn pick_nominas_carpeta(win: &MainWindow) -> Option<Vec<PathBuf>> {
+/// Abre el explorador de carpetas propio (en lugar del selector nativo `FOS_PICKFOLDERS` de
+/// Windows) para elegir una carpeta con nóminas (XML, ZIP o RAR). Al confirmar entrega los
+/// archivos a `al_seleccionar`; al cancelar o no hallar archivos avisa y deja registro con la ruta.
+fn pick_nominas_carpeta(
+    win: &MainWindow,
+    al_seleccionar: impl FnOnce(&MainWindow, Vec<PathBuf>) + Send + 'static,
+) {
     crate::app_logger::log_ui_event(
         "Carga Nóminas",
         "Selector de Carpetas",
-        "Abrir Diálogo Carpeta Nóminas",
-        "Mostrando selector de carpeta para búsqueda recursiva (XML, ZIP, RAR)",
-    );
-    let folder_path = match crate::file_dialog::pick_folder(
-        "Seleccionar Carpeta con Nóminas (Búsqueda Recursiva)",
-    ) {
-        crate::file_dialog::DialogResult::Seleccionado(p) => p,
-        crate::file_dialog::DialogResult::Cancelado => return None,
-        crate::file_dialog::DialogResult::Error(msg) => {
-            log::warn!("Error al seleccionar carpeta de nóminas: {}", msg);
-            show_toast_message(win, &msg);
-            return None;
-        }
-    };
-
-    let escaneo =
-        crate::file_dialog::escanear_archivos_por_extension(&folder_path, &["xml", "zip", "rar"]);
-    log::info!(
-        "Escaneo recursivo de nóminas en '{}': {} archivo(s), {} carpeta(s) sin acceso",
-        folder_path.display(),
-        escaneo.archivos.len(),
-        escaneo.directorios_sin_acceso
-    );
-    crate::app_logger::log_ui_event(
-        "Carga Nóminas",
-        "Selector de Carpetas",
-        "Resultado Búsqueda Recursiva",
-        &format!(
-            "Carpeta='{}', encontrados={}, sin_acceso={}",
-            folder_path.display(),
-            escaneo.archivos.len(),
-            escaneo.directorios_sin_acceso
-        ),
+        "Abrir Explorador Carpeta Nóminas",
+        "Mostrando explorador de carpetas propio para búsqueda recursiva (XML, ZIP, RAR)",
     );
 
-    if escaneo.directorios_sin_acceso > 0 {
-        log::warn!(
-            "Se omitieron {} subcarpeta(s) sin permiso de acceso en '{}' (muestra: {:?})",
-            escaneo.directorios_sin_acceso,
-            folder_path.display(),
-            escaneo.errores_muestra
-        );
-    }
-
-    if escaneo.archivos.is_empty() {
-        if escaneo.directorios_sin_acceso > 0 {
-            show_toast_message(
-                win,
+    crate::explorador_carpeta::abrir_explorador_carpeta(
+        win,
+        "Seleccionar Carpeta con Nóminas (XML, ZIP o RAR)",
+        move |win, folder_path, escaneo| {
+            log::info!(
+                "Escaneo recursivo de nóminas en '{}': {} archivo(s), {} carpeta(s) sin acceso",
+                folder_path.display(),
+                escaneo.archivos.len(),
+                escaneo.directorios_sin_acceso
+            );
+            crate::app_logger::log_ui_event(
+                "Carga Nóminas",
+                "Selector de Carpetas",
+                "Resultado Búsqueda Recursiva",
                 &format!(
-                    "No se encontraron nóminas (XML, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s). Verifique que eligió la carpeta correcta.",
+                    "Carpeta='{}', encontrados={}, sin_acceso={}",
+                    folder_path.display(),
+                    escaneo.archivos.len(),
                     escaneo.directorios_sin_acceso
                 ),
             );
-        } else {
+
+            if escaneo.directorios_sin_acceso > 0 {
+                log::warn!(
+                    "Se omitieron {} subcarpeta(s) sin permiso de acceso en '{}' (muestra: {:?})",
+                    escaneo.directorios_sin_acceso,
+                    folder_path.display(),
+                    escaneo.errores_muestra
+                );
+            }
+
+            if escaneo.archivos.is_empty() {
+                log::info!(
+                    "Carga Nóminas: no se encontraron XML, ZIP ni RAR en '{}'",
+                    folder_path.display()
+                );
+                if escaneo.directorios_sin_acceso > 0 {
+                    show_toast_message(
+                        win,
+                        &format!(
+                            "No se encontraron nóminas (XML, ZIP o RAR) en '{}' y no se pudo acceder a {} carpeta(s) restringida(s).",
+                            folder_path.display(),
+                            escaneo.directorios_sin_acceso
+                        ),
+                    );
+                } else {
+                    show_toast_message(
+                        win,
+                        &format!(
+                            "No se encontraron archivos de nóminas (XML, ZIP o RAR) en '{}'.",
+                            folder_path.display()
+                        ),
+                    );
+                }
+                return;
+            }
+
+            al_seleccionar(win, escaneo.archivos);
+        },
+        move |win, ultima_carpeta| {
+            let carpeta_txt = ultima_carpeta
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(sin carpeta)".to_string());
+            log::info!(
+                "Carga Nóminas: selección de carpeta cancelada por el usuario (carpeta: '{}')",
+                carpeta_txt
+            );
+            crate::app_logger::log_ui_event(
+                "Carga Nóminas",
+                "Selector de Carpetas",
+                "Selección Cancelada",
+                &format!("Cancelado en '{}'", carpeta_txt),
+            );
             show_toast_message(
                 win,
-                "No se encontraron archivos de nóminas (XML, ZIP o RAR) en la carpeta seleccionada.",
+                &format!(
+                    "Selección de carpeta cancelada (estabas en: {}).",
+                    carpeta_txt
+                ),
             );
-        }
-        return None;
+        },
+    );
+}
+
+/// Incorpora los archivos ya elegidos al contexto de un registro patronal y abre la vista de carga.
+fn finalizar_carga_nominas_desde_rp(
+    win: &MainWindow,
+    session: &Arc<Mutex<NominasUploadSessionState>>,
+    pool: Option<&DbPool>,
+    id_rp: Uuid,
+    paths: Vec<PathBuf>,
+) {
+    if paths.is_empty() {
+        show_toast_message(
+            win,
+            "No se encontraron archivos de nóminas (XML, ZIP o RAR) en la carpeta.",
+        );
+        return;
     }
 
-    Some(escaneo.archivos)
+    let d = win.global::<AppData>();
+    {
+        let mut st = session.lock().unwrap_or_else(|e| e.into_inner());
+        fijar_contexto(&d, &mut st, Some(contexto_para_rp(&d, id_rp, false)));
+    }
+    add_files_to_session(session, paths);
+    d.set_nominas_upload_access_allowed(true);
+    d.set_current_view(10);
+    if let Ok(st) = session.lock() {
+        refresh_nominas_upload_state(win, &st);
+    }
+    if let Some(pool) = pool {
+        let _ = load_nominas_upload_stats(win, pool, session);
+    }
 }
 
 /// Carga nóminas a nivel registro patronal (desde la vista Revisiones): aplican a todas sus revisiones.
@@ -316,31 +396,14 @@ fn cargar_nominas_desde_rp(
         return;
     };
 
-    // None = cancelado, error ya notificado o carpeta sin archivos: no se cambia de vista.
-    let Some(paths) = (if por_carpeta {
-        pick_nominas_carpeta(win)
-    } else {
-        pick_nominas_files(win)
-    }) else {
-        return;
-    };
-    if paths.is_empty() {
-        show_toast_message(win, "No se encontraron archivos de nóminas (XML, ZIP o RAR) en la carpeta.");
-        return;
-    }
-
-    {
-        let mut st = session.lock().unwrap_or_else(|e| e.into_inner());
-        fijar_contexto(&d, &mut st, Some(contexto_para_rp(&d, id_rp, false)));
-    }
-    add_files_to_session(session, paths);
-    d.set_nominas_upload_access_allowed(true);
-    d.set_current_view(10);
-    if let Ok(st) = session.lock() {
-        refresh_nominas_upload_state(win, &st);
-    }
-    if let Some(pool) = pool {
-        let _ = load_nominas_upload_stats(win, pool, session);
+    if por_carpeta {
+        let session_c = session.clone();
+        let pool_c = pool.cloned();
+        pick_nominas_carpeta(win, move |win, paths| {
+            finalizar_carga_nominas_desde_rp(win, &session_c, pool_c.as_deref(), id_rp, paths);
+        });
+    } else if let Some(paths) = pick_nominas_files(win) {
+        finalizar_carga_nominas_desde_rp(win, session, pool.map(Arc::as_ref), id_rp, paths);
     }
 }
 
@@ -483,6 +546,37 @@ fn mes_orden(mes: &str) -> i32 {
     }
 }
 
+/// Estado de la vista tras consultar la BD: si hay archivos pendientes en `staged_paths`
+/// y aún no hay nóminas guardadas, conserva el estado 1 en lugar de reiniciarlo a 0.
+fn estado_tras_cargar_stats(hay_filas_bd: bool, hay_pendientes: bool) -> i32 {
+    if hay_filas_bd {
+        2
+    } else if hay_pendientes {
+        1
+    } else {
+        0
+    }
+}
+
+/// Filtra las filas del detalle de nóminas por nombre del trabajador, NSS, RFC o CURP.
+fn filtrar_filas_detalle<'a>(
+    rows: &'a [crate::db::nominas_reporte::NominaReporteRowDb],
+    query: &str,
+) -> Vec<&'a crate::db::nominas_reporte::NominaReporteRowDb> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return rows.iter().collect();
+    }
+    rows.iter()
+        .filter(|r| {
+            r.nombre_trabajador.to_lowercase().contains(&q)
+                || r.nss.to_lowercase().contains(&q)
+                || r.rfc.to_lowercase().contains(&q)
+                || r.curp.to_lowercase().contains(&q)
+        })
+        .collect()
+}
+
 /// Carga las nóminas desde la BD y publica el estado 2 con las estadísticas.
 pub fn load_nominas_upload_stats(
     ui: &MainWindow,
@@ -494,11 +588,10 @@ pub fn load_nominas_upload_stats(
         .map_err(|e| format!("Error de conexión a la base de datos: {}", e))?;
 
     // Solo las nóminas del registro patronal de la carga (sin contexto: todas).
-    let ctx = session
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contexto
-        .clone();
+    let (ctx, hay_pendientes) = {
+        let st = session.lock().unwrap_or_else(|e| e.into_inner());
+        (st.contexto.clone(), !st.staged_paths.is_empty())
+    };
     let id_rp = ctx.as_ref().map(|c| c.id_registro_patronal);
     let rows = fetch_all_nominas_for_stats(&mut client, id_rp)?;
 
@@ -522,7 +615,13 @@ pub fn load_nominas_upload_stats(
     let d = ui.global::<AppData>();
 
     if rows.is_empty() {
-        d.set_nominas_view_state(0);
+        // No pisar el estado 1 cuando el usuario ya tiene archivos pendientes en `staged_paths`.
+        d.set_nominas_view_state(estado_tras_cargar_stats(false, hay_pendientes));
+        if hay_pendientes {
+            d.set_nominas_view_status_banner_text(
+                "Archivos listos para procesar y guardar".into(),
+            );
+        }
         d.set_nominas_view_detalle_list(ModelRc::new(VecModel::from(Vec::new())));
         d.set_nominas_view_detalle_total_count(0);
         d.set_nominas_view_detalle_page_total(1);
@@ -635,22 +734,24 @@ pub fn load_nominas_upload_stats(
     });
     d.set_nominas_view_mes_stats(ModelRc::new(VecModel::from(mes_stats_rows)));
 
-    // Detalle paginado: se reutiliza el mismo modelo de fila que la vista de
+    // Detalle filtrado y paginado: se reutiliza el mismo modelo de fila que la vista de
     // reporte para no duplicar la estructura de datos.
-    let total = rows.len();
-    let total_pages = total.div_ceil(session.lock().map(|s| s.page_size.max(1)).unwrap_or(100)).max(1);
-    let current = {
+    let (search_query, page_size, saved_page) = {
         let st = session.lock().map_err(|_| "estado bloqueado".to_string())?;
-        st.current_page.min(total_pages.saturating_sub(1))
+        (st.search_query.clone(), st.page_size.max(1), st.current_page)
     };
-    let page_size = session.lock().map(|s| s.page_size).unwrap_or(100);
+    let filtradas = filtrar_filas_detalle(&rows, &search_query);
+    let total_bd = rows.len();
+    let total = filtradas.len();
+    let total_pages = total.div_ceil(page_size).max(1);
+    let current = saved_page.min(total_pages.saturating_sub(1));
     let start = current * page_size;
     let end = (start + page_size).min(total);
 
-    let slice: Vec<crate::db::nominas_reporte::NominaReporteRowDb> = if start < end {
-        rows[start..end].to_vec()
+    let slice = if start < end {
+        &filtradas[start..end]
     } else {
-        Vec::new()
+        &[]
     };
 
     let detalle: Vec<NominaRow> = slice
@@ -711,10 +812,11 @@ pub fn load_nominas_upload_stats(
     d.set_nominas_view_detalle_page_start_row(if total == 0 { 0 } else { start + 1 } as i32);
     d.set_nominas_view_detalle_page_end_row(end as i32);
 
-    d.set_nominas_view_state(2);
+    d.set_nominas_view_state(estado_tras_cargar_stats(true, hay_pendientes));
 
     if let Ok(mut st) = session.lock() {
-        st.saved_count = total;
+        st.saved_count = total_bd;
+        st.current_page = current;
     }
 
     Ok(())
@@ -1376,17 +1478,18 @@ pub fn wire_nominas_upload_callbacks(
         }
     });
 
-    // Seleccionar carpeta
+    // Seleccionar carpeta (abre el explorador propio)
     let ui_weak = main_window.as_weak();
     let s2 = session.clone();
     app_logic.on_select_nominas_view_folder(move || {
         let Some(win) = ui_weak.upgrade() else { return };
-        if let Some(found) = pick_nominas_carpeta(&win) {
-            add_files_to_session(&s2, found);
-            if let Ok(st) = s2.lock() {
-                refresh_nominas_upload_state(&win, &st);
+        let session_c = s2.clone();
+        pick_nominas_carpeta(&win, move |win, found| {
+            add_files_to_session(&session_c, found);
+            if let Ok(st) = session_c.lock() {
+                refresh_nominas_upload_state(win, &st);
             }
-        }
+        });
     });
 
     // "Procesar y Guardar": parsea los XML, genera Excel, guarda en
@@ -2072,5 +2175,66 @@ mod tests {
         let a = PathBuf::from("/tmp/nominas/enero/a.xml");
         let b = PathBuf::from("/tmp/nominas/febrero/b.xml");
         assert_eq!(common_ancestor(&[a, b]), Some(PathBuf::from("/tmp/nominas")));
+    }
+
+    #[test]
+    fn estado_tras_cargar_stats_conserva_estado_1_con_pendientes() {
+        assert_eq!(estado_tras_cargar_stats(false, true), 1);
+        assert_eq!(estado_tras_cargar_stats(false, false), 0);
+        assert_eq!(estado_tras_cargar_stats(true, false), 2);
+        assert_eq!(estado_tras_cargar_stats(true, true), 2);
+    }
+
+    fn fila_nomina_prueba(nombre: &str, nss: &str, rfc: &str, curp: &str) -> crate::db::nominas_reporte::NominaReporteRowDb {
+        crate::db::nominas_reporte::NominaReporteRowDb {
+            id_nomina: Uuid::from_u128(10),
+            id_empleado: Uuid::from_u128(20),
+            nombre_trabajador: nombre.to_string(),
+            nss: nss.to_string(),
+            rfc: rfc.to_string(),
+            curp: curp.to_string(),
+            registro_patronal: "A1234567890".to_string(),
+            periodo_str: "MARZO / 2026".to_string(),
+            anio_periodo: 2026,
+            mes_periodo: "MARZO".to_string(),
+            fecha_periodo: None,
+            semana_fiscal: 10,
+            fecha_inicial_pago: None,
+            fecha_final_pago: None,
+            fecha_pago: None,
+            fecha_inicio_relacion_laboral: None,
+            fecha_emision_cfdi: None,
+            fecha_timbrado: None,
+            num_dias_pagados: 15.0,
+            dias_cedula: 15.0,
+            total_sueldos: 5000.0,
+            total_gravado: 5000.0,
+            total_exento: 0.0,
+            total_percepciones: 5000.0,
+            percepciones_gravadas: 5000.0,
+            percepciones_exentas: 0.0,
+            num_percepciones: 1,
+            salario_diario_integrado: 350.0,
+            salario_diario_calculado: 333.33,
+            tipo_nomina: "O".to_string(),
+            periodicidad: "04".to_string(),
+            version_nomina: "1.2".to_string(),
+            nombre_archivo: "n.xml".to_string(),
+        }
+    }
+
+    #[test]
+    fn filtrar_filas_detalle_filtra_por_nombre_nss_rfc_y_curp() {
+        let rows = vec![
+            fila_nomina_prueba("Juan Pérez López", "12345678901", "PELJ800101AAA", "PELJ800101HDFR01"),
+            fila_nomina_prueba("María Gómez Ruiz", "99887766554", "GORM900202BBB", "GORM900202MDFM02"),
+        ];
+
+        assert_eq!(filtrar_filas_detalle(&rows, "").len(), 2);
+        assert_eq!(filtrar_filas_detalle(&rows, "  maría ").len(), 1);
+        assert_eq!(filtrar_filas_detalle(&rows, "12345678901")[0].nombre_trabajador, "Juan Pérez López");
+        assert_eq!(filtrar_filas_detalle(&rows, "gorm900202")[0].nombre_trabajador, "María Gómez Ruiz");
+        assert_eq!(filtrar_filas_detalle(&rows, "HDfr01")[0].nombre_trabajador, "Juan Pérez López");
+        assert!(filtrar_filas_detalle(&rows, "inexistente").is_empty());
     }
 }

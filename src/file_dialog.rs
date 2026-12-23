@@ -221,38 +221,315 @@ pub fn escanear_archivos_por_extension(raiz: &Path, extensiones: &[&str]) -> Res
     resultado
 }
 
-/// Última carpeta usada por un selector durante la sesión (ver `directorio_inicial`).
+/// Última carpeta usada por un selector durante la sesión (se respalda también en disco).
 static ULTIMA_CARPETA: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Decide la carpeta inicial de un selector: la última usada si sigue siendo legible;
-/// si no, `documentos` (normalmente la carpeta Documentos del usuario).
-fn decidir_directorio_inicial(
-    ultima: Option<&Path>,
-    documentos: Option<PathBuf>,
-    es_legible: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    match ultima {
-        Some(dir) if es_legible(dir) => Some(dir.to_path_buf()),
-        _ => documentos,
+/// Nombre del archivo donde se recuerda entre sesiones la última carpeta usada.
+const ARCHIVO_ULTIMA_CARPETA: &str = "ultima_carpeta_selector.txt";
+
+fn ruta_archivo_ultima_carpeta() -> PathBuf {
+    docu_local::perfil::data_dir().join(ARCHIVO_ULTIMA_CARPETA)
+}
+
+/// Lee la última carpeta guardada en `ruta_archivo`, limpiando espacios y prefijo verbatim.
+fn leer_ultima_carpeta_en(ruta_archivo: &Path) -> Option<PathBuf> {
+    let texto = fs::read_to_string(ruta_archivo).ok()?;
+    let limpia = texto.trim();
+    if limpia.is_empty() {
+        return None;
+    }
+    Some(strip_windows_verbatim_prefix(Path::new(limpia)))
+}
+
+/// Persiste `dir` en `ruta_archivo` para recordarla entre sesiones.
+fn guardar_ultima_carpeta_en(ruta_archivo: &Path, dir: &Path) {
+    let limpia = strip_windows_verbatim_prefix(dir);
+    if limpia.as_os_str().is_empty() {
+        return;
+    }
+    if let Some(padre) = ruta_archivo.parent() {
+        let _ = fs::create_dir_all(padre);
+    }
+    if let Err(e) = fs::write(ruta_archivo, limpia.to_string_lossy().as_bytes()) {
+        log::debug!(
+            "No se pudo guardar la última carpeta usada en '{}': {}",
+            ruta_archivo.display(),
+            e
+        );
     }
 }
 
-/// Carpeta con la que se abre el próximo selector: la última usada en esta sesión si todavía
-/// es legible (p. ej. Descargas, donde suelen estar las nóminas); si no, Documentos.
+/// Devuelve la última carpeta usada, consultando primero la memoria de sesión y si no el archivo
+/// persistido en `docu_local::perfil::data_dir()`.
+pub fn ultima_carpeta_recordada() -> Option<PathBuf> {
+    if let Ok(guardada) = ULTIMA_CARPETA.lock() {
+        if let Some(ref p) = *guardada {
+            return Some(p.clone());
+        }
+    }
+    let en_disco = leer_ultima_carpeta_en(&ruta_archivo_ultima_carpeta())?;
+    if let Ok(mut guardada) = ULTIMA_CARPETA.lock() {
+        if guardada.is_none() {
+            *guardada = Some(en_disco.clone());
+        }
+    }
+    Some(en_disco)
+}
+
+/// Agrega una ruta a `lista` evitando duplicados y rutas vacías.
+fn push_unico_dir(lista: &mut Vec<PathBuf>, ruta: PathBuf) {
+    if !ruta.as_os_str().is_empty() && !lista.contains(&ruta) {
+        lista.push(ruta);
+    }
+}
+
+/// Lee una variable de entorno no vacía como `PathBuf`.
+fn env_path_no_vacia(nombre: &str) -> Option<PathBuf> {
+    std::env::var_os(nombre)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Parsea una clave de `user-dirs.dirs` en Linux/Unix (p. ej. `XDG_DOWNLOAD_DIR="$HOME/Descargas"`).
+#[cfg(any(test, not(any(target_os = "windows", target_os = "macos"))))]
+fn parse_xdg_dir_clave(contenido: &str, clave: &str, home: &Path) -> Option<PathBuf> {
+    let prefijo = format!("{}=", clave);
+    for linea in contenido.lines() {
+        let t = linea.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let Some(resto) = t.strip_prefix(&prefijo) else {
+            continue;
+        };
+        let valor = resto.trim().trim_matches('"').trim_matches('\'');
+        if valor.is_empty() {
+            continue;
+        }
+        if let Some(rel) = valor.strip_prefix("$HOME/") {
+            return Some(home.join(rel));
+        }
+        if valor == "$HOME" {
+            return Some(home.to_path_buf());
+        }
+        return Some(PathBuf::from(valor));
+    }
+    None
+}
+
+/// Consulta una carpeta conocida de Windows (`FOLDERID_Downloads`, `FOLDERID_Desktop`, etc.).
+#[cfg(target_os = "windows")]
+fn known_folder_windows(folder_id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+
+    let mut raw_ptr: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, std::ptr::null_mut(), &mut raw_ptr) };
+    if hr < 0 || raw_ptr.is_null() {
+        return None;
+    }
+    let path = unsafe {
+        let mut len = 0usize;
+        while *raw_ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(raw_ptr, len);
+        let os_str = OsString::from_wide(slice);
+        CoTaskMemFree(raw_ptr.cast());
+        PathBuf::from(os_str)
+    };
+    let limpio = strip_windows_verbatim_prefix(&path);
+    if limpio.as_os_str().is_empty() {
+        None
+    } else {
+        Some(limpio)
+    }
+}
+
+/// Carpeta personal del usuario actual (`%USERPROFILE%` en Windows, `$HOME` en Unix/macOS).
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(up) = env_path_no_vacia("USERPROFILE") {
+            let p = strip_windows_verbatim_prefix(&up);
+            if crate::paths::is_readable_dir(&p) {
+                return Some(p);
+            }
+        }
+        if let (Some(hd), Some(hp)) = (
+            std::env::var("HOMEDRIVE").ok().filter(|v| !v.is_empty()),
+            std::env::var("HOMEPATH").ok().filter(|v| !v.is_empty()),
+        ) {
+            let p = PathBuf::from(format!("{}{}", hd.trim(), hp.trim()));
+            if crate::paths::is_readable_dir(&p) {
+                return Some(p);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        env_path_no_vacia("HOME").filter(|p| crate::paths::is_readable_dir(p))
+    }
+}
+
+/// Resuelve la carpeta Descargas del usuario actual.
+#[cfg(target_os = "windows")]
+pub fn downloads_dir() -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Shell::FOLDERID_Downloads;
+
+    let mut candidatos = Vec::new();
+    if let Some(kf) = known_folder_windows(&FOLDERID_Downloads) {
+        push_unico_dir(&mut candidatos, kf);
+    }
+    if let Some(up) = env_path_no_vacia("USERPROFILE") {
+        let up = strip_windows_verbatim_prefix(&up);
+        push_unico_dir(&mut candidatos, up.join("Downloads"));
+        push_unico_dir(&mut candidatos, up.join("Descargas"));
+    }
+    for var in ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"] {
+        if let Some(od) = env_path_no_vacia(var) {
+            let od = strip_windows_verbatim_prefix(&od);
+            push_unico_dir(&mut candidatos, od.join("Downloads"));
+            push_unico_dir(&mut candidatos, od.join("Descargas"));
+        }
+    }
+    if let (Some(hd), Some(hp)) = (
+        std::env::var("HOMEDRIVE").ok().filter(|v| !v.is_empty()),
+        std::env::var("HOMEPATH").ok().filter(|v| !v.is_empty()),
+    ) {
+        let base = PathBuf::from(format!("{}{}", hd.trim(), hp.trim()));
+        push_unico_dir(&mut candidatos, base.join("Downloads"));
+        push_unico_dir(&mut candidatos, base.join("Descargas"));
+    }
+    crate::paths::resolver_documentos_candidatos(&candidatos)
+}
+
+/// Resuelve la carpeta Descargas del usuario actual en macOS.
+#[cfg(target_os = "macos")]
+pub fn downloads_dir() -> Option<PathBuf> {
+    let home = env_path_no_vacia("HOME")?;
+    let candidatos = vec![home.join("Downloads"), home.join("Descargas")];
+    crate::paths::resolver_documentos_candidatos(&candidatos)
+}
+
+/// Resuelve la carpeta Descargas del usuario actual en Linux/Unix.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn downloads_dir() -> Option<PathBuf> {
+    let mut candidatos = Vec::new();
+    if let Some(xdg) = env_path_no_vacia("XDG_DOWNLOAD_DIR") {
+        push_unico_dir(&mut candidatos, xdg);
+    }
+    if let Some(home) = env_path_no_vacia("HOME") {
+        let user_dirs = env_path_no_vacia("XDG_CONFIG_HOME")
+            .unwrap_or_else(|| home.join(".config"))
+            .join("user-dirs.dirs");
+        if let Ok(contenido) = fs::read_to_string(&user_dirs) {
+            if let Some(dir) = parse_xdg_dir_clave(&contenido, "XDG_DOWNLOAD_DIR", &home) {
+                push_unico_dir(&mut candidatos, dir);
+            }
+        }
+        push_unico_dir(&mut candidatos, home.join("Downloads"));
+        push_unico_dir(&mut candidatos, home.join("Descargas"));
+    }
+    crate::paths::resolver_documentos_candidatos(&candidatos)
+}
+
+/// Resuelve la carpeta Escritorio del usuario actual.
+#[cfg(target_os = "windows")]
+pub fn desktop_dir() -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Shell::FOLDERID_Desktop;
+
+    let mut candidatos = Vec::new();
+    if let Some(kf) = known_folder_windows(&FOLDERID_Desktop) {
+        push_unico_dir(&mut candidatos, kf);
+    }
+    for var in ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"] {
+        if let Some(od) = env_path_no_vacia(var) {
+            let od = strip_windows_verbatim_prefix(&od);
+            push_unico_dir(&mut candidatos, od.join("Escritorio"));
+            push_unico_dir(&mut candidatos, od.join("Desktop"));
+        }
+    }
+    if let Some(up) = env_path_no_vacia("USERPROFILE") {
+        let up = strip_windows_verbatim_prefix(&up);
+        push_unico_dir(&mut candidatos, up.join("OneDrive").join("Escritorio"));
+        push_unico_dir(&mut candidatos, up.join("OneDrive").join("Desktop"));
+        push_unico_dir(&mut candidatos, up.join("Desktop"));
+        push_unico_dir(&mut candidatos, up.join("Escritorio"));
+    }
+    crate::paths::resolver_documentos_candidatos(&candidatos)
+}
+
+/// Resuelve la carpeta Escritorio del usuario actual en macOS.
+#[cfg(target_os = "macos")]
+pub fn desktop_dir() -> Option<PathBuf> {
+    let home = env_path_no_vacia("HOME")?;
+    let candidatos = vec![home.join("Desktop"), home.join("Escritorio")];
+    crate::paths::resolver_documentos_candidatos(&candidatos)
+}
+
+/// Resuelve la carpeta Escritorio del usuario actual en Linux/Unix.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn desktop_dir() -> Option<PathBuf> {
+    let mut candidatos = Vec::new();
+    if let Some(xdg) = env_path_no_vacia("XDG_DESKTOP_DIR") {
+        push_unico_dir(&mut candidatos, xdg);
+    }
+    if let Some(home) = env_path_no_vacia("HOME") {
+        let user_dirs = env_path_no_vacia("XDG_CONFIG_HOME")
+            .unwrap_or_else(|| home.join(".config"))
+            .join("user-dirs.dirs");
+        if let Ok(contenido) = fs::read_to_string(&user_dirs) {
+            if let Some(dir) = parse_xdg_dir_clave(&contenido, "XDG_DESKTOP_DIR", &home) {
+                push_unico_dir(&mut candidatos, dir);
+            }
+        }
+        push_unico_dir(&mut candidatos, home.join("Desktop"));
+        push_unico_dir(&mut candidatos, home.join("Escritorio"));
+    }
+    crate::paths::resolver_documentos_candidatos(&candidatos)
+}
+
+/// Decide la carpeta inicial de un selector: la última usada si sigue siendo legible;
+/// si no, Descargas si es legible; si no, Documentos si es legible.
+fn decidir_directorio_inicial(
+    ultima: Option<&Path>,
+    descargas: Option<&Path>,
+    documentos: Option<&Path>,
+    es_legible: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    for candidato in [ultima, descargas, documentos].into_iter().flatten() {
+        if es_legible(candidato) {
+            return Some(candidato.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Carpeta con la que se abre el próximo selector: la última usada (recordada entre sesiones)
+/// si todavía es legible; si no, Descargas (donde suelen llegar las nóminas); si no, Documentos.
 pub fn directorio_inicial() -> Option<PathBuf> {
-    let ultima = ULTIMA_CARPETA.lock().ok().and_then(|guardada| guardada.clone());
+    let ultima = ultima_carpeta_recordada();
+    let descargas = downloads_dir();
+    let documentos = crate::paths::documents_dir();
     decidir_directorio_inicial(
         ultima.as_deref(),
-        crate::paths::documents_dir(),
+        descargas.as_deref(),
+        documentos.as_deref(),
         crate::paths::is_readable_dir,
     )
 }
 
-/// Guarda `dir` como la última carpeta usada por un selector.
-fn recordar_carpeta(dir: &Path) {
+/// Guarda `dir` como la última carpeta usada por un selector (en memoria y en disco).
+pub fn recordar_carpeta(dir: &Path) {
+    let limpia = strip_windows_verbatim_prefix(dir);
     if let Ok(mut guardada) = ULTIMA_CARPETA.lock() {
-        *guardada = Some(strip_windows_verbatim_prefix(dir));
+        *guardada = Some(limpia.clone());
     }
+    guardar_ultima_carpeta_en(&ruta_archivo_ultima_carpeta(), &limpia);
 }
 
 /// Guarda la carpeta que contiene `archivo` como la última carpeta usada.
@@ -1217,24 +1494,85 @@ mod tests {
     }
 
     #[test]
-    fn decidir_directorio_inicial_prefiere_la_ultima_carpeta_legible() {
-        let ultima = Path::new(r"C:\Users\anaka\Downloads");
-        let documentos = Some(PathBuf::from(r"C:\Users\anaka\Documents"));
+    fn decidir_directorio_inicial_prefiere_ultima_luego_descargas_luego_documentos() {
+        let ultima = Path::new(r"C:\Users\anaka\Downloads\Nominas_Marzo");
+        let descargas = Path::new(r"C:\Users\anaka\Downloads");
+        let documentos = Path::new(r"C:\Users\anaka\Documents");
 
-        // Última carpeta legible: se usa aunque exista Documentos.
-        let elegida = decidir_directorio_inicial(Some(ultima), documentos.clone(), |p| p == ultima);
+        // 1. Última carpeta legible: gana aunque existan Descargas y Documentos.
+        let elegida = decidir_directorio_inicial(
+            Some(ultima),
+            Some(descargas),
+            Some(documentos),
+            |p| p == ultima || p == descargas || p == documentos,
+        );
         assert_eq!(elegida, Some(ultima.to_path_buf()));
 
-        // Última carpeta que ya no es legible: se cae a Documentos.
-        let elegida = decidir_directorio_inicial(Some(ultima), documentos.clone(), |_| false);
-        assert_eq!(elegida, documentos);
+        // 2. Última carpeta ilegible, Descargas legible: cae a Descargas (no Documentos).
+        let elegida = decidir_directorio_inicial(
+            Some(ultima),
+            Some(descargas),
+            Some(documentos),
+            |p| p == descargas || p == documentos,
+        );
+        assert_eq!(elegida, Some(descargas.to_path_buf()));
 
-        // Sin carpeta recordada: Documentos.
-        let elegida = decidir_directorio_inicial(None, documentos.clone(), |_| true);
-        assert_eq!(elegida, documentos);
+        // 3. Sin carpeta recordada y Descargas legible: elige Descargas.
+        let elegida = decidir_directorio_inicial(
+            None,
+            Some(descargas),
+            Some(documentos),
+            |p| p == descargas || p == documentos,
+        );
+        assert_eq!(elegida, Some(descargas.to_path_buf()));
 
-        // Sin carpeta recordada ni Documentos: sin directorio inicial.
-        assert_eq!(decidir_directorio_inicial(None, None, |_| true), None);
+        // 4. Última y Descargas ilegibles, Documentos legible: cae a Documentos.
+        let elegida = decidir_directorio_inicial(
+            Some(ultima),
+            Some(descargas),
+            Some(documentos),
+            |p| p == documentos,
+        );
+        assert_eq!(elegida, Some(documentos.to_path_buf()));
+
+        // 5. Sin Descargas, Documentos legible: elige Documentos.
+        let elegida = decidir_directorio_inicial(None, None, Some(documentos), |p| p == documentos);
+        assert_eq!(elegida, Some(documentos.to_path_buf()));
+
+        // 6. Ningún candidato legible: devuelve None (no devuelve una ruta rota).
+        let elegida = decidir_directorio_inicial(
+            Some(ultima),
+            Some(descargas),
+            Some(documentos),
+            |_| false,
+        );
+        assert_eq!(elegida, None);
+
+        // 7. Todos None: devuelve None.
+        assert_eq!(decidir_directorio_inicial(None, None, None, |_| true), None);
+    }
+
+    #[test]
+    fn persistencia_ultima_carpeta_guarda_lee_y_normaliza() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let archivo = tmp.path().join("datos").join(ARCHIVO_ULTIMA_CARPETA);
+
+        // Archivo inexistente -> None.
+        assert_eq!(leer_ultima_carpeta_en(&archivo), None);
+
+        // Guardar ruta con prefijo verbatim -> se normaliza y se lee limpia.
+        guardar_ultima_carpeta_en(
+            &archivo,
+            Path::new(r"\\?\C:\Users\anaka\Downloads\Nominas"),
+        );
+        assert_eq!(
+            leer_ultima_carpeta_en(&archivo),
+            Some(PathBuf::from(r"C:\Users\anaka\Downloads\Nominas"))
+        );
+
+        // Archivo solo con espacios o saltos de línea -> None.
+        fs::write(&archivo, "   \r\n\t ").unwrap();
+        assert_eq!(leer_ultima_carpeta_en(&archivo), None);
     }
 
     #[test]

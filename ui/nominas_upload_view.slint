@@ -17,22 +17,26 @@ export component NominasUploadView inherits Rectangle {
     background: #f4f6fa;
 
     ScrollView {
-        content-width: self.width;
+        content-width: self.visible-width;
         VerticalLayout {
-            padding: 24px;
-            spacing: 20px;
+            padding: 20px;
+            spacing: 16px;
+            // Apilar desde arriba evita estirar la tarjeta principal cuando sobra alto.
+            alignment: start;
 
             // ══════════════════════════════════════════════════════════════
             // 1. Barra de navegación y acciones superiores
             // ══════════════════════════════════════════════════════════════
             HorizontalLayout {
-                alignment: space-between;
+                vertical-stretch: 0;
+                spacing: 12px;
 
                 HorizontalLayout {
-                    spacing: 12px;
-                    alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 10px;
 
-                    // Botón "atrás"
+                    // Botón "atrás" hacia Revisiones
                     Rectangle {
                         height: 34px;
                         cross-axis-self-alignment: center;
@@ -48,7 +52,7 @@ export component NominasUploadView inherits Rectangle {
                             alignment: center;
                             Text { text: "←"; font-size: 13px; font-weight: 800; color: #1e3a8a; vertical-alignment: center; }
                             Text {
-                                text: "Nóminas";
+                                text: "Revisiones";
                                 font-size: 12px;
                                 font-weight: 700;
                                 color: #1e3a8a;
@@ -58,55 +62,64 @@ export component NominasUploadView inherits Rectangle {
 
                         back_touch := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { AppLogic.navigate_view(2); }
+                            clicked => { AppLogic.navigate_view(3); }
                         }
                     }
 
                     VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         spacing: 2px;
                         alignment: center;
 
-                        Text {
-                            text: "Nóminas  ›  Carga y Procesamiento";
-                            font-size: 13px;
-                            font-weight: 800;
-                            color: #0f172a;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: "Nóminas  ›  Carga y Procesamiento";
+                                font-size: 13px;
+                                font-weight: 800;
+                                color: #0f172a;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                height: 22px;
+                                cross-axis-self-alignment: center;
+                                border-radius: 4px;
+                                background: #eff6ff;
+                                border-width: 1px;
+                                border-color: #bfdbfe;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    Text {
+                                        text: "CFDI Nómina v1.2";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #1d4ed8;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
                         }
 
                         if AppData.nominas_upload_contexto != "" : Text {
                             text: AppData.nominas_upload_contexto;
                             font-size: 11px;
                             color: #475569;
-                        }
-                    }
-
-                    Rectangle {
-                        height: 24px;
-                        cross-axis-self-alignment: center;
-                        border-radius: 4px;
-                        background: #eff6ff;
-                        border-width: 1px;
-                        border-color: #bfdbfe;
-
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            Text {
-                                text: "CFDI Nómina v1.2";
-                                font-size: 11px;
-                                font-weight: 700;
-                                color: #1d4ed8;
-                                vertical-alignment: center;
-                            }
+                            wrap: word-wrap;
                         }
                     }
                 }
 
                 // Acciones de cabecera
                 HorizontalLayout {
-                    spacing: 10px;
-                    alignment: center;
+                    horizontal-stretch: 0;
+                    spacing: 8px;
+                    alignment: end;
 
                     // Solo en estado 2: "Borrar Todo" (a la izquierda de Realizar Reporte)
                     if AppData.nominas_view_state == 2 : Rectangle {
@@ -118,8 +131,8 @@ export component NominasUploadView inherits Rectangle {
                         border-color: #fecaca;
 
                         HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
+                            padding-left: 10px;
+                            padding-right: 10px;
                             spacing: 6px;
                             alignment: center;
                             Text { text: "🗑"; font-size: 13px; vertical-alignment: center; }
@@ -148,8 +161,8 @@ export component NominasUploadView inherits Rectangle {
                         border-color: #cbd5e1;
 
                         HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
+                            padding-left: 10px;
+                            padding-right: 10px;
                             spacing: 6px;
                             alignment: center;
                             Text { text: "📋"; font-size: 13px; vertical-alignment: center; }
@@ -165,6 +178,34 @@ export component NominasUploadView inherits Rectangle {
                         btn_rep := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { AppLogic.realizar_reporte_nominas(); }
+                        }
+                    }
+
+                    // Visible sin desplazar cuando hay archivos pendientes por procesar
+                    if AppData.nominas_view_files_count > 0 : Rectangle {
+                        height: 34px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: btn_save.has-hover ? #022c22 : #064e3b;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            alignment: center;
+                            Text { text: "💾"; font-size: 13px; vertical-alignment: center; }
+                            Text {
+                                text: "Procesar y Guardar";
+                                font-size: 12px;
+                                font-weight: 800;
+                                color: #ffffff;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        btn_save := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.procesar_y_guardar_nominas(); }
                         }
                     }
 
@@ -196,9 +237,51 @@ export component NominasUploadView inherits Rectangle {
             }
 
             // ══════════════════════════════════════════════════════════════
+            // Barra de progreso (arriba para verse sin desplazar)
+            // ══════════════════════════════════════════════════════════════
+            if AppData.nominas_view_is_processing : Rectangle {
+                vertical-stretch: 0;
+                background: #eff6ff;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #bfdbfe;
+
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+
+                    Text {
+                        text: AppData.nominas_view_progress_text;
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #1e3a8a;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: #dbeafe;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width * AppData.nominas_view_progress_fraction;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: #2563eb;
+                        }
+                    }
+                }
+            }
+
+            // ══════════════════════════════════════════════════════════════
             // 2. Tarjeta principal de carga
             // ══════════════════════════════════════════════════════════════
             Rectangle {
+                vertical-stretch: 0;
                 background: #ffffff;
                 border-radius: 12px;
                 border-width: 1px;
@@ -206,7 +289,9 @@ export component NominasUploadView inherits Rectangle {
 
                 VerticalLayout {
                     padding: 20px;
-                    spacing: 16px;
+                    spacing: 14px;
+                    // Evita huecos vacíos entre la descripción y el recuadro de carga.
+                    alignment: start;
 
                     // Cabecera de la tarjeta
                     HorizontalLayout {
@@ -287,11 +372,13 @@ export component NominasUploadView inherits Rectangle {
                         text: "CFDI de nómina 1.2 emitidos por el patrón (XML). Validación automática contra el portal del SAT. Extracción recursiva desde carpetas y archivos comprimidos.";
                         font-size: 12px;
                         color: #64748b;
+                        wrap: word-wrap;
+                        vertical-stretch: 0;
                     }
 
-                    // Cuadro de carga / Drag & Drop
+                    // Cuadro de carga
                     Rectangle {
-                        height: 140px;
+                        height: 164px;
                         background: #f8fafc;
                         border-radius: 10px;
                         border-width: 1px;
@@ -308,7 +395,7 @@ export component NominasUploadView inherits Rectangle {
                             }
 
                             Text {
-                                text: "Arrastra archivos o carpetas aquí, o selecciona:";
+                                text: "Selecciona archivos o una carpeta con nóminas:";
                                 font-size: 13px;
                                 font-weight: 700;
                                 color: #334155;
@@ -418,26 +505,59 @@ export component NominasUploadView inherits Rectangle {
                     }
 
                     // ══════════════════════════════════════════════════════════
-                    // SECCIÓN: ARCHIVOS CARGADOS (visible en estado >= 1)
+                    // SECCIÓN: ARCHIVOS POR PROCESAR (visible cuando hay pendientes)
                     // ══════════════════════════════════════════════════════════
                     if AppData.nominas_view_files_count > 0 : VerticalLayout {
-                        spacing: 12px;
+                        spacing: 10px;
+                        alignment: start;
 
                         HorizontalLayout {
-                            alignment: space-between;
+                            spacing: 12px;
 
-                            Text {
-                                text: "ARCHIVOS CARGADOS (" + AppData.nominas_view_files_count + " ANALIZADOS)";
-                                font-size: 11px;
-                                font-weight: 800;
-                                color: #475569;
-                                letter-spacing: 0.5px;
-                                vertical-alignment: center;
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                spacing: 12px;
+
+                                Text {
+                                    horizontal-stretch: 0;
+                                    text: "ARCHIVOS POR PROCESAR (" + AppData.nominas_view_files_count + ")";
+                                    font-size: 11px;
+                                    font-weight: 800;
+                                    color: #475569;
+                                    letter-spacing: 0.5px;
+                                    vertical-alignment: center;
+                                }
+
+                                if AppData.nominas_view_status_banner_text != "" : HorizontalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    spacing: 6px;
+
+                                    Rectangle {
+                                        width: 8px;
+                                        height: 8px;
+                                        cross-axis-self-alignment: center;
+                                        border-radius: 4px;
+                                        background: #10b981;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: AppData.nominas_view_status_banner_text;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: #475569;
+                                        horizontal-alignment: left;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
                             }
 
                             HorizontalLayout {
+                                horizontal-stretch: 0;
                                 spacing: 10px;
-                                alignment: center;
 
                                 Text {
                                     text: "Tamaño Total: " + AppData.nominas_view_total_size_str;
@@ -447,7 +567,8 @@ export component NominasUploadView inherits Rectangle {
                                     vertical-alignment: center;
                                 }
 
-                                Rectangle {
+                                // Oculta "0 Nóminas Extraídas" mientras los archivos aún no se procesan (estado 1).
+                                if AppData.nominas_view_state != 1 : Rectangle {
                                     height: 20px;
                                     cross-axis-self-alignment: center;
                                     border-radius: 4px;
@@ -469,9 +590,9 @@ export component NominasUploadView inherits Rectangle {
                             }
                         }
 
-                        // Tabla de archivos
+                        // Tabla de archivos: encabezado y filas comparten anchos y rellenos; Ruta toma el resto.
                         Rectangle {
-                            height: 220px;
+                            height: max(220px, root.height - 390px);
                             background: #ffffff;
                             border-radius: 8px;
                             border-width: 1px;
@@ -479,10 +600,11 @@ export component NominasUploadView inherits Rectangle {
                             clip: true;
 
                             ScrollView {
-                                content-width: self.width;
+                                content-width: self.visible-width;
                                 VerticalLayout {
                                     padding: 0px;
                                     spacing: 0px;
+                                    alignment: start;
 
                                     // Cabecera
                                     Rectangle {
@@ -491,15 +613,15 @@ export component NominasUploadView inherits Rectangle {
 
                                         HorizontalLayout {
                                             padding-left: 12px;
-                                            padding-right: 12px;
+                                            padding-right: 18px;
                                             spacing: 8px;
 
-                                            Text { width: 280px; text: "Archivo"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                                            Text { width: 150px; text: "Tipo / Extensión"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                                            Text { width: 90px; text: "Tamaño"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                                            Text { width: 130px; text: "Estatus"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                                            Text { width: 400px; text: "Ruta RustFS"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                                            Text { width: 50px; text: "Acción"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
+                                            Text { width: 256px; text: "Archivo"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: left; vertical-alignment: center; }
+                                            Text { width: 130px; text: "Tipo / Extensión"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: left; vertical-alignment: center; }
+                                            Text { width: 76px; text: "Tamaño"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: left; vertical-alignment: center; }
+                                            Text { width: 130px; text: "Estatus"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: left; vertical-alignment: center; }
+                                            Text { horizontal-stretch: 1; min-width: 120px; text: "Ubicación"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: left; vertical-alignment: center; }
+                                            Text { width: 52px; text: "Acción"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
                                         }
                                     }
 
@@ -511,31 +633,32 @@ export component NominasUploadView inherits Rectangle {
 
                                         HorizontalLayout {
                                             padding-left: 12px;
-                                            padding-right: 12px;
+                                            padding-right: 18px;
                                             spacing: 8px;
-                                            alignment: center;
 
                                             HorizontalLayout {
-                                                width: 280px;
+                                                width: 256px;
                                                 spacing: 6px;
-                                                alignment: center;
-                                                Text { text: item.extension == "xml" ? "📄" : "🗂"; font-size: 13px; vertical-alignment: center; }
+                                                Text { horizontal-stretch: 0; text: item.extension == "xml" ? "📄" : "🗂"; font-size: 13px; vertical-alignment: center; }
                                                 Text {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
                                                     text: item.filename;
                                                     font-size: 11px;
                                                     font-weight: 600;
                                                     color: #1e293b;
+                                                    horizontal-alignment: left;
                                                     overflow: elide;
                                                     vertical-alignment: center;
                                                 }
                                             }
 
-                                            Text { width: 150px; text: item.extension == "xml" ? "XML CFDI Nómina" : "Archivo comprimido"; font-size: 11px; color: #475569; vertical-alignment: center; }
-                                            Text { width: 90px; text: item.filesize; font-size: 11px; color: #64748b; vertical-alignment: center; }
+                                            Text { width: 130px; text: item.extension == "xml" ? "XML CFDI Nómina" : "Archivo comprimido"; font-size: 11px; color: #475569; horizontal-alignment: left; vertical-alignment: center; overflow: elide; }
+                                            Text { width: 76px; text: item.filesize; font-size: 11px; color: #64748b; horizontal-alignment: left; vertical-alignment: center; overflow: elide; }
                                             Rectangle {
                                                 width: 130px;
                                                 height: 24px;
-                                                y: (parent.height - self.height) / 2;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 4px;
                                                 background: item.is_archive ? #f1f5f9 : #ecfdf5;
                                                 HorizontalLayout {
@@ -543,7 +666,7 @@ export component NominasUploadView inherits Rectangle {
                                                     padding-right: 6px;
                                                     spacing: 4px;
                                                     alignment: center;
-                                                    Text { text: item.is_archive ? "•" : "•"; font-size: 12px; color: item.is_archive ? #64748b : #059669; vertical-alignment: center; }
+                                                    Text { text: "•"; font-size: 12px; color: item.is_archive ? #64748b : #059669; vertical-alignment: center; }
                                                     Text {
                                                         text: item.is_archive ? "Comprimido" : "Listo para procesar";
                                                         font-size: 10px;
@@ -554,18 +677,20 @@ export component NominasUploadView inherits Rectangle {
                                                 }
                                             }
                                             Text {
-                                                width: 400px;
+                                                horizontal-stretch: 1;
+                                                min-width: 120px;
                                                 text: item.rustfs_path;
                                                 font-size: 9px;
                                                 font-family: "Noto Sans Mono";
                                                 color: #64748b;
+                                                horizontal-alignment: left;
                                                 vertical-alignment: center;
                                                 overflow: elide;
                                             }
                                             Rectangle {
-                                                width: 50px;
+                                                width: 52px;
                                                 height: 26px;
-                                                y: (parent.height - self.height) / 2;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 4px;
                                                 background: btn_rem.has-hover ? #fee2e2 : transparent;
                                                 Text {
@@ -583,51 +708,6 @@ export component NominasUploadView inherits Rectangle {
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-
-                        // Footer de estado y botón "Procesar y Guardar"
-                        HorizontalLayout {
-                            alignment: space-between;
-
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: center;
-                                Rectangle { width: 8px; height: 8px;
-                                cross-axis-self-alignment: center; border-radius: 4px; background: #10b981; }
-                                Text {
-                                    text: AppData.nominas_view_status_banner_text;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: #475569;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            Rectangle {
-                                height: 38px;
-                                cross-axis-self-alignment: center;
-                                width: 180px;
-                                border-radius: 6px;
-                                background: btn_save.has-hover ? #022c22 : #064e3b;
-
-                                HorizontalLayout {
-                                    alignment: center;
-                                    spacing: 8px;
-                                    Text { text: "💾"; font-size: 14px; vertical-alignment: center; }
-                                    Text {
-                                        text: "Procesar y Guardar";
-                                        font-size: 12px;
-                                        font-weight: 800;
-                                        color: #ffffff;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                btn_save := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { AppLogic.procesar_y_guardar_nominas(); }
                                 }
                             }
                         }
@@ -772,6 +852,7 @@ export component NominasUploadView inherits Rectangle {
                         Rectangle {
                             vertical-stretch: 1;
                             min-height: 200px;
+                            preferred-height: 300px;
                             background: #ffffff;
                             border-radius: 8px;
                             border-width: 1px;
@@ -782,6 +863,7 @@ export component NominasUploadView inherits Rectangle {
                                 VerticalLayout {
                                     padding: 0px;
                                     spacing: 0px;
+                                    alignment: start;
                                     // Ancho mínimo para que el scroll
                                     // horizontal aparezca solo cuando
                                     // las columnas no caben.
@@ -891,42 +973,6 @@ export component NominasUploadView inherits Rectangle {
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            // ══════════════════════════════════════════════════════════════
-            // 4. Barra de progreso (visible durante procesamiento)
-            // ══════════════════════════════════════════════════════════════
-            if AppData.nominas_view_is_processing : Rectangle {
-                background: #eff6ff;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: #bfdbfe;
-
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-
-                    Text {
-                        text: AppData.nominas_view_progress_text;
-                        font-size: 12px;
-                        font-weight: 700;
-                        color: #1e3a8a;
-                        horizontal-alignment: center;
-                    }
-
-                    Rectangle {
-                        height: 8px;
-                        border-radius: 4px;
-                        background: #dbeafe;
-
-                        Rectangle {
-                            width: parent.width * AppData.nominas_view_progress_fraction;
-                            height: 8px;
-                            border-radius: 4px;
-                            background: #2563eb;
                         }
                     }
                 }
@@ -1098,8 +1144,8 @@ export component NominasUploadView inherits Rectangle {
         }
 
         Rectangle {
-            width: 720px;
-            max-height: 580px;
+            width: min(720px, parent.width - 32px);
+            max-height: min(580px, parent.height - 32px);
             border-radius: 12px;
             background: #ffffff;
             border-width: 1px;

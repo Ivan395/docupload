@@ -189,6 +189,34 @@ export struct EquivalenciaNssUi {
     creada: string,
 }
 
+// Paso de la línea de fases de una revisión (Estatus de la Revisión o Dictamen IMSS)
+export struct FaseUi {
+    numero: int,
+    nombre: string,
+    // 0 pendiente, 1 actual, 2 realizada
+    estado: int,
+    fecha: string,
+}
+
+// Elemento del explorador de carpetas propio (acceso rápido, subcarpeta o archivo)
+export struct EntradaCarpeta {
+    nombre: string,
+    ruta: string,
+    es_carpeta: bool,
+    // false en los archivos que se muestran pero no se cargan (PDF)
+    cargable: bool,
+    detalle: string,
+}
+
+// Movimiento registrado en el historial de fases de una revisión
+export struct FaseHistorialUi {
+    fecha: string,
+    seccion: string,
+    movimiento: string,
+    fase: string,
+    analista: string,
+}
+
 export struct RevisionData {
     id: string,
     id_registro_patronal: string,
@@ -211,12 +239,20 @@ export struct RevisionData {
     periodo_inicio: string,
     periodo_fin: string,
     pidio_prorroga: bool,
-    // true si el estatus IMSS es "APROBADA POR IMSS" (calculado en Rust)
+    // true si el dictamen IMSS está en CORP 02 o posterior (calculado en Rust)
     aprobada_imss: bool,
     // true si la fecha máxima de entrega de la revisión ya pasó (calculado en Rust)
     entrega_revision_vencida: bool,
     obras_count: int,
     created_at_str: string,
+    // Líneas de fases y transiciones disponibles (vacío = no se puede avanzar/regresar)
+    fases_revision: [FaseUi],
+    fases_imss: [FaseUi],
+    siguiente_revision: string,
+    anterior_revision: string,
+    siguiente_imss: string,
+    anterior_imss: string,
+    finalizada: bool,
 }
 
 export struct RegistroObraData {
@@ -1073,10 +1109,39 @@ export global AppData {
     ];
 
     // Combos para Revisiones y Obras
-    in-out property <[string]> estatus_combo: ["-- Seleccionar Estatus --", "En Revision", "INICIADA", "EN REVISIÓN", "EN PROCESO DE ACLARACIÓN", "APROBADA POR EMPRESA", "RECHAZADA", "FINALIZADA"];
-    in-out property <[string]> estatus_imss_combo: ["-- Seleccionar Estatus IMSS --", "PENDIENTE DICTAMEN IMSS", "EN ESTUDIO", "APROBADA POR IMSS", "RECHAZADA POR IMSS"];
     in-out property <[string]> conceptos_combo: ["-- Seleccionar Concepto Diferencia --"];
     in-out property <[string]> clases_obra_combo: ["-- Seleccionar Clase --", "PRIVADA", "PUBLICA", "MIXTA"];
+
+    // Modal: confirmación de cambio de fase de una revisión
+    in-out property <bool> show_confirmar_fase_modal: false;
+    in-out property <string> confirmar_fase_id_revision: "";
+    in-out property <string> confirmar_fase_revision_nombre: "";
+    in-out property <string> confirmar_fase_tipo: ""; // "revision" | "imss"
+    in-out property <string> confirmar_fase_seccion: "";
+    in-out property <bool> confirmar_fase_es_retroceso: false;
+    in-out property <string> confirmar_fase_origen: "";
+    in-out property <string> confirmar_fase_destino: "";
+    in-out property <string> confirmar_fase_aviso_fecha: "";
+
+    // Modal: explorador de carpetas (src/explorador_carpeta.rs)
+    in-out property <bool> show_explorador_carpeta: false;
+    in-out property <string> explorador_titulo: "";
+    in-out property <string> explorador_ruta_actual: "";
+    in-out property <string> explorador_ruta_input: "";
+    in-out property <bool> explorador_puede_subir: false;
+    in-out property <[EntradaCarpeta]> explorador_accesos: [];
+    in-out property <[EntradaCarpeta]> explorador_entradas: [];
+    in-out property <bool> explorador_contando: false;
+    in-out property <int> explorador_total_cargables: 0;
+    in-out property <string> explorador_resumen: "";
+    in-out property <string> explorador_motivo_deshabilitado: "";
+    in-out property <string> explorador_error: "";
+
+    // Modal: historial de fases de una revisión
+    in-out property <bool> show_historial_fases_modal: false;
+    in-out property <string> historial_fases_revision_nombre: "";
+    in-out property <string> historial_fases_revision_folio: "";
+    in-out property <[FaseHistorialUi]> historial_fases_items: [];
 
     // Modal: Formulario Revisión
     in-out property <bool> show_revision_modal: false;
@@ -1091,8 +1156,8 @@ export global AppData {
     in-out property <string> rev_form_nombre: "";
     in-out property <string> rev_form_folio: "";
     in-out property <string> rev_form_concepto_val: "-- Seleccionar Concepto Diferencia --";
-    in-out property <string> rev_form_estatus_val: "En Revision";
-    in-out property <string> rev_form_estatus_imss_val: "PENDIENTE DICTAMEN IMSS";
+    in-out property <string> rev_form_estatus_val: "Inicia en INICIADA";
+    in-out property <string> rev_form_estatus_imss_val: "Inicia en CORP 01";
     in-out property <string> rev_form_fecha_entrega_rev: "";
     in-out property <string> rev_form_fecha_max_entrega_rev: "";
     in-out property <string> rev_form_fecha_entrega_imss: "";
@@ -2004,7 +2069,18 @@ export global AppLogic {
     callback open_new_revision_dialog();
     callback close_revision_dialog();
     callback select_revision_for_edit(string);
-    callback submit_revision(string, string, string, string, string, string, string, string, string, string, string, bool, string, string, string, string);
+    callback submit_revision(string, string, string, string, string, string, string, string, string, bool, string, string, string, string);
+    // Explorador de carpetas
+    callback explorador_ir_a(string); // ruta
+    callback explorador_subir();
+    callback explorador_confirmar();
+    callback explorador_cancelar();
+    // Fases de la revisión (avance, retroceso e historial)
+    callback pedir_cambio_fase(string, string, bool); // id_revision, tipo ("revision" | "imss"), es_retroceso
+    callback confirmar_cambio_fase();
+    callback cancelar_cambio_fase();
+    callback ver_historial_fases(string); // id_revision
+    callback cerrar_historial_fases();
     callback open_delete_revision_dialog(string, string, string);
     callback close_delete_revision_dialog();
     callback confirm_delete_revision(string);
