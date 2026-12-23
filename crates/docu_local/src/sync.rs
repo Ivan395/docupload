@@ -385,9 +385,88 @@ async fn bajar(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
         marcar_bajada(&mut tx, false).await?;
         tx.commit().await?;
         if pagina["hay_mas"].as_bool() != Some(true) {
-            return Ok(());
+            break;
         }
     }
+    // Se ejecuta después del bucle de `bajar` para asegurar que las tablas padre recién creadas en el servidor
+    // (como los nuevos estatus `CORP 0x` o revisiones nuevas) ya existan en local antes de validar las FK.
+    descargar_tablas_pendientes(base, pg, r).await?;
+    Ok(())
+}
+
+/// Descarga completas por lotes las tablas nuevas anotadas en `sync_estado.tablas_por_descargar`
+/// (un equipo viejo descartó cambios de tablas que aún no conocía y adelantó su cursor).
+/// Solo inserta filas ausentes en local, con `aplicando_bajada = 1`, y limpia el pendiente en la misma transacción.
+/// Si el servidor todavía no tiene la tabla, advierte, conserva el pendiente y deja continuar la sincronización.
+async fn descargar_tablas_pendientes(base: &BaseLocal, pg: &PgPool, r: &mut ResumenSync) -> Resultado<()> {
+    let Some(raw) = esquema::estado(&base.lectura, esquema::CLAVE_TABLAS_POR_DESCARGAR).await? else {
+        return Ok(());
+    };
+    let pendientes: Vec<String> = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("sync: valor inválido en {}: {e}", esquema::CLAVE_TABLAS_POR_DESCARGAR);
+            return Ok(());
+        }
+    };
+    if pendientes.is_empty() {
+        return Ok(());
+    }
+
+    let mut tx_pg =
+        crate::remoto::con_limite("abrir la transacción de descarga de tablas pendientes", pg.begin()).await?;
+    crate::remoto::con_limite(
+        "fijar el aislamiento de descarga de tablas pendientes",
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").execute(&mut *tx_pg),
+    )
+    .await?;
+
+    let mut con = base.escritura.acquire().await?;
+    let mut tx = con.begin().await?;
+    sqlx::query("PRAGMA defer_foreign_keys = ON").execute(&mut *tx).await?;
+    marcar_bajada(&mut tx, true).await?;
+
+    let mut restantes: Vec<String> = Vec::new();
+    let mut bajadas_total: u64 = 0;
+    for nombre in pendientes {
+        let Some(t) = catalogo().tabla(&nombre) else {
+            log::warn!("sync: tabla pendiente '{nombre}' no existe en el catálogo local; se descarta.");
+            continue;
+        };
+        if !crate::hidratacion::existe_tabla_remota(&mut tx_pg, &nombre).await? {
+            log::warn!(
+                "sync: el servidor aún no tiene la tabla '{nombre}'; se conserva pendiente para la próxima sincronización."
+            );
+            restantes.push(nombre);
+            continue;
+        }
+        let res = crate::hidratacion::descargar_tabla(
+            &mut tx,
+            &mut tx_pg,
+            t,
+            crate::hidratacion::OpcionesDescargaTabla {
+                solo_faltantes: true,
+                rellenar_fechas: false,
+                registrar_archivos: false,
+            },
+            |_| {},
+        )
+        .await?;
+        bajadas_total += res.aplicadas;
+    }
+
+    if restantes.is_empty() {
+        esquema::fijar_estado(&mut *tx, esquema::CLAVE_TABLAS_POR_DESCARGAR, None).await?;
+    } else {
+        let j = serde_json::to_string(&restantes).map_err(|e| Error::otro(e.to_string()))?;
+        esquema::fijar_estado(&mut *tx, esquema::CLAVE_TABLAS_POR_DESCARGAR, Some(&j)).await?;
+    }
+
+    crate::remoto::con_limite("cerrar la transacción de descarga de tablas pendientes", tx_pg.rollback()).await?;
+    marcar_bajada(&mut tx, false).await?;
+    tx.commit().await?;
+    r.bajados += bajadas_total;
+    Ok(())
 }
 
 /// `sync_estado`: registros patronales (JSON, arreglo de UUID) cuyas cédulas cambiaron en una bajada. La app
@@ -1178,6 +1257,80 @@ mod tests {
         let rb2 = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
         println!("B (autoaprobada): {}", rb2.texto());
         assert_eq!(rb2.rechazados, 1, "el servidor debe rechazar la autoaprobación de B: {}", rb2.texto());
+
+        for base in [a, b] {
+            base.cerrar().await;
+        }
+    }
+
+    /// El historial de fases viaja entre equipos; un equipo que venía de la versión anterior (y descartó esas filas
+    /// con el cursor ya adelantado) las recupera completas; y quien no es dueño no puede escribir en él.
+    /// Usa las mismas variables que `dueno_concede_permiso_sin_solicitud`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_PG_URL_A y DOCU_PRUEBA_PG_URL_B"]
+    async fn fases_viajan_y_se_recuperan_al_actualizar() {
+        async fn fases_de(base: &BaseLocal, rev: Uuid) -> i64 {
+            sqlx::query_scalar("SELECT count(*) FROM revisiones_fases WHERE id_revision = ?")
+                .bind(rev)
+                .fetch_one(&base.lectura)
+                .await
+                .unwrap()
+        }
+        async fn insertar_fase(base: &BaseLocal, rev: Uuid, estatus: &str, movimiento: &str) {
+            sqlx::query(
+                "INSERT INTO revisiones_fases (id, id_revision, tipo, id_estatus, movimiento) \
+                 VALUES (?, ?, 'REVISION', (SELECT id FROM estatus WHERE nombre = ?), ?)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(rev)
+            .bind(estatus)
+            .bind(movimiento)
+            .execute(&base.escritura)
+            .await
+            .unwrap();
+        }
+
+        let Some((url_a, url_b)) = urls_permisos() else { return };
+        let d = tempfile::tempdir().unwrap();
+        let (a, pg_a, _bov_a) = equipo(url_a, &d.path().join("a")).await;
+        let (b, pg_b, _bov_b) = equipo(url_b, &d.path().join("b")).await;
+        let id_a = id_analista_local(&a, "analista_prueba_a").await;
+        let id_b = id_analista_local(&b, "analista_prueba_b").await;
+        let rev = revision_del_dueno(&a, &pg_a, id_a).await;
+
+        // A registra dos movimientos y B los recibe.
+        insertar_fase(&a, rev, "INICIADA", "INICIO").await;
+        insertar_fase(&a, rev, "EN REVISIÓN", "AVANCE").await;
+        let ra = sincronizar_solo_bd(&a, &pg_a).await.unwrap();
+        assert_eq!((ra.con_error, ra.rechazados), (0, 0), "{}", ra.texto());
+        poner_sesion(&b, id_b).await;
+        sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(fases_de(&b, rev).await, 2);
+
+        // B como si viniera de la versión anterior: sin las filas, con el cursor adelantado y la descarga pendiente.
+        let mut con = b.escritura.acquire().await.unwrap();
+        marcar_bajada(&mut con, true).await.unwrap();
+        sqlx::query("DELETE FROM revisiones_fases WHERE id_revision = ?").bind(rev).execute(&mut *con).await.unwrap();
+        marcar_bajada(&mut con, false).await.unwrap();
+        esquema::fijar_estado(&mut *con, esquema::CLAVE_TABLAS_POR_DESCARGAR, Some(r#"["revisiones_fases"]"#))
+            .await
+            .unwrap();
+        drop(con);
+        assert_eq!(fases_de(&b, rev).await, 0);
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!((rb.con_error, rb.rechazados), (0, 0), "{}", rb.texto());
+        assert_eq!(fases_de(&b, rev).await, 2, "el historial descartado debe recuperarse completo");
+        assert_eq!(esquema::estado(&b.lectura, esquema::CLAVE_TABLAS_POR_DESCARGAR).await.unwrap(), None);
+        assert_eq!(pendientes_locales(&b).await.unwrap(), 0, "lo descargado no debe volver a subirse");
+
+        // B no es dueño: aunque se salte el bloqueo local (con A en sesión), el servidor rechaza el movimiento.
+        poner_sesion(&b, id_a).await;
+        insertar_fase(&b, rev, "FINALIZADA", "AVANCE").await;
+        poner_sesion(&b, id_b).await;
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!(rb.rechazados, 1, "{}", rb.texto());
+        sincronizar_solo_bd(&a, &pg_a).await.unwrap();
+        assert_eq!(fases_de(&a, rev).await, 2);
 
         for base in [a, b] {
             base.cerrar().await;

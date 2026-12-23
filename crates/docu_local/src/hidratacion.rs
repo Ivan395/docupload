@@ -7,11 +7,11 @@
 //! - Los archivos referidos (`archivos_cedulas`, `exportaciones_reportes`) quedan `PENDIENTE_BAJADA`.
 
 use serde_json::{Map, Value};
-use sqlx::postgres::PgPool;
+use sqlx::postgres::{PgConnection, PgPool};
 use sqlx::{Connection, Row, SqliteConnection};
 use uuid::Uuid;
 
-use crate::aplicar::{marcar_bajada, upsert_fila};
+use crate::aplicar::{existe, marcar_bajada, upsert_fila};
 use crate::esquema::{self, catalogo, Tabla};
 use crate::{Error, Resultado};
 
@@ -42,6 +42,108 @@ impl ResumenHidratacion {
 
 fn q(id: &str) -> String {
     format!("\"{}\"", id.replace('"', "\"\""))
+}
+
+/// Resultado de descargar una tabla completa por lotes desde PostgreSQL.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ResultadoDescargaTabla {
+    /// Filas leídas del servidor.
+    pub leidas: u64,
+    /// Filas escritas en local (en modo `solo_faltantes`, solo las que no existían).
+    pub aplicadas: u64,
+    /// Archivos de `archivos_cedulas`/`exportaciones_reportes` registrados como pendientes de bajar.
+    pub archivos_pendientes: u64,
+}
+
+/// Opciones de [`descargar_tabla`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OpcionesDescargaTabla {
+    /// Omite filas cuyo `id` ya existe en la base local (para poblar tablas nuevas sin pisar cambios locales).
+    pub solo_faltantes: bool,
+    /// Rellena `inserted_at`/`updated_at` faltantes al importar una base PostgreSQL anterior.
+    pub rellenar_fechas: bool,
+    /// Registra `rustfs_key` de `archivos_cedulas` y `exportaciones_reportes` como pendientes de bajar.
+    pub registrar_archivos: bool,
+}
+
+/// Comprueba si `public.<nombre>` existe en PostgreSQL.
+pub async fn existe_tabla_remota(pg: &mut PgConnection, nombre: &str) -> Resultado<bool> {
+    let regclass = format!("public.{}", q(nombre));
+    crate::remoto::con_limite(
+        "revisar si la tabla existe en el servidor",
+        sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL").bind(regclass).fetch_one(pg),
+    )
+    .await
+}
+
+/// Descarga completa de `t` desde PostgreSQL en lotes de [`LOTE`] filas (ordenadas por `id`) y la aplica en `tx`.
+/// El llamador debe haber activado `aplicando_bajada` y `defer_foreign_keys` en `tx`.
+pub async fn descargar_tabla(
+    tx: &mut SqliteConnection,
+    pg: &mut PgConnection,
+    t: &Tabla,
+    opciones: OpcionesDescargaTabla,
+    mut al_lote: impl FnMut(u64),
+) -> Resultado<ResultadoDescargaTabla> {
+    let mut ultimo = Uuid::nil();
+    let mut out = ResultadoDescargaTabla::default();
+    loop {
+        let filas = crate::remoto::con_limite(
+            "la descarga de la tabla",
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT t.id, to_jsonb(t) AS fila FROM public.{} t WHERE t.id > $1 ORDER BY t.id LIMIT {LOTE}",
+                q(&t.tabla)
+            )))
+            .bind(ultimo)
+            .fetch_all(&mut *pg),
+        )
+        .await?;
+        if filas.is_empty() {
+            break;
+        }
+        for f in &filas {
+            let id: Uuid = f.try_get("id")?;
+            let fila: Value = f.try_get("fila")?;
+            let Value::Object(mut obj) = fila else {
+                return Err(Error::otro("fila no es un objeto"));
+            };
+            if opciones.rellenar_fechas {
+                rellenar_fechas(t, &mut obj);
+            }
+            let aplicar = !opciones.solo_faltantes || !existe(&mut *tx, &t.tabla, &id).await?;
+            if aplicar {
+                upsert_fila(&mut *tx, t, &obj).await?;
+                out.aplicadas += 1;
+                if opciones.registrar_archivos
+                    && (t.tabla == "archivos_cedulas" || t.tabla == "exportaciones_reportes")
+                    && let Some(llave) = obj.get("rustfs_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                {
+                    let categoria = if t.tabla == "archivos_cedulas" {
+                        crate::boveda::CATEGORIA_CEDULAS
+                    } else {
+                        crate::boveda::CATEGORIA_ENTREGABLES
+                    };
+                    let nombre_original = llave.rsplit('/').next().unwrap_or(llave);
+                    crate::boveda::registrar_pendiente_bajada(
+                        &mut *tx,
+                        llave,
+                        categoria,
+                        obj.get("sha256").and_then(|v| v.as_str()),
+                        nombre_original,
+                    )
+                    .await?;
+                    out.archivos_pendientes += 1;
+                }
+            }
+            ultimo = id;
+            out.leidas += 1;
+        }
+        al_lote(out.leidas);
+        if (filas.len() as i64) < LOTE {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Descarga todo el servidor a la conexión local `con` (base recién creada con el esquema aplicado).
@@ -83,53 +185,27 @@ pub async fn hidratar(
     let mut res = ResumenHidratacion { cursor_xid: cursor_xid.clone(), ..Default::default() };
     for (i, nombre) in cat.orden.iter().enumerate() {
         let t = cat.tabla(nombre).unwrap();
-        let mut ultimo = Uuid::nil();
-        let mut n: u64 = 0;
-        loop {
-            let filas = crate::remoto::con_limite(
-                "la descarga de la tabla",
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "SELECT t.id, to_jsonb(t) AS fila FROM public.{} t WHERE t.id > $1 ORDER BY t.id LIMIT {LOTE}",
-                    q(nombre)
-                )))
-                .bind(ultimo)
-                .fetch_all(&mut *tx_pg),
-            )
-            .await?;
-            if filas.is_empty() {
-                break;
-            }
-            for f in &filas {
-                let id: Uuid = f.try_get("id")?;
-                let fila: Value = f.try_get("fila")?;
-                let obj = fila.as_object().ok_or_else(|| Error::otro("fila no es un objeto"))?;
-                upsert_fila(&mut tx, t, obj).await?;
-                if (nombre == "archivos_cedulas" || nombre == "exportaciones_reportes")
-                    && let Some(llave) = obj.get("rustfs_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                        let categoria = if nombre == "archivos_cedulas" {
-                            crate::boveda::CATEGORIA_CEDULAS
-                        } else {
-                            crate::boveda::CATEGORIA_ENTREGABLES
-                        };
-                        let nombre_original = llave.rsplit('/').next().unwrap_or(llave);
-                        crate::boveda::registrar_pendiente_bajada(
-                            &mut *tx,
-                            llave,
-                            categoria,
-                            obj.get("sha256").and_then(|v| v.as_str()),
-                            nombre_original,
-                        )
-                        .await?;
-                        res.archivos_pendientes += 1;
-                    }
-                ultimo = id;
-                n += 1;
-            }
-            progreso(Avance { tabla: nombre.clone(), indice: i + 1, total_tablas: cat.orden.len(), filas: n });
-            if (filas.len() as i64) < LOTE {
-                break;
-            }
-        }
+        let descarga = descargar_tabla(
+            &mut tx,
+            &mut tx_pg,
+            t,
+            OpcionesDescargaTabla {
+                solo_faltantes: false,
+                rellenar_fechas: false,
+                registrar_archivos: true,
+            },
+            |n| {
+                progreso(Avance {
+                    tabla: nombre.clone(),
+                    indice: i + 1,
+                    total_tablas: cat.orden.len(),
+                    filas: n,
+                });
+            },
+        )
+        .await?;
+        let n = descarga.leidas;
+        res.archivos_pendientes += descarga.archivos_pendientes;
         let en_servidor: i64 = crate::remoto::con_limite(
             "contar las filas de la tabla en el servidor",
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM public.{}", q(nombre))))
@@ -220,6 +296,7 @@ pub async fn sembrar_desde_pg(
     pg: &PgPool,
     progreso: &(dyn Fn(Avance) + Send + Sync),
 ) -> Resultado<u64> {
+    let mut pg_con = crate::remoto::con_limite("conectar a la base anterior", pg.acquire()).await?;
     let mut tx = con.begin().await?;
     sqlx::query("PRAGMA defer_foreign_keys = ON").execute(&mut *tx).await?;
     marcar_bajada(&mut tx, true).await?;
@@ -227,49 +304,30 @@ pub async fn sembrar_desde_pg(
     let mut total: u64 = 0;
     for (i, nombre) in cat.orden.iter().enumerate() {
         let t = cat.tabla(nombre).unwrap();
-        let regclass = format!("public.{}", q(nombre));
-        let existe: bool = crate::remoto::con_limite(
-            "revisar las tablas de la base anterior",
-            sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL").bind(regclass).fetch_one(pg),
-        )
-        .await?;
-        if !existe {
+        if !existe_tabla_remota(&mut pg_con, nombre).await? {
             log::warn!("La base anterior no tiene la tabla {nombre}; se omite.");
             continue;
         }
-        let mut ultimo = Uuid::nil();
-        let mut n: u64 = 0;
-        loop {
-            let filas = crate::remoto::con_limite(
-                "la lectura de la base anterior",
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "SELECT t.id, to_jsonb(t) AS fila FROM public.{} t WHERE t.id > $1 ORDER BY t.id LIMIT {LOTE}",
-                    q(nombre)
-                )))
-                .bind(ultimo)
-                .fetch_all(pg),
-            )
-            .await?;
-            if filas.is_empty() {
-                break;
-            }
-            for f in &filas {
-                let id: Uuid = f.try_get("id")?;
-                let fila: Value = f.try_get("fila")?;
-                let Value::Object(mut obj) = fila else {
-                    return Err(Error::otro("fila no es un objeto"));
-                };
-                rellenar_fechas(t, &mut obj);
-                upsert_fila(&mut tx, t, &obj).await?;
-                ultimo = id;
-                n += 1;
-            }
-            progreso(Avance { tabla: nombre.clone(), indice: i + 1, total_tablas: cat.orden.len(), filas: n });
-            if (filas.len() as i64) < LOTE {
-                break;
-            }
-        }
-        total += n;
+        let descarga = descargar_tabla(
+            &mut tx,
+            &mut pg_con,
+            t,
+            OpcionesDescargaTabla {
+                solo_faltantes: false,
+                rellenar_fechas: true,
+                registrar_archivos: false,
+            },
+            |n| {
+                progreso(Avance {
+                    tabla: nombre.clone(),
+                    indice: i + 1,
+                    total_tablas: cat.orden.len(),
+                    filas: n,
+                });
+            },
+        )
+        .await?;
+        total += descarga.leidas;
     }
     marcar_bajada(&mut tx, false).await?;
     tx.commit().await?;
