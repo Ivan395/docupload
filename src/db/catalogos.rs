@@ -126,6 +126,8 @@ pub fn estado_empleado_efectivo(e: &EmpleadoItem) -> (bool, String) {
             (false, etiqueta)
         }
         Some(true) => (true, "Activo".to_string()),
+        // Sin altas ni bajas en las cédulas, pero con obra en su último mes: sí tiene cédula.
+        None if e.esta_activo && !e.ultima_obra.is_empty() => (true, "Activo".to_string()),
         None if e.esta_activo => (true, "Activo (sin cédula)".to_string()),
         None => (false, "Baja (sin cédula)".to_string()),
     }
@@ -1427,6 +1429,13 @@ mod tests {
             estado_empleado_efectivo(&emp_estado(false, false, Some(true), None)),
             (true, "Activo".to_string())
         );
+    }
+
+    #[test]
+    fn estado_efectivo_con_obra_y_sin_movimientos_es_activo() {
+        let mut e = emp_estado(true, false, None, None);
+        e.ultima_obra = "C0000001".to_string();
+        assert_eq!(estado_empleado_efectivo(&e), (true, "Activo".to_string()));
     }
 
     #[test]

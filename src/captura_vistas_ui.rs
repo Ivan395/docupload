@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 15] = [
+const ESCENAS: [Escena; 17] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -86,6 +86,8 @@ const ESCENAS: [Escena; 15] = [
     Escena { nombre: "papel_trabajo", vista: 9, preparar: escena_papel_trabajo },
     Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
+    Escena { nombre: "cedulas_detalle", vista: 6, preparar: escena_cedulas_detalle },
+    Escena { nombre: "cedulas_omitidos", vista: 6, preparar: escena_cedulas_omitidos },
 ];
 
 /// Empleados falsos de la asignación por empleado (25) y de las filas con discrepancia.
@@ -514,6 +516,58 @@ fn escena_papel_trabajo(a: &AppData) {
     a.set_papel_trabajo_otras_percepciones_str("$975.80".into());
     a.set_papel_trabajo_avisos(lista(&["Las nóminas cubren 300 días y las cédulas 321: revisa los faltantes antes de usar la base omitida."]));
     a.set_papel_trabajo_mostrar(true);
+}
+
+/// Resumen de cédulas con nombres de largos distintos: las columnas deben quedar bajo su encabezado.
+fn escena_cedulas_detalle(a: &AppData) {
+    a.set_show_cedulas_duplicate_modal(false);
+    let filas: Vec<CedulaDetalleRow> = (0..12)
+        .map(|i| CedulaDetalleRow {
+            idx: i as i32,
+            reg_num_str: format!("{:04}", i + 1).into(),
+            mes_anio: "09 / 2026".into(),
+            registro_patronal: "A4455667788".into(),
+            registro_obra: if i % 2 == 0 { "SIN REGISTRO DE OBRA".into() } else { "C1229500".into() },
+            nss: "52017898700".into(),
+            rfc_curp: "XAXX010101000 / XAXX010101HNEXXXA4".into(),
+            nombre_trabajador: NOMBRES_EMPLEADOS[i].into(),
+            dias: 30,
+            sdi_str: "$330.57".into(),
+            cuota_patronal_str: "$1533.36".into(),
+            cuota_obrera_str: "$97.96".into(),
+            total_str: "$1631.32".into(),
+        })
+        .collect();
+    a.set_cedulas_detalle_list(ModelRc::new(VecModel::from(filas)));
+    let sumas: Vec<CedulaSumatoriaRow> = (0..6)
+        .map(|i| CedulaSumatoriaRow {
+            registro_patronal: "A4455667788".into(),
+            razon_social: if i % 2 == 0 { "CONSTRUCTORA DEMO SA DE CV".into() } else { "CONSTRUCTORA DEMO DEL NORTE SA DE CV".into() },
+            anio: "2026".into(),
+            mes: "SEPTIEMBRE".into(),
+            registro_obra: "SIN REGISTRO DE OBRA".into(),
+            trabajadores_count: 2,
+            total_dias: 60,
+            cuota_patronal_str: "$3,066.72".into(),
+            cuota_obrera_str: "$195.92".into(),
+            total_liquidacion_str: "$3,262.64".into(),
+        })
+        .collect();
+    a.set_cedulas_sumatorias_list(ModelRc::new(VecModel::from(sumas)));
+    a.set_cedulas_periodo_rango_str("SEP 2024 – SEP 2026".into());
+    a.set_cedulas_periodo_sub_str("Meses con cédula: 14".into());
+    a.set_cedulas_mensuales_count(14);
+    a.set_cedulas_view_state(2);
+}
+
+/// Archivos omitidos al cargar cédulas: cada renglón se lee completo desde el principio.
+fn escena_cedulas_omitidos(a: &AppData) {
+    let lineas: Vec<String> = (1..=9)
+        .map(|m| format!("{m:02}.26 empresa cedula oportuno obr-pat_gbl.pdf: ya estaba cargado como '{m:02}.26 empresa cedula oportuno cuotas obr-pat.pdf'"))
+        .chain(["resumen de liquidacion.pdf: no es una cédula mensual con trabajadores, no se cargó".to_string()])
+        .collect();
+    a.set_cedulas_duplicate_files_msg(lineas.join("\n").into());
+    a.set_show_cedulas_duplicate_modal(true);
 }
 
 fn escena_asistente_previa(a: &AppData) {
@@ -1130,6 +1184,8 @@ fn captura_vistas() {
             }
         });
     }
+    // Sin ventanas abiertas, F2–F10 y Ctrl+K deben responder: una bandera que nazca en true los apagaría siempre.
+    assert!(win.get_atajos_activos(), "los atajos están apagados sin ninguna ventana abierta");
     win.show().expect("no se pudo mostrar la ventana");
 
     let pasos = Rc::new(pasos());

@@ -1948,7 +1948,6 @@ fn update_cedulas_audit_view_ui(ui: &MainWindow, state: &mut CedulasViewState) {
     app_data.set_cedulas_periodo_rango_str(audit.periodo_rango_str.clone().into());
     app_data.set_cedulas_periodo_sub_str(audit.periodo_sub_str.clone().into());
     app_data.set_cedulas_mensuales_count(audit.mensuales_count as i32);
-    app_data.set_cedulas_bimestrales_count(audit.bimestrales_count as i32);
 
     // 4. SBC promedio ponderado
     app_data.set_cedulas_sbc_promedio_str(audit.sbc_promedio_str.clone().into());
@@ -2068,7 +2067,6 @@ fn reset_cedulas_ui_to_state_zero(ui: &MainWindow, session: &mut CedulasViewStat
     app_data.set_cedulas_periodo_rango_str("N/D".into());
     app_data.set_cedulas_periodo_sub_str("".into());
     app_data.set_cedulas_mensuales_count(0);
-    app_data.set_cedulas_bimestrales_count(0);
     app_data.set_cedulas_sbc_promedio_str("$0.00 MXN / día".into());
     app_data.set_cedulas_sbc_sub_str("".into());
     app_data.set_cedulas_sbc_min_str("$0.00".into());
@@ -2328,6 +2326,10 @@ fn handle_cedulas_upload_and_inspect(
                     &format!("Trash/{}", orig_display),
                     &data,
                 );
+                omitidos.push(format!(
+                    "{}: no es una cédula mensual con trabajadores, no se cargó",
+                    orig_display
+                ));
                 continue;
             }
 
@@ -2576,7 +2578,9 @@ fn handle_cedulas_upload_and_inspect(
                 }
 
                 if !hay_nuevos {
-                    // Todos los archivos eran idénticos o inválidos: no hay nada que procesar
+                    // Todos los archivos eran idénticos o inválidos: no hay nada que procesar.
+                    // Se vuelve al resumen de lo ya cargado en lugar de dejar la pantalla vacía.
+                    ui.global::<AppLogic>().invoke_open_resumen_cedulas_from_obras();
                     app_data.set_cedulas_view_is_processing(false);
                     app_data.set_is_processing(false);
                     app_data.set_cedulas_view_progress_fraction(0.0);
@@ -6379,7 +6383,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 app_data.set_obra_form_superficie("".into());
                 app_data.set_obra_form_monto("".into());
                 app_data.set_obra_form_monto_preview("".into());
-                app_data.set_obra_form_delegacion(app_data.get_selected_rp_delegacion());
+                app_data.set_obra_form_delegacion(
+                    crate::db::entregables::normalizar_delegacion(
+                        &app_data.get_selected_rp_delegacion(),
+                        &app_data.get_selected_rp_subdelegacion(),
+                    )
+                    .into(),
+                );
                 app_data.set_obra_form_subdelegacion(app_data.get_selected_rp_subdelegacion());
                 app_data.set_show_obra_modal(true);
             }
@@ -8939,16 +8949,15 @@ mod tests_ui {
             empleados_obras_fuera_count: 12,
             archivos_cliente_invalido_count: 0,
             sin_obras_revision_warning: false,
-            periodo_rango_str: String::new().into(),
-            periodo_sub_str: String::new().into(),
+            periodo_rango_str: String::new(),
+            periodo_sub_str: String::new(),
             mensuales_count: 21,
-            bimestrales_count: 5,
             sbc_promedio_str: "$584.20 MXN / día".into(),
-            sbc_sub_str: String::new().into(),
+            sbc_sub_str: String::new(),
             sbc_min_str: "Mínimo: $248.93".into(),
             sbc_max_str: "Máximo: $2,593.50".into(),
             ramas_rt_str: "RT: 7.588%".into(),
-            ramas_sub_str: String::new().into(),
+            ramas_sub_str: String::new(),
             detalle_rows: Vec::new(),
             sumatorias_rows: Vec::new(),
             gran_total_trabajadores: 342,

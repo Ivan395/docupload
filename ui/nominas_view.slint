@@ -336,7 +336,7 @@ export component NominasView inherits Rectangle {
             KpiCard { label: "TRABAJADORES"; value: AppData.nominas_kpi_empleados_str; accent: #2563eb; }
             KpiCard { label: "DÍAS EN OBRA (DE PAGADOS)"; value: AppData.nominas_kpi_dias_pagados_str; accent: #0891b2; }
             KpiCard { label: "DÍAS CÉDULA"; value: AppData.nominas_kpi_dias_cedula_str; accent: #7c3aed; }
-            KpiCard { label: "DIFERENCIA"; value: AppData.nominas_kpi_dias_delta_str; accent: #c2410c; }
+            KpiCard { label: "DIFERENCIA"; value: AppData.nominas_kpi_dias_delta_str; accent: AppData.nominas_kpi_dias_delta_str == "OK" ? #15803d : #c2410c; }
             KpiCard { label: "TOTAL PERCEPCIONES"; value: AppData.nominas_kpi_percepciones_str; accent: #15803d; }
         }
 
@@ -393,7 +393,7 @@ export component NominasView inherits Rectangle {
 
                 VerticalLayout {
                     spacing: 1px;
-                    Text { text: "Periodo"; font-size: 9.5px; color: #94a3b8; font-weight: 600; visible: root.narrow; }
+                    Text { text: "Periodo"; font-size: 9.5px; color: #94a3b8; font-weight: 600; }
                     ComboBox {
                         width: root.narrow ? 170px : 130px;
                         height: 30px;
@@ -405,9 +405,9 @@ export component NominasView inherits Rectangle {
 
                 VerticalLayout {
                     spacing: 1px;
-                    Text { text: "Año"; font-size: 9.5px; color: #94a3b8; font-weight: 600; visible: root.narrow; }
+                    Text { text: "Año"; font-size: 9.5px; color: #94a3b8; font-weight: 600; }
                     ComboBox {
-                        width: 95px;
+                        width: root.narrow ? 130px : 120px;
                         height: 30px;
                         model: AppData.nominas_anio_options;
                         current-index <=> AppData.nominas_filter_anio_idx;
@@ -427,10 +427,10 @@ export component NominasView inherits Rectangle {
                     }
                 }
 
-                Rectangle {
+                // Con visible: false seguía ocupando su lugar y empujaba el último botón fuera de la tarjeta
+                if root.narrow : Rectangle {
                     height: 34px;
                     width: 150px;
-                    visible: root.narrow;
                     border-radius: 6px;
                     background: AppData.nominas_only_sin_cedula ? #fef3c7 : #f8fafc;
                     border-width: 1px;
@@ -536,9 +536,9 @@ export component NominasView inherits Rectangle {
                                 // coinciden 1:1 con las de las
                                 // filas, en el mismo orden.
                                 Text { width: 34px; text: "#"; font-size: 12px; font-weight: 700; color: #64748b; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { width: 108px; text: "Periodo"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
+                                Text { width: 140px; text: "Periodo"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
                                 Text { width: 46px; text: "Sem."; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { width: 170px; text: "Trabajador"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
+                                Text { width: 230px; text: "Trabajador"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
                                 Text { width: 92px; text: "NSS"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
                                 Text { width: 128px; text: "RFC / CURP"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
                                 Text { width: 88px; text: "F. Inicio"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: center; vertical-alignment: center; }
@@ -559,9 +559,11 @@ export component NominasView inherits Rectangle {
                                     color: #7c3aed;
                                     horizontal-alignment: right;
                                     vertical-alignment: center;
+                                    wrap: word-wrap;
                                     overflow: elide;
                                 }
 
+                                Rectangle { width: 10px; }
                                 Text { width: 110px; text: "Percepciones"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: right; vertical-alignment: center; }
                                 Text { width: 80px; text: "Gravado"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: right; vertical-alignment: center; }
                                 Text { width: 80px; text: "Exento"; font-size: 11px; font-weight: 700; color: #475569; horizontal-alignment: right; vertical-alignment: center; }
@@ -621,9 +623,9 @@ export component NominasView inherits Rectangle {
                                 spacing: 0px;
 
                                 Text { width: 34px; text: item.idx; font-size: 11px; color: #94a3b8; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { width: 108px; text: item.periodo_str; font-size: 12px; font-weight: 700; color: #0f172a; vertical-alignment: center; overflow: elide; }
+                                Text { width: 140px; text: item.periodo_str; font-size: 12px; font-weight: 700; color: #0f172a; vertical-alignment: center; overflow: elide; }
                                 Text { width: 46px; text: item.semana_fiscal_str; font-size: 11px; font-weight: 700; color: #7c3aed; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { width: 170px; text: item.nombre_trabajador; font-size: 12px; font-weight: 600; color: #0f172a; vertical-alignment: center; overflow: elide; }
+                                Text { width: 230px; text: item.nombre_trabajador; font-size: 12px; font-weight: 600; color: #0f172a; vertical-alignment: center; wrap: word-wrap; overflow: elide; }
                                 Text { width: 92px; text: item.nss; font-size: 11px; font-family: "Noto Sans Mono"; color: #334155; vertical-alignment: center; overflow: elide; }
                                 Text { width: 128px; text: item.rfc_curp; font-size: 10.5px; font-family: "Noto Sans Mono"; color: #475569; vertical-alignment: center; overflow: elide; }
                                 Text { width: 88px; text: item.fecha_inicial_pago_str; font-size: 11px; color: #334155; horizontal-alignment: center; vertical-alignment: center; }
@@ -709,6 +711,7 @@ export component NominasView inherits Rectangle {
                                     overflow: elide;
                                 }
 
+                                Rectangle { width: 10px; }
                                 // Percepciones: clic abre el detalle.
                                 Rectangle {
                                     width: 110px;
@@ -2095,6 +2098,7 @@ export component NominasView inherits Rectangle {
 
                 // Parámetros editables
                 Rectangle {
+                    vertical-stretch: 0;
                     background: #f8fafc;
                     border-radius: 8px;
                     border-width: 1px;

@@ -117,7 +117,6 @@ export component MainWindow inherits Window {
             || AppData.show_reporte_emp_modal
             || AppData.show_reporte_select_obras_modal
             || AppData.show_reporte_export_sua_modal
-            || AppData.show_reporte_totales_por_mes
             || AppData.show_carga_adv_modal
             || AppData.show_duplicados_modal
             || AppData.show_colaboracion_modal
@@ -133,7 +132,7 @@ export component MainWindow inherits Window {
             || AppData.papel_trabajo_mostrar
             || AppData.show_system_error_modal;
     // Los atajos tampoco actúan con una operación en curso
-    property <bool> atajos_activos: !root.modal_abierto && !AppData.operacion_en_curso;
+    out property <bool> atajos_activos: !root.modal_abierto && !AppData.operacion_en_curso;
     // Al cerrar un modal, el foco vuelve a la capa de atajos para que F2..F10 sigan funcionando
     changed modal_abierto => {
         if (!root.modal_abierto) { atajos.focus(); }
@@ -560,7 +559,7 @@ export component MainWindow inherits Window {
                             step-color-bg: #ccfbf1;
                             step-color-fg: #0f766e;
                             title: "Cédulas de Determinación de Cuotas";
-                            subtitle: "Cédulas generadas por el SUA en formato PDF (mensuales/bimestrales).";
+                            subtitle: "Cédulas mensuales del SUA o EMA en PDF. Las bimestrales no se cargan.";
                             drop-icon: "📥";
                             drop-icon-bg: #ccfbf1;
                             drop-icon-fg: #0f766e;

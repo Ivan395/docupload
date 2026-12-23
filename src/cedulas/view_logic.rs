@@ -144,7 +144,6 @@ pub struct CedulasAuditResult {
     pub periodo_rango_str: String,
     pub periodo_sub_str: String,
     pub mensuales_count: usize,
-    pub bimestrales_count: usize,
 
     // SBC Promedio Ponderado
     pub sbc_promedio_str: String,
@@ -1215,8 +1214,8 @@ pub fn build_cedulas_audit_from_businesses(
     let mut all_sbc_values: Vec<f64> = Vec::new();
     let mut min_period_date: Option<NaiveDate> = None;
     let mut max_period_date: Option<NaiveDate> = None;
-    let mut monthly_count = 0;
-    let mut bimonthly_count = 0;
+    // Solo se cargan cédulas mensuales: se cuentan los meses distintos, no los renglones
+    let mut meses_con_cedula: std::collections::HashSet<(i32, u32)> = std::collections::HashSet::new();
 
     let mut obras_encontradas: HashSet<String> = HashSet::new();
     let mut obras_fuera_revision_set: HashSet<String> = HashSet::new();
@@ -1280,12 +1279,7 @@ pub fn build_cedulas_audit_from_businesses(
                 max_period_date = Some(period_end);
             }
 
-            // Detect monthly vs bimonthly (bimestres have 2 months or RCV)
-            if valid_m % 2 == 0 {
-                bimonthly_count += 1;
-            } else {
-                monthly_count += 1;
-            }
+            meses_con_cedula.insert((anio_num, valid_m));
 
             if emp.registro_obras.is_empty() {
                 let obra_str = "SIN REGISTRO DE OBRA".to_string();
@@ -1549,9 +1543,8 @@ pub fn build_cedulas_audit_from_businesses(
         sin_obras_revision_warning: revision_obras_registered.is_empty(),
 
         periodo_rango_str: period_str,
-        periodo_sub_str: format!("Bimestrales: {} | Mensuales: {}", bimonthly_count, monthly_count),
-        mensuales_count: monthly_count,
-        bimestrales_count: bimonthly_count,
+        periodo_sub_str: format!("Meses con cédula: {}", meses_con_cedula.len()),
+        mensuales_count: meses_con_cedula.len(),
 
         sbc_promedio_str: format!("${:.2} MXN / día", avg_sbc),
         // Solo datos calculados de los documentos cargados; sin validaciones fijas.

@@ -426,9 +426,10 @@ pub fn fetch_nominas_reporte<C: GenericClient>(
         WHERE b.fecha_periodo IS NOT NULL
         ORDER BY CAST(strftime('%Y', b.fecha_periodo) AS INTEGER) ASC,
                  CAST(strftime('%m', b.fecha_periodo) AS INTEGER) ASC,
-                 b.nss ASC,
                  b.nombre ASC,
-                 b.num_dias_pagados ASC
+                 b.nss ASC,
+                 b.fecha_inicial_pago ASC,
+                 b.fecha_final_pago ASC
         "#,
         MES = mes_es_sql("b.fecha_periodo"),
         MES_INT_RL = SQL_MES_RL_NOM,

@@ -337,10 +337,11 @@ pub fn get_clean_non_generic_rfc(rfc: &str) -> Option<String> {
 }
 
 pub fn format_curr(val: f64) -> String {
-    let is_neg = val < -0.001;
-    let abs_val = val.abs();
-    let int_part = abs_val.trunc() as u64;
-    let frac_part = ((abs_val.fract() * 100.0).round() as u64).min(99);
+    // Se redondea el importe completo en centavos: 94,511.999 es 94,512.00 y no 94,511.99.
+    let centavos = (val.abs() * 100.0).round() as u64;
+    let is_neg = val < 0.0 && centavos > 0;
+    let int_part = centavos / 100;
+    let frac_part = centavos % 100;
 
     let int_str = int_part.to_string();
     let mut formatted_int = String::new();
@@ -1407,7 +1408,7 @@ pub fn render_reporte_ui(ui: &MainWindow, state: &ReporteSessionState) {
     app_data.set_reporte_kpi_total_registros_str(format!("{} filas (100 en pág)", total_procesados).into());
 
     app_data.set_reporte_kpi_obras_count(obras_count as i32);
-    app_data.set_reporte_kpi_obras_homologadas_str(format!("{} Homologadas", obras_count).into());
+    app_data.set_reporte_kpi_obras_homologadas_str(if obras_count == 1 { "1 Homologada".to_string() } else { format!("{} Homologadas", obras_count) }.into());
 
     app_data.set_reporte_kpi_subtotal_imss_str(format_curr(total_cuotas_orig).into());
     app_data.set_reporte_kpi_prorrateado_str(format_curr(con_obra).into());
@@ -6207,6 +6208,15 @@ pub fn wire_reporte_liquidaciones_callbacks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_curr_acarrea_los_centavos_al_peso() {
+        assert_eq!(format_curr(94_511.999), "$94,512.00");
+        assert_eq!(format_curr(999.996), "$1,000.00");
+        assert_eq!(format_curr(5_829.27), "$5,829.27");
+        assert_eq!(format_curr(-1_234.5), "-$1,234.50");
+        assert_eq!(format_curr(-0.001), "$0.00");
+    }
     use super::build_rfc_curp_label;
 
     #[test]
