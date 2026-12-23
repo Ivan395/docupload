@@ -691,7 +691,7 @@ pub fn process_and_audit_cedulas(
         .map_err(|e| (e, CedulaMismatchReport::default()))?;
     let total_archivos_analizados = pdf_files.len();
 
-    let mut validos_sua = 0;
+    let mut validos_sua: usize = 0;
     let mut no_procesados = 0;
     let mut archivos_cliente_invalido_count = 0;
 
