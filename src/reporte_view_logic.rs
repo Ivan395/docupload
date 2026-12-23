@@ -2115,6 +2115,19 @@ pub fn sync_and_load_reporte_data(
         render_reporte_ui(ui, &state);
     }
 
+    // «Deshacer» siempre corresponde a la revisión que se acaba de cargar.
+    let ultimo = crate::db::bitacora_reportes::ultimo_lote_revision(&mut client, rev_uuid).unwrap_or_else(|e| {
+        log::error!("Consulta del último cambio de la revisión: {e}");
+        None
+    });
+    app_data.set_asig_puede_deshacer(ultimo.is_some());
+    app_data.set_asig_ultimo_cambio(
+        ultimo
+            .map(|(_, accion)| crate::db::bitacora_reportes::nombre_accion(&accion).to_string())
+            .unwrap_or_default()
+            .into(),
+    );
+
     // Tras renderizar, avisa a la vista (Slint) para devolver el foco a su FocusScope y que
     // los atajos sigan funcionando después de la recarga.
     let ad = ui.global::<AppData>();

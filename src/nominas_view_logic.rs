@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::{Datelike, NaiveDate};
@@ -9,8 +9,8 @@ use crate::db::nominas_reporte::{
     check_empleado_tiene_baja_periodo, create_bulk_missing_nominas, AlcanceNominas,
     create_nomina_from_template, export_reporte_nominas_to_excel,
     fetch_conceptos_nomina_detalle, fetch_nominas_faltantes, fetch_nominas_reporte,
-    fetch_percepcion_conceptos, fetch_percepciones_nomina, fetch_percepciones_por_nomina,
-    fetch_totales_dias_cedula_por_registro_patronal, summarize_nominas,
+    fetch_percepciones_nomina, fetch_percepciones_por_nomina,
+    fetch_totales_dias_cedula_por_registro_patronal, month_name_es, month_num_from_es, summarize_nominas,
     update_dias_y_conceptos_nomina, NominaConceptoEditableDb, NominaFaltanteCreateRequest,
     NominaFaltanteDb, NominaReporteRowDb, RegistroPatronalTotalDb,
 };
@@ -176,51 +176,74 @@ pub fn build_rfc_curp(rfc: &str, curp: &str) -> String {
 /// conjunto completo, no sobre las filas filtradas, para que el número no cambie
 /// al aplicar un filtro y sirva como referencia estable de comparación.
 fn build_dias_por_empleado(rows: &[NominaReporteRowDb]) -> HashMap<Uuid, Vec<(String, i32, f64, f64)>> {
-    let mut map: HashMap<Uuid, Vec<(String, i32, f64, f64)>> = HashMap::new();
+    // (trabajador) -> (año, mes) -> (días de nómina en la obra, días de cédula del mes)
+    let mut acumulado: HashMap<Uuid, BTreeMap<(i32, u32), (f64, f64)>> = HashMap::new();
     for r in rows {
-        let periodo = format!("{} / {}", r.mes_periodo, r.anio_periodo);
-        let entry = map.entry(r.id_empleado).or_default();
-        match entry.iter_mut().find(|(p, _, _, _)| *p == periodo) {
-            Some(slot) => {
-                slot.2 += r.num_dias_pagados;
-                slot.3 += r.dias_cedula;
-            }
-            None => entry.push((periodo, r.anio_periodo, r.num_dias_pagados, r.dias_cedula)),
+        let meses = acumulado.entry(r.id_empleado).or_default();
+        for (mes, dias) in r.dias_comparables() {
+            meses.entry(mes).or_default().0 += dias;
         }
+        // La cédula es del mes completo: se toma una vez, no una por recibo.
+        let cedula = &mut meses.entry(mes_de(r)).or_default().1;
+        *cedula = cedula.max(r.dias_cedula);
     }
-    // De más antiguo a más reciente, para que el desglose se lea como línea de
-    // tiempo. El año desempata; dentro del mismo año el nombre del mes ordena.
-    for v in map.values_mut() {
-        v.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    }
-    map
+    acumulado
+        .into_iter()
+        .map(|(emp, meses)| {
+            let v = meses
+                .into_iter()
+                .map(|((anio, mes), (nomina, cedula))| {
+                    (format!("{} / {}", month_name_es(mes), anio), anio, nomina, cedula)
+                })
+                .collect();
+            (emp, v)
+        })
+        .collect()
 }
 
-/// Totales de días por mes para la fila de resumen del pie de la tabla.
+/// (año, mes) del periodo del recibo.
+fn mes_de(r: &NominaReporteRowDb) -> (i32, u32) {
+    (r.anio_periodo, month_num_from_es(&r.mes_periodo))
+}
+
+/// Diferencia del MES del recibo (días de nómina en la obra − días de cédula); `None` si no hay cédula.
+fn diferencia_del_mes(
+    dias_por_empleado: &HashMap<Uuid, Vec<(String, i32, f64, f64)>>,
+    r: &NominaReporteRowDb,
+) -> Option<f64> {
+    if r.dias_cedula <= 0.0 {
+        return None;
+    }
+    let periodo = format!("{} / {}", r.mes_periodo, r.anio_periodo);
+    let nomina = dias_por_empleado
+        .get(&r.id_empleado)
+        .and_then(|v| v.iter().find(|(p, ..)| *p == periodo))
+        .map_or(r.num_dias_pagados, |(_, _, n, _)| *n);
+    Some(nomina - r.dias_cedula)
+}
+
+/// Totales por mes para la fila de resumen del pie de la tabla, en orden de calendario.
 fn build_mes_totals(rows: &[NominaReporteRowDb]) -> Vec<NominaMesTotalItem> {
-    let mut acc: HashMap<String, (i32, f64, f64, f64)> = HashMap::new();
+    let mut acc: BTreeMap<(i32, u32), (i32, f64, f64, f64)> = BTreeMap::new();
+    let mut contados: HashSet<(Uuid, (i32, u32))> = HashSet::new();
     for r in rows {
-        let key = format!("{:04}|{}", r.anio_periodo, r.mes_periodo);
-        let e = acc.entry(key).or_insert((0, 0.0, 0.0, 0.0));
+        for (mes, dias) in r.dias_comparables() {
+            acc.entry(mes).or_default().1 += dias;
+        }
+        let e = acc.entry(mes_de(r)).or_default();
         e.0 += 1;
-        e.1 += r.num_dias_pagados;
-        e.2 += r.dias_cedula;
+        if contados.insert((r.id_empleado, mes_de(r))) {
+            e.2 += r.dias_cedula;
+        }
         e.3 += r.total_percepciones;
     }
-    let mut v: Vec<(String, (i32, f64, f64, f64))> = acc.into_iter().collect();
-    v.sort_by(|a, b| a.0.cmp(&b.0));
-    v.into_iter()
-        .map(|(key, e)| {
-            let mut parts = key.split('|');
-            let anio: i32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-            let mes = parts.next().unwrap_or("").to_string();
-            NominaMesTotalItem {
-                periodo: format!("{} / {}", mes, anio).into(),
-                nominas: e.0,
-                dias_pagados_str: fmt_dias(e.1).into(),
-                dias_cedula_str: fmt_dias(e.2).into(),
-                percepciones_str: fmt_money(e.3).into(),
-            }
+    acc.into_iter()
+        .map(|((anio, mes), e)| NominaMesTotalItem {
+            periodo: format!("{} / {}", month_name_es(mes), anio).into(),
+            nominas: e.0,
+            dias_pagados_str: fmt_dias(e.1).into(),
+            dias_cedula_str: fmt_dias(e.2).into(),
+            percepciones_str: fmt_money(e.3).into(),
         })
         .collect()
 }
@@ -277,7 +300,7 @@ let anio_sel = if state.filter_anio_idx > 0 {
             match state.filter_dias_idx {
                 1 => {
                     // Coinciden: hay cédula y los días cuadran.
-                    if r.dias_cedula <= 0.0 || (r.num_dias_pagados - r.dias_cedula).abs() > 0.01 {
+                    if !diferencia_del_mes(&state.dias_por_empleado, r).is_some_and(|d| d.abs() <= 0.01) {
                         return false;
                     }
                 }
@@ -286,7 +309,7 @@ let anio_sel = if state.filter_anio_idx > 0 {
                     // cédula no son comparables, así que quedan fuera; tienen su
                     // propio filtro ("Sin cédula") para no mezclarse con una
                     // diferencia real.
-                    if r.dias_cedula <= 0.0 || (r.num_dias_pagados - r.dias_cedula).abs() <= 0.01 {
+                    if !diferencia_del_mes(&state.dias_por_empleado, r).is_some_and(|d| d.abs() > 0.01) {
                         return false;
                     }
                 }
@@ -334,7 +357,7 @@ pub fn render_nominas_ui(ui: &MainWindow, state: &NominasSessionState) {
         let idx = start_idx + i + 1;
         let alt = idx % 2 == 0;
 
-        let delta = r.num_dias_pagados - r.dias_cedula;
+        let delta = diferencia_del_mes(&state.dias_por_empleado, r).unwrap_or(0.0);
         let coinciden = r.dias_cedula > 0.0 && delta.abs() <= 0.01;
         let sin_cedula = r.dias_cedula <= 0.0;
 
@@ -400,6 +423,7 @@ pub fn render_nominas_ui(ui: &MainWindow, state: &NominasSessionState) {
             fecha_emision_str: fmt_fecha(r.fecha_emision_cfdi).into(),
             fecha_timbrado_str: fmt_fecha(r.fecha_timbrado).into(),
             num_dias_pagados_str: fmt_dias(r.num_dias_pagados).into(),
+            dias_obra_str: r.dias_obra.map_or("-".to_string(), fmt_dias).into(),
             dias_cedula_str: if sin_cedula {
                 "-".into()
             } else {
@@ -447,8 +471,8 @@ pub fn render_nominas_ui(ui: &MainWindow, state: &NominasSessionState) {
             .map(|h| h.as_str().into())
             .collect::<Vec<SharedString>>(),
     )));
-    // 1630px de columnas fijas + 110px por columna de percepción.
-    let min_w = 1630.0 + (state.percepcion_headers.len() as f32) * 110.0;
+    // 1708px de columnas fijas + 110px por columna de percepción.
+    let min_w = 1708.0 + (state.percepcion_headers.len() as f32) * 110.0;
     d.set_nominas_table_min_width(min_w);
 
     // Totales por registro patronal de obras creadas por el usuario
@@ -469,9 +493,11 @@ pub fn render_nominas_ui(ui: &MainWindow, state: &NominasSessionState) {
     let s = summarize_nominas(&state.filtered_rows);
     d.set_nominas_kpi_total_str(format!("{}", s.total_nominas).into());
     d.set_nominas_kpi_empleados_str(format!("{}", s.total_empleados).into());
-    d.set_nominas_kpi_dias_pagados_str(fmt_dias(s.dias_pagados).into());
+    d.set_nominas_kpi_dias_pagados_str(
+        format!("{} de {}", fmt_dias(s.dias_obra), fmt_dias(s.dias_pagados)).into(),
+    );
     d.set_nominas_kpi_dias_cedula_str(fmt_dias(s.dias_cedula).into());
-    let delta = s.dias_pagados - s.dias_cedula;
+    let delta = s.dias_obra - s.dias_cedula;
     d.set_nominas_kpi_dias_delta_str(
         if s.dias_cedula > 0.0 && delta.abs() <= 0.01 {
             "OK".to_string().into()
@@ -602,6 +628,25 @@ fn render_faltantes_ui(d: &AppData, state: &NominasSessionState) {
     d.set_nominas_faltantes_status_msg(state.faltantes_status_msg.clone().into());
 }
 
+/// Alcance de lo que se está viendo. Precedencia: cliente explícito > revisión > registro patronal > cliente de
+/// la selección > todo.
+fn alcance_de_vista(ui: &MainWindow, cliente_id: Option<Uuid>) -> AlcanceNominas {
+    if let Some(c) = cliente_id {
+        return AlcanceNominas::Cliente(c);
+    }
+    let uuid_de = |s: &SharedString| Uuid::parse_str(s.trim()).ok();
+    let app_data = ui.global::<AppData>();
+    if let Some(u) = uuid_de(&app_data.get_selected_revision_id()) {
+        AlcanceNominas::Revision(u)
+    } else if let Some(u) = uuid_de(&app_data.get_selected_rp_id()) {
+        AlcanceNominas::RegistroPatronal(u)
+    } else if let Some(u) = uuid_de(&app_data.get_selected_cliente_id()) {
+        AlcanceNominas::Cliente(u)
+    } else {
+        AlcanceNominas::Todo
+    }
+}
+
 /// Carga las nóminas desde la BD y refresca la vista.
 pub fn sync_and_load_nominas_data(
     ui: &MainWindow,
@@ -613,22 +658,7 @@ pub fn sync_and_load_nominas_data(
         .get()
         .map_err(|e| format!("Error de conexión a la base de datos: {}", e))?;
 
-    // Precedencia: cliente explícito > revisión > RP > cliente de la selección > todo.
-    let uuid_de = |s: &SharedString| Uuid::parse_str(s.trim()).ok();
-    let alcance = if let Some(c) = cliente_id {
-        AlcanceNominas::Cliente(c)
-    } else {
-        let app_data = ui.global::<AppData>();
-        if let Some(u) = uuid_de(&app_data.get_selected_revision_id()) {
-            AlcanceNominas::Revision(u)
-        } else if let Some(u) = uuid_de(&app_data.get_selected_rp_id()) {
-            AlcanceNominas::RegistroPatronal(u)
-        } else if let Some(u) = uuid_de(&app_data.get_selected_cliente_id()) {
-            AlcanceNominas::Cliente(u)
-        } else {
-            AlcanceNominas::Todo
-        }
-    };
+    let alcance = alcance_de_vista(ui, cliente_id);
 
     // Motivo por el que el reporte de nóminas de la revisión podría quedar vacío
     // (obras de usuario faltantes, sin fecha de inicio o fechas fuera del periodo de obras). Vacío si no aplica.
@@ -655,8 +685,10 @@ pub fn sync_and_load_nominas_data(
     let rows = fetch_nominas_reporte(&mut client, alcance)?;
     let totales_rp = fetch_totales_dias_cedula_por_registro_patronal(&mut client, alcance)
         .unwrap_or_default();
-    let faltantes_db = fetch_nominas_faltantes(&mut client, alcance)
-        .unwrap_or_default();
+    let faltantes_db = fetch_nominas_faltantes(&mut client, alcance, &rows).unwrap_or_else(|e| {
+        log::error!("{e}");
+        Vec::new()
+    });
 
     let mut st = session
         .lock()
@@ -669,27 +701,17 @@ pub fn sync_and_load_nominas_data(
 
     // Columnas dinámicas de percepciones: encabezados y montos
     // por concepto de cada nómina.
-    st.percepcion_headers = fetch_percepcion_conceptos(&mut client)
-        .unwrap_or_default();
-    let matrix = fetch_percepciones_por_nomina(&mut client)
-        .unwrap_or_default();
-    let headers = &st.percepcion_headers;
-    st.percepciones_por_nomina = matrix
-        .into_iter()
-        .map(|(id_nom, por_concepto)| {
-            let alineados = headers
-                .iter()
-                .map(|h| por_concepto.get(h).copied().unwrap_or(0.0))
-                .collect::<Vec<f64>>();
-            (id_nom, alineados)
-        })
-        .collect();
+    (st.percepcion_headers, st.percepciones_por_nomina) = fetch_percepciones_por_nomina(&mut client, alcance)
+        .unwrap_or_else(|e| {
+            log::error!("{e}");
+            Default::default()
+        });
 
     // Opciones de filtro, ordenadas de más reciente a más antigua.
     // El índice 0 es "Todos" para no filtrar por defecto.
-    let mut periodos: Vec<String> = st.all_rows.iter().map(|r| r.periodo_str.clone()).collect();
-    periodos.sort();
-    periodos.dedup();
+    let periodos: BTreeMap<(i32, u32), String> =
+        st.all_rows.iter().map(|r| (mes_de(r), r.periodo_str.clone())).collect();
+    let mut periodos: Vec<String> = periodos.into_values().collect();
     let total_periodos = periodos.len();
     periodos.reverse();
     periodos.insert(0, format!("Todos los periodos ({})", total_periodos));
@@ -1433,6 +1455,7 @@ pub fn wire_nominas_callbacks(
                 mes_destino,
                 anio_destino,
                 dias_modificados,
+                None,
                 Some(&custom_pairs),
             ) {
                 Ok(_) => {
@@ -1455,13 +1478,24 @@ pub fn wire_nominas_callbacks(
         let Some(ref pool) = pool_faltantes else { return };
         let Ok(mut client) = pool.get() else { return };
 
-        let items = fetch_nominas_faltantes(&mut client, AlcanceNominas::Todo).unwrap_or_default();
         let mut st = match s_faltantes.lock() {
             Ok(guard) => guard,
             Err(_) => return,
         };
+        let items = match fetch_nominas_faltantes(&mut client, alcance_de_vista(&win, None), &st.all_rows) {
+            Ok(items) => items,
+            Err(e) => {
+                log::error!("{e}");
+                crate::show_toast_message(&win, &e);
+                return;
+            }
+        };
         st.faltantes = items.into_iter().map(|f| (f, false)).collect();
-        st.faltantes_status_msg = format!("Se detectaron {} nóminas faltantes o incompletas según las cédulas de cuotas.", st.faltantes.len());
+        st.faltantes_status_msg = if st.faltantes.is_empty() {
+            "Las nóminas cubren todos los días asignados a la obra.".to_string()
+        } else {
+            format!("{} trabajador-mes con días de obra sin nómina.", st.faltantes.len())
+        };
 
         let d = win.global::<AppData>();
         render_faltantes_ui(&d, &st);
@@ -1534,12 +1568,19 @@ pub fn wire_nominas_callbacks(
                     target_mes: item.mes_periodo.clone(),
                     target_anio: item.anio_periodo,
                     target_dias: item.dias_faltantes,
+                    desde: Some(item.desde),
                 }
             } else {
+                crate::show_toast_message(&win, "El trabajador no tiene otra nómina que sirva de plantilla.");
                 return;
             };
 
-            if let Ok(count) = create_bulk_missing_nominas(&mut client, &[req]) {
+            let creadas = create_bulk_missing_nominas(&mut client, &[req]);
+            if let Err(e) = &creadas {
+                log::error!("{e}");
+                crate::show_toast_message(&win, &format!("No se creó la nómina: {e}"));
+            }
+            if let Ok(count) = creadas {
                 let mut st = match s_crear_ind.lock() {
                     Ok(guard) => guard,
                     Err(_) => return,
@@ -1588,15 +1629,22 @@ pub fn wire_nominas_callbacks(
                         target_mes: f.mes_periodo,
                         target_anio: f.anio_periodo,
                         target_dias: f.dias_faltantes,
+                        desde: Some(f.desde),
                     })
                 })
                 .collect();
 
             if requests.is_empty() {
+                crate::show_toast_message(&win, "Ninguna de las seleccionadas tiene otra nómina que sirva de plantilla.");
                 return;
             }
 
-            if let Ok(count) = create_bulk_missing_nominas(&mut client, &requests) {
+            let creadas = create_bulk_missing_nominas(&mut client, &requests);
+            if let Err(e) = &creadas {
+                log::error!("{e}");
+                crate::show_toast_message(&win, &format!("No se crearon las nóminas: {e}"));
+            }
+            if let Ok(count) = creadas {
                 let mut st = match s_crear_mas.lock() {
                     Ok(guard) => guard,
                     Err(_) => return,
@@ -1692,6 +1740,8 @@ mod tests {
             fecha_timbrado: None,
             num_dias_pagados: dias_nom,
             dias_cedula: dias_ced,
+            dias_obra: None,
+            dias_obra_por_mes: Default::default(),
             total_sueldos: 5000.0,
             total_gravado: 0.0,
             total_exento: 0.0,

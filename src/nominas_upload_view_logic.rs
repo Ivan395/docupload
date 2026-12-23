@@ -774,6 +774,7 @@ pub fn load_nominas_upload_stats(
             fecha_inicio_rel_str: crate::nominas_view_logic::fmt_fecha(r.fecha_inicio_relacion_laboral).into(),
             fecha_emision_str: crate::nominas_view_logic::fmt_fecha(r.fecha_emision_cfdi).into(),
             fecha_timbrado_str: crate::nominas_view_logic::fmt_fecha(r.fecha_timbrado).into(),
+            dias_obra_str: "-".into(),
             num_dias_pagados_str: crate::nominas_view_logic::fmt_dias(r.num_dias_pagados).into(),
             dias_cedula_str: if r.dias_cedula > 0.0 {
                 crate::nominas_view_logic::fmt_dias(r.dias_cedula).into()
@@ -2207,6 +2208,8 @@ mod tests {
             fecha_timbrado: None,
             num_dias_pagados: 15.0,
             dias_cedula: 15.0,
+            dias_obra: None,
+            dias_obra_por_mes: Default::default(),
             total_sueldos: 5000.0,
             total_gravado: 5000.0,
             total_exento: 0.0,

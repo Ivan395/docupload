@@ -98,7 +98,7 @@ pub fn compute_guarderias_kpis(
     result
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ReporteLiquidacionRowDb {
     pub id_reporte_liq: Uuid,
     pub id_parent_reporte_liq: Uuid,
@@ -4004,10 +4004,10 @@ fn format_month_total_label(periodo_key: &str, sample_row: Option<&ReporteLiquid
                 9 => "sep", 10 => "oct", 11 => "nov", 12 => "dic",
                 _ => "mes",
             };
-            return (format!("TOTAL {} {} zzz", full_m, y), format!("{}-{:02}", short_m, y % 100));
+            return (format!("TOTAL {} {}", full_m, y), format!("{}-{:02}", short_m, y % 100));
         }
     }
-    (format!("TOTAL {} zzz", periodo_key), periodo_key.to_string())
+    (format!("TOTAL {}", periodo_key), periodo_key.to_string())
 }
 
 /// Genera la exportación en Excel (.xlsx) con el formato profesional de la vista

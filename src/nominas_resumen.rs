@@ -518,6 +518,8 @@ pub(crate) mod tests {
             fecha_timbrado: None,
             num_dias_pagados: dias,
             dias_cedula: 0.0,
+            dias_obra: None,
+            dias_obra_por_mes: Default::default(),
             total_sueldos: 0.0,
             total_gravado: 0.0,
             total_exento: 0.0,
