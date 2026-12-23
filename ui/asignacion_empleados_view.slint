@@ -133,7 +133,8 @@ component AsigDias inherits Rectangle {
         value: root.dias;
         edited(v) => {
             root.pendiente = v;
-            espera.restart();
+            // restart() no hace nada si el temporizador nunca se inició
+            if espera.running { espera.restart(); } else { espera.start(); }
         }
         changed has-focus => {
             if !self.has-focus && espera.running { root.guardar(); }

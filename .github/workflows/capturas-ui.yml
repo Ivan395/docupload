@@ -63,6 +63,13 @@ jobs:
           _CL_: /MT
         run: cargo test --release --bin docu_ffacd captura_vistas_ui::captura_vistas -- --ignored --nocapture
 
+      # Escribe en la ventana real: días de obra completos y atajos vivos al cambiar de vista
+      - name: Probar el teclado
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+          _CL_: /MT
+        run: cargo test --release --bin docu_ffacd captura_vistas_ui::teclado -- --ignored --nocapture
+
       - name: Subir las capturas
         if: always()
         uses: actions/upload-artifact@v4

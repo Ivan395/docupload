@@ -448,6 +448,28 @@ fn llenar_resumen_nominas(a: &AppData) {
     let pestana = std::env::var("CAPTURA_PESTANA_NOMINAS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     a.set_nominas_resumen_pestana(pestana);
     a.set_nominas_view_state(2);
+    // Detalle: el mes más largo y un nombre largo, para ver que nada se corta.
+    let detalle: Vec<NominaRow> = (0..12)
+        .map(|i| NominaRow {
+            idx: i + 1,
+            nombre_trabajador: if i % 4 == 0 {
+                "MARÍA GUADALUPE DE LOS ÁNGELES HERNÁNDEZ DE LA CRUZ".into()
+            } else {
+                "HERNÁNDEZ RUIZ JOSÉ LUIS".into()
+            },
+            rfc_curp: "HERJ780304KL1\nHERJ780304HDFRZS05".into(),
+            periodo_str: "SEPTIEMBRE / 2026".into(),
+            num_dias_pagados_str: "7".into(),
+            total_percepciones_str: "$12,205.28".into(),
+            row_bg_color: slint::Color::from_rgb_u8(255, 255, 255),
+            ..Default::default()
+        })
+        .collect();
+    a.set_nominas_view_detalle_total_count(212);
+    a.set_nominas_view_detalle_page_start_row(1);
+    a.set_nominas_view_detalle_page_end_row(100);
+    a.set_nominas_view_detalle_page_total(3);
+    a.set_nominas_view_detalle_list(ModelRc::new(VecModel::from(detalle)));
 }
 
 // ─── Escenas: estado previo a cada captura ───────────────────────────────────
@@ -1285,4 +1307,93 @@ fn captura_vistas() {
     drop(timer);
     println!("Capturas en {}: {}", dir.display(), pngs.borrow().len());
     assert_eq!(pngs.borrow().len(), pasos.len());
+}
+
+/// Envía una tecla (pulsar y soltar) a la ventana, con Ctrl si se pide.
+fn pulsar(win: &MainWindow, texto: impl Into<SharedString>, ctrl: bool) {
+    use slint::platform::{Key, WindowEvent};
+    let texto = texto.into();
+    let control: SharedString = Key::Control.into();
+    if ctrl {
+        win.window().dispatch_event(WindowEvent::KeyPressed { text: control.clone() });
+    }
+    win.window().dispatch_event(WindowEvent::KeyPressed { text: texto.clone() });
+    win.window().dispatch_event(WindowEvent::KeyReleased { text: texto });
+    if ctrl {
+        win.window().dispatch_event(WindowEvent::KeyReleased { text: control });
+    }
+}
+
+/// Teclado de punta a punta sobre la ventana real:
+/// 1. Escribir "13" en los días de una obra guarda 13 una sola vez (guardaba el 1 de la primera tecla).
+/// 2. Los atajos siguen vivos aunque el campo que tenía el foco desaparezca al cambiar de vista.
+#[test]
+#[ignore]
+fn teclado_dias_y_atajos() {
+    use slint::platform::Key;
+    const MAX_TABULADORES: usize = 40;
+
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
+    llenar_datos(&win);
+    let a = win.global::<AppData>();
+    escena_asig_discrepancias(&a);
+    let mut celda = celda_asig(EMP_SEL, 0);
+    let chips: Vec<AsigObraChip> = slint::Model::iter(&celda.obras)
+        .take(1)
+        .map(|c| AsigObraChip { dias: 2, tope: 30, ..c })
+        .collect();
+    assert_eq!(chips.len(), 1, "la escena necesita un mes con obra");
+    celda.obras = ModelRc::new(VecModel::from(chips));
+    a.set_asig_detalle(ModelRc::new(VecModel::from(vec![celda])));
+    a.set_current_view(7);
+
+    let dias = Rc::new(RefCell::new(Vec::<i32>::new()));
+    let vistas = Rc::new(RefCell::new(Vec::<i32>::new()));
+    {
+        let dias = dias.clone();
+        win.global::<AppLogic>().on_asig_cambiar_dias(move |_, _, d| dias.borrow_mut().push(d));
+        let vistas = vistas.clone();
+        win.global::<AppLogic>().on_navigate_view(move |v| vistas.borrow_mut().push(v));
+    }
+    win.show().expect("no se pudo mostrar la ventana");
+
+    // Un paso cada 800 ms: más que la espera del campo (700 ms), para que cada intento termine antes del siguiente.
+    let timer = slint::Timer::default();
+    let (w, d) = (win.as_weak(), dias.clone());
+    let paso = Cell::new(0usize);
+    let fase = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(800), move || {
+        let Some(win) = w.upgrade() else { return };
+        match fase.get() {
+            0 if d.borrow().is_empty() && paso.get() < MAX_TABULADORES => {
+                paso.set(paso.get() + 1);
+                pulsar(&win, Key::Tab, false);
+                pulsar(&win, "a", true);
+                pulsar(&win, "1", false);
+                pulsar(&win, "3", false);
+            }
+            0 => {
+                // El buscador de Revisiones toma el foco y desaparece con su vista
+                win.global::<AppData>().set_current_view(3);
+                fase.set(1);
+            }
+            1 => {
+                pulsar(&win, "k", true);
+                win.global::<AppData>().set_current_view(2);
+                fase.set(2);
+            }
+            2 => {
+                pulsar(&win, Key::F2, false);
+                fase.set(3);
+            }
+            _ => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+    assert_eq!(*dias.borrow(), vec![13], "los días deben guardarse completos y una sola vez");
+    assert_eq!(*vistas.borrow(), vec![1], "F2 debe responder después de cambiar de vista");
 }

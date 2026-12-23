@@ -726,7 +726,7 @@ pub fn sync_and_load_nominas_data(
     anios.dedup();
     let total_anios = anios.len();
     anios.reverse();
-    anios.insert(0, format!("Todos los años ({})", total_anios));
+    anios.insert(0, format!("Todos ({})", total_anios));
     st.anio_options = anios;
 
     st.filter_periodo_idx = 0;
@@ -1777,7 +1777,7 @@ st.all_rows = filas;
     st.periodo_options
         .insert(0, format!("Todos los periodos ({})", st.periodo_options.len()));
     st.anio_options
-        .insert(0, format!("Todos los años ({})", st.anio_options.len()));
+        .insert(0, format!("Todos ({})", st.anio_options.len()));
     st
 }
 
