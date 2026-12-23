@@ -4,6 +4,7 @@
 //!   servidor (`scripts/servidor/generar_esquema_sqlite.py`): mismas tablas, columnas y UUID.
 //! - `migraciones/0002_sync_local.sql`: cola de salida, versiones por campo, reloj y `vault_objects`.
 //! - `migraciones/0003_reglas_locales.sql`: lo que hacían los disparadores BEFORE de PostgreSQL (7.4).
+//! - `migraciones/0005_diccionario.sql`: tabla `diccionario_datos` con la explicación de cada objeto.
 //! - `migraciones/0004_permisos_locales.sql`: solo lectura de las revisiones ajenas sin permiso vigente (9.3).
 //!
 //! Todo el SQL es idempotente: subir [`VERSION_ESQUEMA`] lo reaplica completo en las bases ya creadas.
@@ -43,6 +44,8 @@ pub const SQL_SYNC: &str = include_str!("../migraciones/0002_sync_local.sql");
 pub const SQL_REGLAS: &str = include_str!("../migraciones/0003_reglas_locales.sql");
 /// Solo lectura de las revisiones ajenas sin permiso vigente (9.3). Desde el esquema 2.
 pub const SQL_PERMISOS: &str = include_str!("../migraciones/0004_permisos_locales.sql");
+/// Explicación de cada tabla, columna, llave, índice y disparador (SQLite no tiene `COMMENT ON`).
+pub const SQL_DICCIONARIO: &str = include_str!("../migraciones/0005_diccionario.sql");
 const CATALOGO_JSON: &str = include_str!("../migraciones/tablas.json");
 
 /// Columnas que no viajan en los `UPDATE` capturados (las mantiene cada lado).
@@ -275,6 +278,7 @@ pub async fn aplicar_esquema(con: &mut SqliteConnection, dispositivo: &uuid::Uui
     for t in &catalogo().tablas {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql_disparadores(t))).execute(&mut *tx).await?;
     }
+    sqlx::raw_sql(SQL_DICCIONARIO).execute(&mut *tx).await?;
     if (1..=6).contains(&version) {
         // Un equipo que sincronizó en esquema <= 6 pudo haber descartado cambios de `revisiones_fases` y
         // adelantado su cursor; se deja pendiente su descarga completa (en SQLite no se reconstruye `revisiones`).
@@ -595,6 +599,31 @@ mod tests {
         assert_eq!(estado(&base.lectura, CLAVE_TABLAS_POR_DESCARGAR).await.unwrap(), None);
         let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&base.lectura).await.unwrap();
         assert_eq!(version, VERSION_ESQUEMA);
+        base.cerrar().await;
+    }
+
+    /// Todo objeto de la base (salvo los índices automáticos) está explicado en `diccionario_datos`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn diccionario_explica_todos_los_objetos() {
+        let (_d, base) = base_temporal().await;
+        let sin_explicar: Vec<String> = sqlx::query_scalar(
+            "WITH objetos AS (
+                 SELECT upper(type) AS tipo, tbl_name AS tabla, name AS nombre FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'
+                 UNION ALL
+                 SELECT 'COLUMN', m.name, c.name FROM sqlite_master m, pragma_table_info(m.name) c
+                  WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%'
+                 UNION ALL
+                 SELECT 'FOREIGN KEY', m.name, f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+                  WHERE m.type = 'table'
+             )
+             SELECT tipo || ' ' || tabla || '.' || nombre FROM objetos o
+              WHERE NOT EXISTS (SELECT 1 FROM diccionario_datos d
+                                 WHERE d.tipo = o.tipo AND d.tabla = o.tabla AND d.nombre = o.nombre)",
+        )
+        .fetch_all(&base.lectura)
+        .await
+        .unwrap();
+        assert!(sin_explicar.is_empty(), "sin comentario: regenera con generar_comentarios.py: {sin_explicar:?}");
         base.cerrar().await;
     }
 
