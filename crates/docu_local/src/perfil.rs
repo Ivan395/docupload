@@ -80,19 +80,33 @@ impl RutasPerfil {
         format!("perfil-{}", &hex::encode(h)[..24])
     }
 
-    /// Crea las carpetas con permisos privados y vacía `tmp/`.
+    /// Crea las carpetas del perfil con permisos privados. No vacía `tmp/` porque también se llama desde
+    /// ciclos de sincronización y `--sync-once`, mientras la ventana principal puede tener archivos en uso.
     pub fn preparar(&self) -> Resultado<()> {
         for d in [self.raiz.clone(), self.db_dir(), self.boveda(), self.logs(), self.tmp()] {
             std::fs::create_dir_all(&d)?;
             crate::permisos::carpeta_privada(&d);
         }
-        if let Ok(entradas) = std::fs::read_dir(self.tmp()) {
-            for e in entradas.flatten() {
-                let p = e.path();
-                let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        Ok(())
+    }
+
+    /// Vacía `tmp/` (solo debe llamarse al arrancar o salir la instancia principal de la app).
+    /// Lo que no se pueda borrar porque otro proceso lo tiene abierto se reintenta la próxima vez.
+    pub fn vaciar_tmp(&self) {
+        let Ok(entradas) = std::fs::read_dir(self.tmp()) else {
+            return;
+        };
+        for e in entradas.flatten() {
+            let p = e.path();
+            let r = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            if let Err(err) = r {
+                log::debug!("No se pudo borrar el temporal {}: {err}", p.display());
             }
         }
-        Ok(())
     }
 }
 
@@ -286,12 +300,36 @@ mod tests {
     }
 
     #[test]
-    fn preparar_vacia_tmp() {
+    fn preparar_no_toca_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(dir.path());
+        rutas.preparar().unwrap();
+        let archivo = rutas.tmp().join("x.xlsx");
+        std::fs::write(&archivo, b"claro").unwrap();
+        let sub = rutas.tmp().join("entregables");
+        std::fs::create_dir_all(&sub).unwrap();
+        let en_sub = sub.join("v1.xlsx");
+        std::fs::write(&en_sub, b"contenido").unwrap();
+
+        rutas.preparar().unwrap();
+
+        assert_eq!(std::fs::read(&archivo).unwrap(), b"claro");
+        assert_eq!(std::fs::read(&en_sub).unwrap(), b"contenido");
+    }
+
+    #[test]
+    fn vaciar_tmp_borra_todo() {
         let dir = tempfile::tempdir().unwrap();
         let rutas = RutasPerfil::new(dir.path());
         rutas.preparar().unwrap();
         std::fs::write(rutas.tmp().join("x.xlsx"), b"claro").unwrap();
-        rutas.preparar().unwrap();
+        let sub = rutas.tmp().join("entregables");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("v1.xlsx"), b"contenido").unwrap();
+
+        rutas.vaciar_tmp();
+
+        assert!(rutas.tmp().exists());
         assert_eq!(std::fs::read_dir(rutas.tmp()).unwrap().count(), 0);
     }
 }
