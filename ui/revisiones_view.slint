@@ -205,7 +205,7 @@ export component RevisionesView inherits Rectangle {
                     }
                 }
 
-                // Botón + Nueva Revisión (F7)
+                // Botón + Nueva Revisión
                 Rectangle {
                     height: 38px;
                     cross-axis-self-alignment: center;
@@ -224,17 +224,6 @@ export component RevisionesView inherits Rectangle {
                             font-weight: 700;
                             color: #ffffff;
                             vertical-alignment: center;
-                        }
-                        Rectangle {
-                            height: 18px;
-                            cross-axis-self-alignment: center;
-                            border-radius: 3px;
-                            background: !AppData.selected_rp_is_valid_structure ? #64748b : #2563eb;
-                            HorizontalLayout {
-                                padding-left: 5px;
-                                padding-right: 5px;
-                                Text { text: "F7"; font-size: 9px; font-weight: 700; color: #ffffff; vertical-alignment: center; }
-                            }
                         }
                     }
 

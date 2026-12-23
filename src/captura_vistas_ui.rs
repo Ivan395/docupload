@@ -554,7 +554,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
     let mut out = Vec::new();
     let casos: [(&str, &str, &str, &str, bool, &str, &str, Vec<crate::db::fases_revision::EventoFase>); 5] = [
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 0 (INICIADA)",
+            "CONSTRUCTORA DE PRUEBA 0 (INICIADA)",
             "0503/CCE/2026/0220S",
             "INICIADA",
             "CORP 01",
@@ -567,7 +567,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
             ],
         ),
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 1 (EN REVISIÓN + CORP 02)",
+            "CONSTRUCTORA DE PRUEBA 1 (EN REVISIÓN + CORP 02)",
             "0503/CCE/2026/0221S",
             "EN REVISIÓN",
             "CORP 02",
@@ -582,7 +582,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
             ],
         ),
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 2 (FINALIZADA + CORP 03)",
+            "CONSTRUCTORA DE PRUEBA 2 (FINALIZADA + CORP 03)",
             "0503/CCE/2026/0222S",
             "FINALIZADA",
             "CORP 03",
@@ -599,7 +599,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
             ],
         ),
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 3 (CON PRÓRROGA)",
+            "CONSTRUCTORA DE PRUEBA 3 (CON PRÓRROGA)",
             "0503/CCE/2026/0223S",
             "EN REVISIÓN",
             "CORP 02",
@@ -614,7 +614,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
             ],
         ),
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 4 (FINALIZADA + CORP 02)",
+            "CONSTRUCTORA DE PRUEBA 4 (FINALIZADA + CORP 02)",
             "0503/CCE/2026/0224S",
             "FINALIZADA",
             "CORP 02",
@@ -668,7 +668,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
 }
 
 fn escena_revisiones_historial(a: &AppData) {
-    a.set_historial_fases_revision_nombre("MAPROSSA SERVICIO Y CONSTRUCCION 2 (FINALIZADA + CORP 03)".into());
+    a.set_historial_fases_revision_nombre("CONSTRUCTORA DE PRUEBA 2 (FINALIZADA + CORP 03)".into());
     a.set_historial_fases_revision_folio("0503/CCE/2026/0222S".into());
     let filas = vec![
         FaseHistorialUi {
@@ -786,7 +786,7 @@ fn escena_explorador_carpeta(a: &AppData) {
 
 fn escena_revisiones_confirmar_fase(a: &AppData) {
     a.set_confirmar_fase_id_revision("rev0".into());
-    a.set_confirmar_fase_revision_nombre("MAPROSSA SERVICIO Y CONSTRUCCION 0 (INICIADA)".into());
+    a.set_confirmar_fase_revision_nombre("CONSTRUCTORA DE PRUEBA 0 (INICIADA)".into());
     a.set_confirmar_fase_tipo("imss".into());
     a.set_confirmar_fase_seccion("Estatus Dictamen IMSS".into());
     a.set_confirmar_fase_es_retroceso(false);
