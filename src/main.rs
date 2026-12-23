@@ -335,6 +335,7 @@ pub fn show_toast_message(ui: &MainWindow, message: &str) {
     let is_warning = !is_error && (
         msg_lower.contains("⚠️")
         || msg_lower.contains("cuidado")
+        || msg_lower.contains("atención")
         || msg_lower.contains("advertencia")
         || msg_lower.contains("selecciona")
         || msg_lower.contains("seleccione")
@@ -389,13 +390,24 @@ pub fn show_toast_message(ui: &MainWindow, message: &str) {
     }
 
     let duration = if is_error || is_warning {
-        std::time::Duration::from_millis(4500)
+        // Los avisos largos necesitan más tiempo de lectura (tope de 10 s)
+        std::time::Duration::from_millis((message.chars().count() as u64 * 80).clamp(4500, 10_000))
     } else {
         std::time::Duration::from_millis(3000)
     };
 
+    // El temporizador de un aviso no debe cerrar al que lo reemplazó
+    thread_local!(static AVISO_ACTUAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let aviso = AVISO_ACTUAL.with(|a| {
+        a.set(a.get().wrapping_add(1));
+        a.get()
+    });
+
     let ui_weak = ui.as_weak();
     slint::Timer::single_shot(duration, move || {
+        if AVISO_ACTUAL.with(|a| a.get()) != aviso {
+            return;
+        }
         if let Some(ui) = ui_weak.upgrade() {
             let ad = ui.global::<AppData>();
             ad.set_show_toast(false);

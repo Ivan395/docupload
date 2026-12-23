@@ -284,7 +284,12 @@ pub fn render_asignacion_obra_ui(ui: &MainWindow, state: &ReporteSessionState) {
         return;
     };
 
-    app_data.set_asig_obra_sel_titulo(format!("{} · {}", obra.numero, obra.label).into());
+    let titulo = if obra.label.trim() == obra.numero.trim() {
+        obra.numero.clone()
+    } else {
+        format!("{} · {}", obra.numero, obra.label)
+    };
+    app_data.set_asig_obra_sel_titulo(titulo.into());
 
     let renglones = renglones_de_obra(&state.all_rows, obra.id);
     let ids: HashSet<Uuid> = renglones.iter().map(|r| r.id_reporte).collect();
