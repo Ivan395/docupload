@@ -159,12 +159,12 @@ CREATE TABLE IF NOT EXISTS registros_patronales (
     FOREIGN KEY (id_rel_del_sub) REFERENCES rel_delegacion_subdelegacion(id) ON UPDATE CASCADE ON DELETE CASCADE,
     FOREIGN KEY (id_entidad_federativa) REFERENCES entidades_federativas(id) ON UPDATE CASCADE ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_registros_patronales_id_cliente_registro ON registros_patronales(id_cliente, registro);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_registros_patronales_id_rel_del_sub ON registros_patronales(id, id_rel_del_sub);
 CREATE INDEX IF NOT EXISTS idx_registros_patronales_id_cliente ON registros_patronales(id_cliente);
 CREATE INDEX IF NOT EXISTS idx_registros_patronales_id_entidad_fed ON registros_patronales(id_entidad_federativa);
 CREATE INDEX IF NOT EXISTS idx_registros_patronales_id_rel_del_sub ON registros_patronales(id_rel_del_sub);
 CREATE INDEX IF NOT EXISTS idx_registros_patronales_registro ON registros_patronales(registro);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_registros_patronales_id_cliente_registro ON registros_patronales(id_cliente, registro);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_registros_patronales_id_rel_del_sub ON registros_patronales(id, id_rel_del_sub);
 
 CREATE TABLE IF NOT EXISTS tipos_conceptos (
     id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
@@ -221,16 +221,16 @@ CREATE TABLE IF NOT EXISTS revisiones (
     inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     FOREIGN KEY (id_concepto_diferencia) REFERENCES conceptos(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    FOREIGN KEY (id_estatus) REFERENCES estatus(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    FOREIGN KEY (id_estatus_imss) REFERENCES estatus(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    FOREIGN KEY (id_estatus) REFERENCES estatus(id) ON UPDATE CASCADE ON DELETE RESTRICT,
+    FOREIGN KEY (id_estatus_imss) REFERENCES estatus(id) ON UPDATE CASCADE ON DELETE RESTRICT,
     FOREIGN KEY (id_registro_patronal) REFERENCES registros_patronales(id) ON UPDATE CASCADE ON DELETE CASCADE,
     FOREIGN KEY (created_by) REFERENCES analistas(id) ON UPDATE CASCADE ON DELETE SET NULL,
     FOREIGN KEY (id_analista_responsable) REFERENCES analistas(id) ON UPDATE CASCADE ON DELETE SET NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_revisiones_id_registro_patronal_folio ON revisiones(id_registro_patronal, folio);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_revisiones_id_registro_patronal_nombre ON revisiones(id_registro_patronal, nombre);
 CREATE INDEX IF NOT EXISTS idx_revisiones_id_concepto_diferencia ON revisiones(id_concepto_diferencia);
 CREATE INDEX IF NOT EXISTS idx_revisiones_id_registro_patronal ON revisiones(id_registro_patronal);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_revisiones_id_registro_patronal_folio ON revisiones(id_registro_patronal, folio);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_revisiones_id_registro_patronal_nombre ON revisiones(id_registro_patronal, nombre);
 
 CREATE TABLE IF NOT EXISTS alertas (
     id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
@@ -275,9 +275,9 @@ CREATE TABLE IF NOT EXISTS archivos_cedulas (
     FOREIGN KEY (id_revision_carga) REFERENCES revisiones(id) ON UPDATE CASCADE ON DELETE SET NULL,
     FOREIGN KEY (reemplazado_por) REFERENCES archivos_cedulas(id) ON UPDATE CASCADE ON DELETE SET NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_archivos_cedulas_rp_sha ON archivos_cedulas(id_registro_patronal, sha256);
 CREATE INDEX IF NOT EXISTS idx_archivos_cedulas_rp_periodo ON archivos_cedulas(id_registro_patronal, anio_periodo, mes_periodo_int) WHERE ((estado)= 'ACTIVO');
 CREATE INDEX IF NOT EXISTS idx_archivos_cedulas_staged ON archivos_cedulas(created_at) WHERE ((estado)= 'STAGED');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_archivos_cedulas_rp_sha ON archivos_cedulas(id_registro_patronal, sha256);
 
 CREATE TABLE IF NOT EXISTS cfdis (
     id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
@@ -379,12 +379,12 @@ CREATE TABLE IF NOT EXISTS liquidaciones (
     FOREIGN KEY (id_registro_patronal) REFERENCES registros_patronales(id) ON UPDATE CASCADE ON DELETE CASCADE,
     FOREIGN KEY (id_archivo) REFERENCES archivos_cedulas(id) ON UPDATE CASCADE ON DELETE SET NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_liquidaciones_rp_emp_periodo ON liquidaciones(IFNULL(id_registro_patronal, '∅'), IFNULL(id_empleado, '∅'), IFNULL(anio_periodo, '∅'), IFNULL(mes_periodo_int, '∅'));
 CREATE INDEX IF NOT EXISTS idx_liquidaciones_emp_rp ON liquidaciones(id_empleado, id_registro_patronal);
 CREATE INDEX IF NOT EXISTS idx_liquidaciones_empleado ON liquidaciones(id_empleado);
 CREATE INDEX IF NOT EXISTS idx_liquidaciones_id_rp ON liquidaciones(id_registro_patronal);
 CREATE INDEX IF NOT EXISTS idx_liquidaciones_rp_periodo ON liquidaciones(id_registro_patronal, anio_periodo, mes_periodo);
 CREATE INDEX IF NOT EXISTS idx_liquidaciones_rp_periodo_int ON liquidaciones(id_registro_patronal, anio_periodo, mes_periodo_int);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_liquidaciones_rp_emp_periodo ON liquidaciones(IFNULL(id_registro_patronal, '∅'), IFNULL(id_empleado, '∅'), IFNULL(anio_periodo, '∅'), IFNULL(mes_periodo_int, '∅'));
 
 CREATE TABLE IF NOT EXISTS detalles_liquidaciones (
     id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
@@ -493,8 +493,8 @@ CREATE TABLE IF NOT EXISTS empleados_duplicados_descartados (
     FOREIGN KEY (id_empleado_a) REFERENCES empleados(id) ON UPDATE CASCADE ON DELETE CASCADE,
     FOREIGN KEY (id_empleado_b) REFERENCES empleados(id) ON UPDATE CASCADE ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_empleados_duplicados_descartados ON empleados_duplicados_descartados(id_empleado_a, id_empleado_b);
 CREATE INDEX IF NOT EXISTS idx_empleados_duplicados_descartados_cliente ON empleados_duplicados_descartados(id_cliente);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_empleados_duplicados_descartados ON empleados_duplicados_descartados(id_empleado_a, id_empleado_b);
 
 CREATE TABLE IF NOT EXISTS empleados_nss_equivalencias (
     id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
@@ -508,8 +508,8 @@ CREATE TABLE IF NOT EXISTS empleados_nss_equivalencias (
     FOREIGN KEY (id_cliente) REFERENCES clientes(id) ON UPDATE CASCADE ON DELETE CASCADE,
     FOREIGN KEY (id_empleado) REFERENCES empleados(id) ON UPDATE CASCADE ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_empleados_nss_equivalencias_cliente_nss ON empleados_nss_equivalencias(id_cliente, nss_alterno);
 CREATE INDEX IF NOT EXISTS idx_empleados_nss_equivalencias_empleado ON empleados_nss_equivalencias(id_empleado);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_empleados_nss_equivalencias_cliente_nss ON empleados_nss_equivalencias(id_cliente, nss_alterno);
 
 CREATE TABLE IF NOT EXISTS exportaciones_reportes (
     id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
@@ -584,10 +584,10 @@ CREATE TABLE IF NOT EXISTS registros_obras (
     FOREIGN KEY (created_by) REFERENCES analistas(id) ON UPDATE CASCADE ON DELETE SET NULL,
     FOREIGN KEY (updated_by) REFERENCES analistas(id) ON UPDATE CASCADE ON DELETE SET NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_registros_obras_id_revision_numero ON registros_obras(id_revision, numero);
 CREATE INDEX IF NOT EXISTS idx_registros_obras_id_registro_patronal ON registros_obras(id_registro_patronal);
 CREATE INDEX IF NOT EXISTS idx_registros_obras_id_revision ON registros_obras(id_revision);
 CREATE INDEX IF NOT EXISTS idx_registros_obras_rev_activa ON registros_obras(id_revision) WHERE activa;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_registros_obras_id_revision_numero ON registros_obras(id_revision, numero);
 
 CREATE TABLE IF NOT EXISTS reportes_liquidaciones (
     id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
@@ -612,7 +612,6 @@ CREATE TABLE IF NOT EXISTS reportes_liquidaciones (
     FOREIGN KEY (id_registro_patronal) REFERENCES registros_patronales(id) ON UPDATE CASCADE ON DELETE CASCADE,
     FOREIGN KEY (id_revision) REFERENCES revisiones(id) ON UPDATE CASCADE ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_rl_rev_emp_periodo ON reportes_liquidaciones(IFNULL(id_revision, '∅'), IFNULL(id_empleado, '∅'), IFNULL(anio_periodo, '∅'), IFNULL(mes_periodo_int, '∅'));
 CREATE INDEX IF NOT EXISTS idx_reportes_liquidaciones_empleado ON reportes_liquidaciones(id_empleado);
 CREATE INDEX IF NOT EXISTS idx_reportes_liquidaciones_id_liq ON reportes_liquidaciones(id_liquidacion);
 CREATE INDEX IF NOT EXISTS idx_reportes_liquidaciones_id_revision ON reportes_liquidaciones(id_revision);
@@ -620,6 +619,7 @@ CREATE INDEX IF NOT EXISTS idx_reportes_liquidaciones_id_rp ON reportes_liquidac
 CREATE INDEX IF NOT EXISTS idx_reportes_liquidaciones_rp_emp ON reportes_liquidaciones(id_registro_patronal, id_empleado);
 CREATE INDEX IF NOT EXISTS idx_reportes_liquidaciones_rp_periodo ON reportes_liquidaciones(id_registro_patronal, anio_periodo, mes_periodo);
 CREATE INDEX IF NOT EXISTS idx_reportes_liquidaciones_rp_rev_periodo_int ON reportes_liquidaciones(id_registro_patronal, id_revision, anio_periodo, mes_periodo_int);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_rl_rev_emp_periodo ON reportes_liquidaciones(IFNULL(id_revision, '∅'), IFNULL(id_empleado, '∅'), IFNULL(anio_periodo, '∅'), IFNULL(mes_periodo_int, '∅'));
 
 CREATE TABLE IF NOT EXISTS reportes_cambios (
     id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
@@ -773,6 +773,24 @@ CREATE TABLE IF NOT EXISTS respaldo_depuracion (
 );
 CREATE INDEX IF NOT EXISTS idx_respaldo_depuracion_proceso ON respaldo_depuracion(proceso, tabla);
 
+CREATE TABLE IF NOT EXISTS revisiones_fases (
+    id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
+    id_revision BLOB NOT NULL,
+    tipo TEXT NOT NULL,
+    id_estatus BLOB NOT NULL,
+    id_estatus_anterior BLOB,
+    movimiento TEXT NOT NULL,
+    cambiado_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    id_analista BLOB,
+    inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    FOREIGN KEY (id_analista) REFERENCES analistas(id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (id_estatus_anterior) REFERENCES estatus(id) ON UPDATE CASCADE ON DELETE RESTRICT,
+    FOREIGN KEY (id_estatus) REFERENCES estatus(id) ON UPDATE CASCADE ON DELETE RESTRICT,
+    FOREIGN KEY (id_revision) REFERENCES revisiones(id) ON UPDATE CASCADE ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_revisiones_fases_rev_tipo_fecha ON revisiones_fases(id_revision, tipo, cambiado_at);
+
 CREATE TABLE IF NOT EXISTS revisiones_permisos (
     id BLOB PRIMARY KEY NOT NULL DEFAULT (unhex(printf('%012X', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || hex(randomblob(6)))),
     id_revision BLOB NOT NULL,
@@ -791,8 +809,8 @@ CREATE TABLE IF NOT EXISTS revisiones_permisos (
     id_registro_obra BLOB,
     FOREIGN KEY (id_analista_dueno) REFERENCES analistas(id) ON UPDATE CASCADE ON DELETE NO ACTION,
     FOREIGN KEY (id_analista_solicitante) REFERENCES analistas(id) ON UPDATE CASCADE ON DELETE NO ACTION,
-    FOREIGN KEY (id_revision) REFERENCES revisiones(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    FOREIGN KEY (id_registro_obra) REFERENCES registros_obras(id) ON UPDATE CASCADE ON DELETE SET NULL
+    FOREIGN KEY (id_registro_obra) REFERENCES registros_obras(id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (id_revision) REFERENCES revisiones(id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_revisiones_permisos_revision ON revisiones_permisos(id_revision, estado);
 
