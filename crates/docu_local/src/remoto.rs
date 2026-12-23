@@ -3,8 +3,10 @@
 use std::str::FromStr;
 use std::time::Duration;
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use sqlx::ConnectOptions;
+use tokio::time::Instant;
 
 use crate::config::{ConfigRemota, CredencialesAnalista};
 use crate::{Error, Resultado};
@@ -17,6 +19,14 @@ pub const MIGRACION_REQUERIDA: &str = "servidor_v2_funciones_sync";
 pub const LIMITE_OPERACION: Duration = Duration::from_secs(300);
 /// Tiempo máximo para cerrar el pool del servidor.
 pub const LIMITE_CIERRE: Duration = Duration::from_secs(10);
+/// Ventana de reintento al conectar con PostgreSQL: la VPN alterna ~30 s sin transmitir y 3–5 s buenos,
+/// así que insistir durante 50 s permite alcanzar al menos una racha buena.
+pub const VENTANA_CONEXION: Duration = Duration::from_secs(50);
+/// Separación entre intentos de conexión dentro de [`VENTANA_CONEXION`] para caer en la racha buena
+/// de 3–5 s sin saturar el servidor ni el túnel.
+const PASO_INTENTO: Duration = Duration::from_secs(2);
+/// Texto compartido para detectar cuando el servidor rechazó usuario o contraseña (error definitivo).
+const CREDENCIALES_RECHAZADAS: &str = "credenciales rechazadas por el servidor";
 
 /// Ejecuta una operación con el servidor con el límite [`LIMITE_OPERACION`].
 pub async fn con_limite<T, E, F>(que: &str, fut: F) -> Resultado<T>
@@ -69,6 +79,67 @@ pub async fn conectar_pg(cfg: &ConfigRemota, cred: &CredencialesAnalista) -> Res
     })
     .await?;
     Ok(pool)
+}
+
+/// Lanza intentos cada `paso` dentro de `ventana` (hasta `max_simultaneos` en curso) y devuelve el primer éxito.
+///
+/// Un error marcado por `definitivo` se devuelve al instante. Sin `spawn`, los intentos pendientes se sueltan
+/// dentro del mismo runtime al terminar.
+async fn primer_exito<T, F, Fut>(
+    ventana: Duration,
+    paso: Duration,
+    max_simultaneos: usize,
+    definitivo: impl Fn(&Error) -> bool,
+    mut intento: F,
+) -> Resultado<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Resultado<T>>,
+{
+    let max_simultaneos = max_simultaneos.max(1);
+    let limite = Instant::now() + ventana;
+    let mut siguiente = Instant::now() + paso;
+    let mut en_curso = FuturesUnordered::new();
+    en_curso.push(intento());
+    let mut ultimo_error: Option<Error> = None;
+
+    loop {
+        let puede_lanzar = en_curso.len() < max_simultaneos && siguiente < limite && Instant::now() < limite;
+        if !puede_lanzar && en_curso.is_empty() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            Some(res) = en_curso.next(), if !en_curso.is_empty() => {
+                match res {
+                    Ok(v) => return Ok(v),
+                    Err(e) if definitivo(&e) => return Err(e),
+                    Err(e) => ultimo_error = Some(e),
+                }
+            }
+            _ = tokio::time::sleep_until(siguiente), if puede_lanzar => {
+                if Instant::now() < limite {
+                    en_curso.push(intento());
+                    siguiente = Instant::now() + paso;
+                }
+            }
+        }
+    }
+    Err(ultimo_error.unwrap_or_else(|| Error::otro("no se pudo completar la conexión")))
+}
+
+fn es_error_definitivo_conexion(e: &Error) -> bool {
+    match e {
+        Error::SinConexion(m) => m.contains(CREDENCIALES_RECHAZADAS),
+        _ => true,
+    }
+}
+
+/// Conecta al PostgreSQL central de forma paciente durante [`VENTANA_CONEXION`]: lanza un intento cada
+/// [`PASO_INTENTO`] (hasta 5 a la vez) para aprovechar una racha buena de la VPN. Un error definitivo (como
+/// credenciales rechazadas) se devuelve al instante.
+pub async fn conectar_pg_paciente(cfg: &ConfigRemota, cred: &CredencialesAnalista) -> Resultado<PgPool> {
+    primer_exito(VENTANA_CONEXION, PASO_INTENTO, 5, es_error_definitivo_conexion, || conectar_pg(cfg, cred)).await
 }
 
 /// Conecta un `PgListener` al PostgreSQL central y se suscribe al canal `docu_permisos`
@@ -188,7 +259,7 @@ pub fn id_candado(herramienta: &str) -> i64 {
 fn describir_error_conexion(e: &sqlx::Error) -> String {
     let t = e.to_string();
     if t.contains("password authentication failed") || t.contains("autentificación") {
-        "credenciales rechazadas por el servidor".into()
+        CREDENCIALES_RECHAZADAS.into()
     } else if t.contains("timed out") || t.contains("Connection refused") || t.contains("failed to lookup") || t.contains("No route") {
         format!("el servidor no responde (¿VPN conectada?): {t}")
     } else {
@@ -360,5 +431,165 @@ mod tests {
         assert!(matches!(r, Err(crate::Error::SinConexion(_))));
         let ok = super::con_limite_de(Duration::from_secs(5), "la prueba", async { Ok::<_, crate::Error>(5) }).await;
         assert_eq!(ok.unwrap(), 5);
+    }
+
+    #[tokio::test]
+    async fn primer_exito_falla_tres_y_acierta_la_cuarta() {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        let n = Cell::new(0usize);
+        let inicio = Instant::now();
+        let r = super::primer_exito(
+            Duration::from_millis(500),
+            Duration::from_millis(20),
+            3,
+            super::es_error_definitivo_conexion,
+            || {
+                let actual = n.get() + 1;
+                n.set(actual);
+                async move {
+                    if actual < 4 {
+                        Err(crate::Error::SinConexion("fallo temporal de red".into()))
+                    } else {
+                        Ok(42)
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(r.unwrap(), 42);
+        assert_eq!(n.get(), 4);
+        assert!(inicio.elapsed() >= Duration::from_millis(45), "no debe hacer bucle ocupado");
+    }
+
+    #[tokio::test]
+    async fn primer_exito_salta_intento_colgado() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let n = Cell::new(0usize);
+        let r = super::primer_exito(
+            Duration::from_millis(500),
+            Duration::from_millis(25),
+            3,
+            super::es_error_definitivo_conexion,
+            || {
+                let actual = n.get() + 1;
+                n.set(actual);
+                async move {
+                    if actual == 1 {
+                        std::future::pending::<crate::Resultado<i32>>().await
+                    } else {
+                        Ok(7)
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(r.unwrap(), 7);
+        assert_eq!(n.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn primer_exito_detiene_en_error_definitivo() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        assert!(!super::es_error_definitivo_conexion(&crate::Error::SinConexion("tiempo agotado".into())));
+        assert!(super::es_error_definitivo_conexion(&crate::Error::SinConexion(super::CREDENCIALES_RECHAZADAS.into())));
+        assert!(super::es_error_definitivo_conexion(&crate::Error::otro("otro")));
+
+        let n = Cell::new(0usize);
+        let r = super::primer_exito(
+            Duration::from_millis(500),
+            Duration::from_millis(20),
+            3,
+            super::es_error_definitivo_conexion,
+            || {
+                n.set(n.get() + 1);
+                async move { Err::<(), _>(crate::Error::SinConexion(super::CREDENCIALES_RECHAZADAS.into())) }
+            },
+        )
+        .await;
+        assert_eq!(n.get(), 1);
+        assert!(matches!(r, Err(crate::Error::SinConexion(m)) if m.contains(super::CREDENCIALES_RECHAZADAS)));
+
+        let n2 = Cell::new(0usize);
+        let r2 = super::primer_exito(
+            Duration::from_millis(500),
+            Duration::from_millis(20),
+            3,
+            super::es_error_definitivo_conexion,
+            || {
+                n2.set(n2.get() + 1);
+                async move { Err::<(), _>(crate::Error::otro("error no reintentable")) }
+            },
+        )
+        .await;
+        assert_eq!(n2.get(), 1);
+        assert!(matches!(r2, Err(crate::Error::Otro(_))));
+    }
+
+    #[tokio::test]
+    async fn primer_exito_devuelve_error_sin_pasar_la_ventana() {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        let n = Cell::new(0usize);
+        let inicio = Instant::now();
+        let r = super::primer_exito(
+            Duration::from_millis(100),
+            Duration::from_millis(20),
+            3,
+            super::es_error_definitivo_conexion,
+            || {
+                let actual = n.get() + 1;
+                n.set(actual);
+                async move { Err::<(), _>(crate::Error::SinConexion(format!("tiempo agotado #{actual}"))) }
+            },
+        )
+        .await;
+        let transcurrido = inicio.elapsed();
+        assert!(n.get() >= 2);
+        assert!(transcurrido <= Duration::from_millis(250), "tardó demasiado: {transcurrido:?}");
+        assert!(matches!(r, Err(crate::Error::SinConexion(m)) if m.contains("tiempo agotado")));
+    }
+
+    #[tokio::test]
+    async fn primer_exito_respeta_max_simultaneos() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        struct Guardia<'a>(&'a Cell<usize>);
+        impl Drop for Guardia<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() - 1);
+            }
+        }
+        let en_vuelo = Cell::new(0usize);
+        let max_visto = Cell::new(0usize);
+        let total = Cell::new(0usize);
+        let en_vuelo_ref = &en_vuelo;
+        let max_visto_ref = &max_visto;
+        let total_ref = &total;
+        let r = super::primer_exito(
+            Duration::from_millis(120),
+            Duration::from_millis(15),
+            2,
+            super::es_error_definitivo_conexion,
+            || {
+                let actual = en_vuelo_ref.get() + 1;
+                en_vuelo_ref.set(actual);
+                max_visto_ref.set(max_visto_ref.get().max(actual));
+                total_ref.set(total_ref.get() + 1);
+                let guardia = Guardia(en_vuelo_ref);
+                async move {
+                    let _g = guardia;
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                    Err::<(), _>(crate::Error::SinConexion("lento".into()))
+                }
+            },
+        )
+        .await;
+        assert!(r.is_err());
+        assert_eq!(en_vuelo.get(), 0);
+        assert!(max_visto.get() <= 2, "superó max_simultaneos: {}", max_visto.get());
+        assert!(total.get() >= 3, "se esperaban al menos 3 intentos, hubo {}", total.get());
     }
 }

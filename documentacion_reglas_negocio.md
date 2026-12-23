@@ -215,7 +215,7 @@ Administra los Números de Registro Patronal (NRP) IMSS pertenecientes al client
 
 ## 3.1 Propósito y Navegación
 
-Gestiona los expedientes de corrección patronal IMSS (*Art. 173 RGGIT*) vinculados al Registro Patronal activo (`selected_rp_id`), calculando automáticamente sus plazos legales en **días hábiles IMSS** y controlando las fechas clave, folio, estatus y prórrogas.
+Gestiona los expedientes de corrección patronal IMSS (*Art. 173 RACERF*) vinculados al Registro Patronal activo (`selected_rp_id`), calculando automáticamente sus plazos legales en **días hábiles IMSS** y controlando las fechas clave, folio, estatus y prórrogas.
 
 - **Acceso**: clic en `Ver Revisiones` desde Vista 2 o vía Sidebar (`F4`) con `selected_cliente_id != "" && selected_rp_id != ""`. Al entrar vía `navigate_view(3)` limpia cualquier `selected_revision_*` previo y los flags `revision_has_*`.
 - **Hacia qué pantallas dirige**:
@@ -225,7 +225,7 @@ Gestiona los expedientes de corrección patronal IMSS (*Art. 173 RGGIT*) vincula
 
 ## 3.2 Estructura Visual, KPIs, Búsqueda, Pestañas y Ordenamiento
 
-- **Barra contextual**: badges del RP seleccionado (o banner rojo `⚠️ Estructura Inválida` si el NRP no cumple el formato de 11 caracteres), Cliente + RFC, etiqueta `"Vía Corrección Patronal Art. 173 RGGIT"` y botones **`Cargar Cedulas de Cuotas`** y **`+ Nueva Revisión [F7]`**.
+- **Barra contextual**: badges del RP seleccionado (o banner rojo `⚠️ Estructura Inválida` si el NRP no cumple el formato de 11 caracteres), Cliente + RFC, etiqueta `"Vía Corrección Patronal Art. 173 RACERF"` y botones **`Cargar Cedulas de Cuotas`** y **`+ Nueva Revisión [F7]`**.
 - **4 Tarjetas KPI**:
   1. `TOTAL REVISIONES`: conteo de `revisiones_list` (post-filtro).
   2. `EN TÉRMINO LEGAL`: `"Vigentes"` calculado sobre todas las revisiones del RP que no están en la fase `FINALIZADA`.
@@ -835,7 +835,7 @@ Exporta `./output/Reporte_Nominas_<Cliente>_<YYYYMMDD_HHMMSS>.xlsx` sobre `filte
 
 - **Origen de los importes** (`src/cuotas_diferencias.rs`): se leen de los PDF «RESUMEN DE DIFERENCIAS» del SUA, columna «DIFERENCIAS». La actualización y los recargos son los que calculó el SUA a la fecha de su proceso; la app no los recalcula. Si un mes viene dos veces se usa el de fecha de proceso más reciente, y un PDF cuyas partes no suman su total impreso se rechaza y se dice por qué.
 - **CORP-02** (`src/corp02_excel.rs`): el libro trae la hoja CUOTAS (un renglón por mes) y la hoja CORP-02 con sus importes ligados a la primera. Lleva IMSS y RCV; INFONAVIT se muestra en CUOTAS y no entra al formato.
-- **Comprobación de la base**: guarderías ÷ 1 % debe dar la base omitida del papel de trabajo, con tolerancia de $1.00 por mes.
+- **Comprobación de la base**: guarderías ÷ 1 % debe dar la base omitida del papel de trabajo, con tolerancia de $1.00 por mes. Mientras no se haya guardado el «Papel de trabajo» la base omitida se muestra como «—», porque sin el SDI propuesto saldría casi en cero; si se guardó sin SDI (no se propone aumento) sí se calcula. El correo debe tener forma de correo y los códigos postales 5 dígitos. El domicilio sale en mayúsculas también en el escrito.
 - **Datos recordados** (`src/db/corp02_datos.rs`): domicilio fiscal, teléfono, correo y lugar por registro patronal; centro de trabajo, cuotas leídas y tipo de corrección por revisión. Se guardan solo en el equipo, en la base cifrada, y no se sincronizan. La fecha del día y el conteo de trabajadores se proponen de nuevo al abrir, salvo que se hayan cambiado a mano.
 
 ## Catálogo y cédulas viejas (0.6.19)
@@ -843,3 +843,12 @@ Exporta `./output/Reporte_Nominas_<Cliente>_<YYYYMMDD_HHMMSS>.xlsx` sobre `filte
 - Una cédula de un periodo anterior al último guardado del registro patronal solo rellena datos vacíos (prima, domicilio, razón social); no reemplaza los vigentes.
 - Si ninguna cédula trae prima de riesgo se muestra «RT: N/D».
 - Los importes guardados con uno a cinco centavos de descuadre entre patronal + obrera y el subtotal se corrigen al abrir o sincronizar el reporte.
+
+## CURP pegada a la clave de ubicación (0.6.20)
+
+- Si el SUA imprime la CURP sin espacio antes de la clave de ubicación, el lector separa los primeros 18 caracteres cuando tienen la forma completa de una CURP (`separar_curp_pegada`). Antes ambas quedaban dentro del nombre.
+
+## Conexión con el servidor en redes inestables (0.6.20)
+
+- La sincronización insiste hasta 50 segundos (`remoto::conectar_pg_paciente`): lanza un intento cada 2 s, con 5 a la vez como máximo, y usa el primero que conecte. Con una VPN que alterna cortes de 30 s y ratos buenos de pocos segundos, un solo intento de 10 s casi nunca coincidía.
+- Una contraseña rechazada se informa de inmediato, sin insistir. Las pantallas que esperan respuesta (cambio de contraseña, mantenimiento) siguen con un solo intento.

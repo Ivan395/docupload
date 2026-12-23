@@ -1,6 +1,6 @@
 use chrono::NaiveDate;
 use crate::cedulas::business::{clean_actividad, clean_domicilio, clean_entidad, month_num_to_name, Business};
-use crate::cedulas::employees::{is_curp_candidate, DataEmployee, Employee};
+use crate::cedulas::employees::{is_curp_candidate, separar_curp_pegada, DataEmployee, Employee};
 
 /// Determina si el texto extraído de un PDF corresponde a una cédula bimestral
 /// (SUA Bimestral o EBA / EBI-01 de RCV e Infonavit), la cual no debe mezclarse
@@ -505,7 +505,8 @@ pub fn parse_ema_employees(raw_text: &str, mes: &str, anio: &str) -> Vec<Employe
         // Al final de la línea viene la CURP (18 caracteres alfanuméricos válidos).
         let tokens: Vec<&str> = line.split_whitespace().collect();
         if tokens.len() >= 3 {
-            let last_token = tokens[tokens.len() - 1].trim();
+            let separada = separar_curp_pegada(tokens[tokens.len() - 1]).map(|(curp, _)| curp);
+            let last_token = separada.as_deref().unwrap_or_else(|| tokens[tokens.len() - 1].trim());
             if is_curp_candidate(last_token) {
                 // Verificar si los primeros tokens forman un NSS de 11 dígitos
                 let mut nss_acc = String::new();

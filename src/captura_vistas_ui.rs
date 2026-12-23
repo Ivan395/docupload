@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 21] = [
+const ESCENAS: [Escena; 23] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -86,7 +86,9 @@ const ESCENAS: [Escena; 21] = [
     Escena { nombre: "papel_trabajo", vista: 9, preparar: escena_papel_trabajo },
     Escena { nombre: "nominas_revision", vista: 9, preparar: escena_nominas_revision },
     Escena { nombre: "corp02_cuotas", vista: 9, preparar: escena_corp02_cuotas },
+    Escena { nombre: "corp02_vacio", vista: 9, preparar: escena_corp02_vacio },
     Escena { nombre: "corp02_datos", vista: 9, preparar: escena_corp02_datos },
+    Escena { nombre: "corp02_errores", vista: 9, preparar: escena_corp02_errores },
     Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
     Escena { nombre: "asig_obra", vista: 7, preparar: escena_asig_obra },
@@ -479,6 +481,9 @@ fn llenar_resumen_nominas(a: &AppData) {
 
 /// Vuelve al estado de llenar_datos en lo que tocan las escenas, para que una no herede a la anterior.
 fn limpiar_escena(a: &AppData) {
+    a.set_form_errors(ModelRc::default());
+    a.set_form_error_titulo("".into());
+    a.set_form_error_general("".into());
     a.set_show_solicitar_permiso(false);
     a.set_show_compartir_revision(false);
     a.set_show_conceder_permiso_modal(false);
@@ -645,6 +650,30 @@ fn escena_corp02_cuotas(a: &AppData) {
     preparar_corp02_base(a);
     a.set_corp02_paso(0);
     a.set_corp02_mostrar(true);
+}
+
+/// Recién abierta, sin archivos ni SDI propuesto: la tabla y los recuadros no deben estirarse.
+fn escena_corp02_vacio(a: &AppData) {
+    preparar_corp02_base(a);
+    a.set_corp02_meses(ModelRc::default());
+    a.set_corp02_avisos(ModelRc::default());
+    a.set_corp02_omitidos(ModelRc::default());
+    a.set_corp02_base_guarderias_str("$0.00".into());
+    a.set_corp02_base_omitida_str("—".into());
+    a.set_corp02_diferencia_base_str("—".into());
+    a.set_corp02_sdi_nota("Captura el SDI propuesto en «Papel de trabajo» para calcularla".into());
+    a.set_corp02_paso(0);
+    a.set_corp02_mostrar(true);
+}
+
+fn escena_corp02_errores(a: &AppData) {
+    escena_corp02_datos(a);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.requerido("corp02_fiscal_colonia", "", "La colonia del domicilio fiscal");
+    e.requerido("corp02_lugar", "", "El lugar");
+    a.set_form_errors(crate::form_errors::modelo(&e));
+    a.set_form_error_titulo("Revisa los datos del formulario".into());
+    a.set_form_error_general(e.resumen().into());
 }
 
 fn escena_corp02_datos(a: &AppData) {
@@ -1345,6 +1374,7 @@ fn captura_vistas() {
 
     crate::fuentes_simbolos::registrar_respaldo_de_simbolos();
     let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    crate::form_errors::wire_callbacks(&win);
     win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
     llenar_datos(&win);
     // Igual que main.rs: la vista de nóminas decide sus columnas con el ancho que publica este callback.
