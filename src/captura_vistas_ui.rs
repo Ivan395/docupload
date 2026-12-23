@@ -83,6 +83,8 @@ const ESCENAS: [Escena; 13] = [
     Escena { nombre: "revisiones_historial", vista: 3, preparar: escena_revisiones_historial },
     Escena { nombre: "revisiones_confirmar_fase", vista: 3, preparar: escena_revisiones_confirmar_fase },
     Escena { nombre: "nominas_por_procesar", vista: 10, preparar: escena_nominas_por_procesar },
+    Escena { nombre: "papel_trabajo", vista: 9, preparar: escena_papel_trabajo },
+    Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
 ];
 
@@ -455,6 +457,8 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_historial_fases_modal(false);
     a.set_show_confirmar_fase_modal(false);
     a.set_show_explorador_carpeta(false);
+    a.set_papel_trabajo_mostrar(false);
+    a.set_show_asig_asistente(false);
     a.set_nominas_view_files(ModelRc::default());
     a.set_nominas_view_files_count(0);
     a.set_permiso_noti_visible(false);
@@ -494,6 +498,45 @@ fn escena_modal_solicitar(a: &AppData) {
             .into(),
     );
     a.set_show_solicitar_permiso(true);
+}
+
+fn escena_papel_trabajo(a: &AppData) {
+    a.set_papel_trabajo_subtitulo("CONSTRUCTORA DE PRUEBA SA DE CV · 0000/PRU/2026/0001 · 01/06/2026 AL 13/11/2026".into());
+    a.set_papel_trabajo_sdi_input("350".into());
+    a.set_papel_trabajo_dias_cedula_str("321".into());
+    a.set_papel_trabajo_dias_nomina_str("300".into());
+    a.set_papel_trabajo_base_pagada_str("$93,906.00".into());
+    a.set_papel_trabajo_nomina_obra_str("$89,494.80".into());
+    a.set_papel_trabajo_nomina_integrada_str("$93,908.24".into());
+    a.set_papel_trabajo_diferencia_salario_str("$12,024.66".into());
+    a.set_papel_trabajo_base_omitida_str("$12,026.90".into());
+    a.set_papel_trabajo_sdi_necesario_str("$330.01".into());
+    a.set_papel_trabajo_otras_percepciones_str("$975.80".into());
+    a.set_papel_trabajo_avisos(lista(&["Las nóminas cubren 300 días y las cédulas 321: revisa los faltantes antes de usar la base omitida."]));
+    a.set_papel_trabajo_mostrar(true);
+}
+
+fn escena_asistente_previa(a: &AppData) {
+    escena_asig_discrepancias(a);
+    let filas: Vec<AsigAsistentePrevia> = (0..14)
+        .map(|i| AsigAsistentePrevia {
+            nombre: NOMBRES_EMPLEADOS[i].into(),
+            nss: "52-01-78-9870-0".into(),
+            etiqueta_mes: "Nov 2026".into(),
+            obras: if i % 4 == 3 { "C1229500 · 13 días, C1229501 · 4 días".into() } else { "C1229500 · 13 días".into() },
+            resultado: if i % 4 == 3 {
+                "Quedan 4 días sin obra: ya están en C1229501 (0000/PRU/2026/0002)".into()
+            } else {
+                "Se asigna".into()
+            },
+            omitido: i % 5 == 4,
+        })
+        .collect();
+    a.set_asig_asistente_previa(ModelRc::new(VecModel::from(filas)));
+    a.set_asig_asistente_resumen("14 empleado-mes: 11 se asignan, 3 se omiten".into());
+    a.set_asig_asistente_puede_aplicar(true);
+    a.set_asig_asistente_paso(2);
+    a.set_show_asig_asistente(true);
 }
 
 fn escena_modal_compartir(a: &AppData) {
