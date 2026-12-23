@@ -3812,7 +3812,7 @@ fn handle_confirmar_borrar_todas_cedulas(
         "Eliminando cédulas de cuotas",
         "Eliminando registros de la base local...",
         move |progreso| -> Result<u64, String> {
-            progreso.avanzar(0.15, "Eliminando cédulas, detalles e historial en SQLite...");
+            progreso.avanzar(0.15, "Borrando cédulas, detalles e historial…");
             let pool = pool_to_use
                 .ok_or_else(|| "La base local de este equipo no está disponible.".to_string())?;
             let mut client = pool
@@ -3855,7 +3855,7 @@ fn handle_confirmar_borrar_todas_cedulas(
             let deleted_count = delete_all_cedulas_for_revision(&mut client, &target_id)?;
             log::info!("Eliminadas {} liquidaciones de la BD", deleted_count);
 
-            progreso.avanzar(0.50, "Limpiando bóveda local y programando borrado en RustFS...");
+            progreso.avanzar(0.50, "Borrando los archivos guardados…");
             if !c_nom.is_empty() && !r_reg.is_empty() {
                 if let Err(e) =
                     crate::rustfs::eliminar_objetos_rp_categoria(&c_nom, &r_reg, "Cedulas_de_cuotas")
@@ -3889,7 +3889,7 @@ fn handle_confirmar_borrar_todas_cedulas(
 
             progreso.avanzar(
                 0.92,
-                "Encolando sincronización en segundo plano (PostgreSQL y RustFS)...",
+                "Preparando el borrado en el servidor…",
             );
             crate::sync_local::notificar_cambios_locales();
             progreso.avanzar(1.0, "Limpieza completada.");
@@ -3913,7 +3913,7 @@ fn handle_confirmar_borrar_todas_cedulas(
 
                 show_toast_message(
                     ui,
-                    "Cédulas eliminadas de SQLite y local. Borrado en PostgreSQL y RustFS en curso en segundo plano.",
+                    "Cédulas borradas de este equipo. El servidor se actualiza en segundo plano.",
                 );
             }
             Err(err) => {
@@ -7926,7 +7926,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     }
 
-                    progreso.avanzar(0.50, "Eliminando archivo de bóveda local y RustFS...");
+                    progreso.avanzar(0.50, "Borrando el archivo…");
                     let mut clave_eliminada: Option<String> = None;
                     if let Some(ref pend) = pending_match {
                         // Archivo en staging aún no confirmado: descartarlo directamente
@@ -7979,7 +7979,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     }
 
-                    progreso.avanzar(0.75, "Actualizando historial de archivos en SQLite...");
+                    progreso.avanzar(0.75, "Actualizando el historial de archivos…");
                     if let (Some(pool), Some(id_rp)) = (&pool_to_use, id_rp_uuid) {
                         if let Ok(mut client) = pool.get() {
                             if let Ok(mut tx) = client.transaction() {
@@ -8030,7 +8030,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             show_toast_message(
                                 ui,
                                 &format!(
-                                    "Archivo '{}' eliminado en local. Borrado en RustFS programado en segundo plano.",
+                                    "Archivo '{}' borrado de este equipo. El servidor se actualiza en segundo plano.",
                                     fname
                                 ),
                             );
@@ -8172,7 +8172,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Some(ref pool) = pool_clone {
                         update_global_stats(&ui, pool);
                     }
-                    show_toast_message(&ui, "Vista de cédulas y documentos actualizada desde RustFS y base de datos.");
+                    show_toast_message(&ui, "Cédulas y documentos actualizados.");
                 } else {
                     let mut sess = session_clone.lock().unwrap_or_else(|e| e.into_inner());
                     if sess.audit_res.is_some() {
