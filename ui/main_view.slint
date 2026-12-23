@@ -63,6 +63,12 @@ export component MainWindow inherits Window {
     property <int> vista_actual: AppData.current_view;
     changed vista_actual => {
         if (root.sidebar_overlay) { AppData.is_sidebar_open = false; }
+        // Con la vista anterior desaparece el campo que tenía el foco y nadie recibiría F2..F10: vuelve a la capa
+        // de atajos. El reporte lo recupera con su propia señal para que Ctrl+F y Escape lleguen a su pestaña.
+        if (!root.modal_abierto) {
+            atajos.focus();
+            AppData.reporte_focus_restaurar += 1;
+        }
     }
 
     // Condiciones de habilitado del menú lateral: el clic y las teclas F2..F10 usan estas mismas
