@@ -94,7 +94,13 @@ CREATE TRIGGER trg_revisiones_fases_history
 -- ---------------------------------------------------------------------------
 -- Antes eran ON DELETE CASCADE: borrar un estatus eliminaba revisiones completas.
 DO $$
-DECLARE r record;
+DECLARE
+    r record;
+    -- Recrear una llave borra su comentario: se guardan antes y se devuelven al final.
+    v_com_estatus text := (SELECT obj_description(oid, 'pg_constraint') FROM pg_constraint
+                            WHERE conrelid = 'public.revisiones'::regclass AND conname = 'fk_revisiones_id_estatus');
+    v_com_imss    text := (SELECT obj_description(oid, 'pg_constraint') FROM pg_constraint
+                            WHERE conrelid = 'public.revisiones'::regclass AND conname = 'fk_revisiones_id_estatus_imss');
 BEGIN
     FOR r IN
         SELECT conname
@@ -134,6 +140,13 @@ BEGIN
             ADD CONSTRAINT fk_revisiones_id_estatus_imss
             FOREIGN KEY (id_estatus_imss) REFERENCES public.estatus(id)
             ON UPDATE CASCADE ON DELETE RESTRICT;
+    END IF;
+
+    IF v_com_estatus IS NOT NULL THEN
+        EXECUTE format('COMMENT ON CONSTRAINT fk_revisiones_id_estatus ON public.revisiones IS %L', v_com_estatus);
+    END IF;
+    IF v_com_imss IS NOT NULL THEN
+        EXECUTE format('COMMENT ON CONSTRAINT fk_revisiones_id_estatus_imss ON public.revisiones IS %L', v_com_imss);
     END IF;
 END $$;
 
