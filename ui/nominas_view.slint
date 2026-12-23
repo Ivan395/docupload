@@ -1,6 +1,7 @@
 import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic, NominaRow, NominaPercepcionItem, NominaMesTotalItem, NominaEmpleadoDiaItem, NominaRegistroPatronalTotalItem, NominaEditableConceptoItem, NominaTemplateOptionItem, NominaFaltanteItem } from "models.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
+import { Corp02Modal } from "corp02_modal.slint";
 
 // Tarjeta de KPI del encabezado.
 component KpiCard inherits Rectangle {
@@ -156,8 +157,9 @@ export component NominasView inherits Rectangle {
         spacing: 14px;
 
         // ─── 1. Encabezado ────────────────────────────────────────────────
-        HorizontalLayout {
+        FlexboxLayout {
             alignment: space-between;
+            cross-axis-alignment: center;
             spacing: 16px;
 
             VerticalLayout {
@@ -241,14 +243,16 @@ export component NominasView inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 8px;
                 alignment: end;
+                cross-axis-alignment: center;
                 horizontal-stretch: 0;
 
                 // Botón Detector de Nóminas Faltantes (el ancho sale del texto: antes era fijo y el de Excel no cabía)
                 Rectangle {
                     height: 38px;
+                    min-width: self.preferred-width;
                     cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_falt.has-hover ? #d97706 : #f59e0b;
@@ -276,6 +280,7 @@ export component NominasView inherits Rectangle {
 
                 if AppData.selected_revision_id != "" : Rectangle {
                     height: 38px;
+                    min-width: self.preferred-width;
                     cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_papel.has-hover ? #1d4ed8 : #1e3a8a;
@@ -299,8 +304,35 @@ export component NominasView inherits Rectangle {
                     }
                 }
 
+                if AppData.selected_revision_id != "" : Rectangle {
+                    height: 38px;
+                    min-width: self.preferred-width;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_corp02.has-hover ? #0f766e : #0d9488;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Cuotas y CORP-02";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+
+                    btn_corp02 := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.corp02_abrir(); }
+                    }
+                }
+
                 Rectangle {
                     height: 38px;
+                    min-width: self.preferred-width;
                     cross-axis-self-alignment: center;
                     border-radius: 6px;
                     background: btn_excel.has-hover ? #15803d : #16a34a;
@@ -2312,4 +2344,7 @@ export component NominasView inherits Rectangle {
             }
         }
     }
+
+    // ─── 10. Modal de Cuotas y CORP-02 ───────────────────────────────────
+    if AppData.corp02_mostrar : Corp02Modal { }
 }

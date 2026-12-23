@@ -12,6 +12,7 @@ use chrono::NaiveDate;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use uuid::Uuid;
 
+use crate::db::corp02_datos::{self, PapelSdiGuardado};
 use crate::db::entregables::fetch_reporte_header_y_periodo;
 use crate::db::nominas_reporte::{
     fetch_nominas_reporte, fetch_percepciones_por_nomina, sync_reportes_nominas_revision,
@@ -32,6 +33,7 @@ use crate::{AppData, AppLogic, MainWindow};
 /// Estado en memoria del modal de Papel de trabajo para la revisión cargada.
 #[derive(Default)]
 struct PapelTrabajoSessionState {
+    id_revision: Option<Uuid>,
     meta: ReporteFinalHeaderMeta,
     periodo: Option<(NaiveDate, NaiveDate)>,
     liquidaciones: Vec<ReporteLiquidacionRowDb>,
@@ -44,12 +46,29 @@ struct PapelTrabajoSessionState {
 
 /// Datos cargados desde la BD en el hilo de trabajo al abrir el modal.
 struct DatosPapelTrabajoDb {
+    id_revision: Uuid,
     meta: ReporteFinalHeaderMeta,
     periodo: Option<(NaiveDate, NaiveDate)>,
     liquidaciones: Vec<ReporteLiquidacionRowDb>,
     nominas: Vec<NominaReporteRowDb>,
     percepcion_headers: Vec<String>,
     percepciones_por_nomina: HashMap<Uuid, Vec<f64>>,
+    sdi_guardado: Option<PapelSdiGuardado>,
+}
+
+fn persistir_sdi_factor(pool: &DbPool, id_rev: Uuid, sdi: &str, factor: &str) {
+    let datos = PapelSdiGuardado {
+        sdi_input: sdi.trim().to_string(),
+        factor_input: factor.trim().to_string(),
+    };
+    match pool.get() {
+        Ok(mut client) => {
+            if let Err(e) = corp02_datos::guardar_papel_sdi(&mut client, id_rev, &datos) {
+                log::warn!("Papel de trabajo: no se pudo recordar SDI/factor: {e}");
+            }
+        }
+        Err(e) => log::warn!("Papel de trabajo: sin conexión para recordar SDI/factor: {e}"),
+    }
 }
 
 /// Parsea el campo opcional de salario diario integrado propuesto.
@@ -207,36 +226,57 @@ pub fn wire_papel_trabajo_callbacks(
                 let (percepcion_headers, percepciones_por_nomina) =
                     fetch_percepciones_por_nomina(&mut client, alcance)?;
                 let (meta, periodo) = fetch_reporte_header_y_periodo(&mut client, id_rev)?;
+                let sdi_guardado = match corp02_datos::leer_papel_sdi(&mut client, id_rev) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        log::warn!("Papel de trabajo: no se pudo leer SDI/factor recordado: {e}");
+                        None
+                    }
+                };
 
                 Ok(DatosPapelTrabajoDb {
+                    id_revision: id_rev,
                     meta,
                     periodo,
                     liquidaciones,
                     nominas,
                     percepcion_headers,
                     percepciones_por_nomina,
+                    sdi_guardado,
                 })
             },
             move |win, resultado| match resultado {
                 Ok(datos) => {
                     let factor_def = format!("{:.8}", FACTOR_INTEGRACION_MINIMO);
+                    let sdi_init = datos
+                        .sdi_guardado
+                        .as_ref()
+                        .map(|g| g.sdi_input.clone())
+                        .unwrap_or_default();
+                    let factor_init = datos
+                        .sdi_guardado
+                        .as_ref()
+                        .map(|g| g.factor_input.clone())
+                        .filter(|f| !f.trim().is_empty())
+                        .unwrap_or(factor_def);
                     let (subtitulo, papel) = {
                         let Ok(mut st) = sess.lock() else { return };
+                        st.id_revision = Some(datos.id_revision);
                         st.meta = datos.meta;
                         st.periodo = datos.periodo;
                         st.liquidaciones = datos.liquidaciones;
                         st.nominas = datos.nominas;
                         st.percepcion_headers = datos.percepcion_headers;
                         st.percepciones_por_nomina = datos.percepciones_por_nomina;
-                        st.sdi_input.clear();
-                        st.factor_input = factor_def.clone();
+                        st.sdi_input = sdi_init.clone();
+                        st.factor_input = factor_init.clone();
                         (construir_subtitulo(&st.meta), calcular_en_vivo(&st))
                     };
                     form_errors::limpiar(win);
                     let d = win.global::<AppData>();
                     d.set_papel_trabajo_subtitulo(subtitulo.into());
-                    d.set_papel_trabajo_sdi_input("".into());
-                    d.set_papel_trabajo_factor_input(factor_def.into());
+                    d.set_papel_trabajo_sdi_input(sdi_init.into());
+                    d.set_papel_trabajo_factor_input(factor_init.into());
                     publicar_resumen_ui(win, &papel);
                     d.set_papel_trabajo_mostrar(true);
                 }
@@ -248,9 +288,16 @@ pub fn wire_papel_trabajo_callbacks(
         );
     });
 
-    // Cerrar modal
+    // Cerrar modal (recuerda SDI y factor para la próxima apertura)
     let ui_weak_close = main_window.as_weak();
+    let pool_close = db_pool.clone();
+    let sess_close = session.clone();
     app_logic.on_papel_trabajo_cerrar(move || {
+        if let (Some(pool), Ok(st)) = (pool_close.as_ref(), sess_close.lock()) {
+            if let Some(id_rev) = st.id_revision {
+                persistir_sdi_factor(pool, id_rev, &st.sdi_input, &st.factor_input);
+            }
+        }
         if let Some(win) = ui_weak_close.upgrade() {
             form_errors::limpiar(&win);
             win.global::<AppData>().set_papel_trabajo_mostrar(false);
@@ -287,11 +334,12 @@ pub fn wire_papel_trabajo_callbacks(
 
     // Exportar Excel: valida con form_errors, genera el archivo en segundo plano y guarda con guardar_como
     let ui_weak_exp = main_window.as_weak();
+    let pool_exp = db_pool.clone();
     let sess_exp = session.clone();
     app_logic.on_papel_trabajo_exportar(move || {
         let Some(win) = ui_weak_exp.upgrade() else { return };
 
-        let (meta, periodo, papel, out_file) = {
+        let (id_revision, sdi_raw, factor_raw, meta, periodo, papel, out_file) = {
             let Ok(st) = sess_exp.lock() else { return };
             let mut errores = ErroresFormulario::new();
             let sdi = match parsear_sdi_propuesto(&st.sdi_input) {
@@ -326,7 +374,15 @@ pub fn wire_papel_trabajo_callbacks(
             let fecha = chrono::Local::now().date_naive();
             let filename = nombre_archivo_papel_trabajo(&st.meta.revision_folio, fecha);
             let out_file = output_dir.join(filename);
-            (st.meta.clone(), st.periodo, papel, out_file)
+            (
+                st.id_revision,
+                st.sdi_input.clone(),
+                st.factor_input.clone(),
+                st.meta.clone(),
+                st.periodo,
+                papel,
+                out_file,
+            )
         };
 
         ejecutar_con_avance(
@@ -334,6 +390,9 @@ pub fn wire_papel_trabajo_callbacks(
             "Generando papel de trabajo",
             "Construyendo libro de Excel con fórmulas vivas…",
             move || -> Result<PathBuf, String> {
+                if let (Some(pool), Some(id_rev)) = (pool_exp.as_ref(), id_revision) {
+                    persistir_sdi_factor(pool, id_rev, &sdi_raw, &factor_raw);
+                }
                 papel_trabajo_excel::exportar(&out_file, &meta, periodo, &papel)?;
                 Ok(out_file)
             },
