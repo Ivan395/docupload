@@ -193,7 +193,8 @@ component TarjetaObraItem inherits Rectangle {
     }
 }
 
-// Fila de la tabla de empleado-mes de la obra seleccionada.
+// Fila de la tabla de empleado-mes de la obra seleccionada. Todas las columnas parten de ancho 0 y se reparten
+// solo por su proporción: así quedan iguales al encabezado sin importar el largo del texto.
 component RenglonObraItem inherits Rectangle {
     in property <AsigObraRenglon> r;
     callback alternar();
@@ -207,6 +208,7 @@ component RenglonObraItem inherits Rectangle {
         spacing: 8px;
 
         ObraCasilla {
+            cross-axis-self-alignment: center;
             marcado: root.r.seleccionado;
             clicked => { root.alternar(); }
         }
@@ -218,6 +220,8 @@ component RenglonObraItem inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 3;
+            preferred-width: 0px;
+            min-width: 0px;
         }
         Text {
             text: root.r.nss;
@@ -226,6 +230,8 @@ component RenglonObraItem inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 2;
+            preferred-width: 0px;
+            min-width: 0px;
         }
         Text {
             text: root.r.etiqueta_mes;
@@ -233,6 +239,8 @@ component RenglonObraItem inherits Rectangle {
             color: #334155;
             vertical-alignment: center;
             horizontal-stretch: 1;
+            preferred-width: 0px;
+            min-width: 0px;
         }
         Text {
             text: root.r.dias + " d. obra";
@@ -241,6 +249,8 @@ component RenglonObraItem inherits Rectangle {
             color: #1d4ed8;
             vertical-alignment: center;
             horizontal-stretch: 1;
+            preferred-width: 0px;
+            min-width: 0px;
         }
         Text {
             text: root.r.dias_cedula + " d. cédula";
@@ -248,6 +258,8 @@ component RenglonObraItem inherits Rectangle {
             color: #64748b;
             vertical-alignment: center;
             horizontal-stretch: 1;
+            preferred-width: 0px;
+            min-width: 0px;
         }
     }
 }
@@ -266,6 +278,7 @@ component CandidatoItem inherits Rectangle {
         spacing: 8px;
 
         ObraCasilla {
+            cross-axis-self-alignment: center;
             marcado: root.r.seleccionado;
             clicked => { root.alternar(); }
         }
@@ -277,6 +290,8 @@ component CandidatoItem inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 3;
+            preferred-width: 0px;
+            min-width: 0px;
         }
         Text {
             text: root.r.nss;
@@ -285,6 +300,8 @@ component CandidatoItem inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 2;
+            preferred-width: 0px;
+            min-width: 0px;
         }
         Text {
             text: root.r.etiqueta_mes;
@@ -292,6 +309,8 @@ component CandidatoItem inherits Rectangle {
             color: #334155;
             vertical-alignment: center;
             horizontal-stretch: 1;
+            preferred-width: 0px;
+            min-width: 0px;
         }
         Text {
             text: root.r.dias + " días libres";
@@ -299,7 +318,7 @@ component CandidatoItem inherits Rectangle {
             font-weight: 700;
             color: root.r.dias > 0 ? #166534 : #b45309;
             vertical-alignment: center;
-            horizontal-stretch: 1;
+            width: 100px;
         }
     }
 }
@@ -442,11 +461,11 @@ export component AsignacionObraView inherits FocusScope {
                         spacing: 8px;
 
                         Rectangle { width: 18px; }
-                        Text { text: "Empleado"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 3; }
-                        Text { text: "NSS"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 2; }
-                        Text { text: "Mes"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 1; }
-                        Text { text: "Días obra"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 1; }
-                        Text { text: "Días cédula"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: "Empleado"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 3; preferred-width: 0px; min-width: 0px; }
+                        Text { text: "NSS"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 2; preferred-width: 0px; min-width: 0px; }
+                        Text { text: "Mes"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; }
+                        Text { text: "Días obra"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; }
+                        Text { text: "Días cédula"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; }
                     }
                 }
 
@@ -535,10 +554,10 @@ export component AsignacionObraView inherits FocusScope {
                         spacing: 8px;
 
                         Rectangle { width: 18px; }
-                        Text { text: "Empleado"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 3; }
-                        Text { text: "NSS"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 2; }
-                        Text { text: "Mes"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 1; }
-                        Text { text: "Disponibles"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: "Empleado"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 3; preferred-width: 0px; min-width: 0px; }
+                        Text { text: "NSS"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 2; preferred-width: 0px; min-width: 0px; }
+                        Text { text: "Mes"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; }
+                        Text { text: "Disponibles"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; width: 100px; }
                     }
                 }
 

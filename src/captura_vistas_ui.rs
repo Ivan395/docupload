@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 17] = [
+const ESCENAS: [Escena; 18] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -86,6 +86,7 @@ const ESCENAS: [Escena; 17] = [
     Escena { nombre: "papel_trabajo", vista: 9, preparar: escena_papel_trabajo },
     Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
+    Escena { nombre: "asig_obra", vista: 7, preparar: escena_asig_obra },
     Escena { nombre: "cedulas_detalle", vista: 6, preparar: escena_cedulas_detalle },
     Escena { nombre: "cedulas_omitidos", vista: 6, preparar: escena_cedulas_omitidos },
 ];
@@ -516,6 +517,43 @@ fn escena_papel_trabajo(a: &AppData) {
     a.set_papel_trabajo_otras_percepciones_str("$975.80".into());
     a.set_papel_trabajo_avisos(lista(&["Las nóminas cubren 300 días y las cédulas 321: revisa los faltantes antes de usar la base omitida."]));
     a.set_papel_trabajo_mostrar(true);
+}
+
+/// Pestaña "Asignación por obra" con una obra elegida: las columnas deben quedar bajo su encabezado.
+fn escena_asig_obra(a: &AppData) {
+    a.set_reporte_liquidaciones_access_allowed(true);
+    a.set_reporte_tab_idx(2);
+    a.set_asig_obra_tarjetas(ModelRc::new(VecModel::from(vec![AsigObraTarjeta {
+        id_obra: "1".into(),
+        numero: "C1229500".into(),
+        label: "C1229500".into(),
+        vigencia: "13/04/2026 – 09/09/2026".into(),
+        monto: "$1,598,220.00".into(),
+        empleados: 2,
+        empleado_mes: 12,
+        dias: 300,
+        gps: "$991.72".into(),
+        valor_guarderia: "$99,172.00".into(),
+        limite_18: "$287,679.60".into(),
+        supera_18: false,
+        sin_monto: false,
+        color_idx: 0,
+    }])));
+    a.set_asig_obra_sel_id("1".into());
+    a.set_asig_obra_sel_titulo("C1229500".into());
+    let filas: Vec<AsigObraRenglon> = (0..8)
+        .map(|i| AsigObraRenglon {
+            id_reporte: format!("{i}").into(),
+            id_empleado: format!("{i}").into(),
+            nombre: NOMBRES_EMPLEADOS[i].into(),
+            nss: "52017898700".into(),
+            etiqueta_mes: if i % 2 == 0 { "NOV 2026".into() } else { "MAY 2026".into() },
+            dias: if i % 2 == 0 { 4 } else { 15 },
+            dias_cedula: 30,
+            seleccionado: i == 1,
+        })
+        .collect();
+    a.set_asig_obra_renglones(ModelRc::new(VecModel::from(filas)));
 }
 
 /// Resumen de cédulas con nombres de largos distintos: las columnas deben quedar bajo su encabezado.

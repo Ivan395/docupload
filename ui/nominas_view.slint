@@ -233,7 +233,7 @@ export component NominasView inherits Rectangle {
                 }
 
                 Text {
-                    text: AppData.nominas_subtitle != "" ? AppData.nominas_subtitle : "Percepciones, días pagados y fechas de pago por trabajador.";
+                    text: AppData.nominas_subtitle != "" ? (AppData.selected_revision_folio != "" ? "Revisión " + AppData.selected_revision_folio + " · " : "") + AppData.nominas_subtitle : "Percepciones, días pagados y fechas de pago por trabajador.";
                     font-size: 13px;
                     font-weight: 500;
                     color: #64748b;
@@ -726,7 +726,7 @@ export component NominasView inherits Rectangle {
                                         padding-left: 6px;
                                         padding-right: 6px;
                                         spacing: 4px;
-                                        Text { text: "▸"; font-size: 9px; color: #15803d; vertical-alignment: center; }
+                                        Text { text: "›"; font-size: 13px; color: #15803d; vertical-alignment: center; }
                                         Text {
                                             text: item.total_percepciones_str;
                                             font-size: 11.5px;
