@@ -72,6 +72,7 @@ mod revisiones_lote_logic;
 mod revisiones_lote_view_logic;
 mod fases_revision_ui;
 mod entregable_logic;
+mod navegacion_logic;
 mod operacion_ui;
 mod papel_trabajo;
 pub mod sat;
@@ -5141,6 +5142,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     &format!("Destino: {} (ID {}), Cliente='{}', RP='{}', Rev='{}'", view_name, view_idx, client_id, rp_id, rev_id),
                 );
 
+                // La intención de "Realizar Reporte" solo sobrevive mientras el usuario está en Revisiones o Clientes/RP
+                if !matches!(view_idx, 2 | 3 | 7) {
+                    navegacion_logic::limpiar_reporte_pendiente();
+                }
+
                 // Validación estricta de deshabilitación:
                 // View 2 (RP) y View 5 (Empleados) requieren cliente seleccionado
                 if (view_idx == 2 || view_idx == 5) && client_id.is_empty() {
@@ -5248,7 +5254,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     if !rev_id.is_empty() {
                         sync_and_load_reporte_data(&ui, &pool_clone, &reporte_session_clone, &rev_id, false);
                     } else {
-                        crate::show_toast_message(&ui, "Selecciona primero una revisión para ver el Reporte de Liquidaciones.");
+                        // Sin revisión: se lleva a Revisiones del registro patronal para elegirla;
+                        // al elegirla (Ir a la Corrección) se abre directo el reporte
+                        navegacion_logic::marcar_reporte_pendiente();
+                        app_data.set_current_view(3);
+                        crate::show_toast_message(&ui, "Elige la revisión cuyo Reporte de Liquidaciones quieres ver.");
                     }
                 }
 
@@ -5321,17 +5331,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             load_registros_patronales_ui(&ui, pool, &client_id);
                         }
                         3 => {
-                            app_data.set_selected_revision_id("".into());
-                            app_data.set_selected_revision_nombre("".into());
-                            app_data.set_selected_revision_folio("".into());
-                            app_data.set_revision_has_cedulas(false);
-                            app_data.set_revision_has_nominas(false);
-                            app_data.set_revision_has_liquidaciones(false);
-                            app_data.set_revision_has_obras(false);
-                            app_data.set_revision_has_all_data(false);
-                            app_data.set_cedulas_access_allowed(false);
-                            app_data.set_reportes_liquidaciones_data_exists(false);
-                            app_data.set_nominas_access_allowed(false);
+                            // La revisión activa se conserva al volver a Revisiones (no se limpia)
                             load_revisiones_ui(&ui, pool, &rp_id);
                         }
                         4 => {
@@ -5458,6 +5458,10 @@ fn main() -> Result<(), slint::PlatformError> {
                             }
                         }
                     }
+                }
+                // Si el usuario pidió "Realizar Reporte" sin revisión, ahora que ya eligió una entra al reporte
+                if navegacion_logic::tomar_reporte_pendiente() {
+                    ui.global::<AppLogic>().invoke_navigate_view(7);
                 }
             }
         });
@@ -6325,8 +6329,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 app_data.set_obra_form_numero_msg("".into());
                 app_data.set_obra_form_clase_val("PRIVADA".into());
                 app_data.set_obra_form_tipo_obra("".into());
-                app_data.set_obra_form_fecha_inicio("".into());
-                app_data.set_obra_form_fecha_fin("".into());
+                // Al crear, las fechas se precargan con el periodo de la revisión activa (editables)
+                let rev_sel = app_data.get_selected_revision_id().to_string();
+                let (periodo_ini, periodo_fin) = app_data
+                    .get_revisiones_list()
+                    .iter()
+                    .find(|r| r.id.as_str() == rev_sel)
+                    .map(|r| (r.periodo_inicio.to_string(), r.periodo_fin.to_string()))
+                    .unwrap_or_default();
+                app_data.set_obra_form_fecha_inicio(navegacion_logic::fecha_o_vacio(&periodo_ini).into());
+                app_data.set_obra_form_fecha_fin(navegacion_logic::fecha_o_vacio(&periodo_fin).into());
                 app_data.set_obra_form_ubicacion("".into());
                 app_data.set_obra_form_superficie("".into());
                 app_data.set_obra_form_monto("".into());
