@@ -263,6 +263,7 @@ fn pick_nominas_carpeta(
     crate::explorador_carpeta::abrir_explorador_carpeta(
         win,
         "Seleccionar Carpeta con Nóminas (XML, ZIP o RAR)",
+        crate::file_dialog::TipoCarpeta::Nominas,
         move |win, folder_path, escaneo| {
             log::info!(
                 "Escaneo recursivo de nóminas en '{}': {} archivo(s), {} carpeta(s) sin acceso",
