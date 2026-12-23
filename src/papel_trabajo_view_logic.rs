@@ -121,6 +121,20 @@ fn calcular_en_vivo(st: &PapelTrabajoSessionState) -> PapelTrabajo {
     )
 }
 
+/// Avisos por lo que está escrito: con un dato no válido las cifras se calculan sin él y hay que decirlo.
+fn avisos_de_captura(sdi: &str, factor: &str) -> Vec<String> {
+    let mut avisos = Vec::new();
+    if parsear_sdi_propuesto(sdi).is_err() {
+        avisos.push("El salario propuesto no es un número válido: las cifras no lo toman en cuenta.".to_string());
+    }
+    if parsear_factor_integracion(factor).is_err() {
+        avisos.push(format!(
+            "El factor de integración no es válido: las cifras usan el mínimo de ley ({FACTOR_INTEGRACION_MINIMO})."
+        ));
+    }
+    avisos
+}
+
 fn publicar_resumen_ui(ui: &MainWindow, p: &PapelTrabajo) {
     let d = ui.global::<AppData>();
     d.set_papel_trabajo_dias_cedula_str(p.dias_cedula.to_string().into());
@@ -137,7 +151,8 @@ fn publicar_resumen_ui(ui: &MainWindow, p: &PapelTrabajo) {
     d.set_papel_trabajo_sdi_necesario_str(sdi_nec.into());
     d.set_papel_trabajo_otras_percepciones_str(fmt_money(p.otras_percepciones).into());
 
-    let avisos: Vec<SharedString> = p.avisos().into_iter().map(Into::into).collect();
+    let captura = avisos_de_captura(&d.get_papel_trabajo_sdi_input(), &d.get_papel_trabajo_factor_input());
+    let avisos: Vec<SharedString> = captura.into_iter().chain(p.avisos()).map(Into::into).collect();
     d.set_papel_trabajo_avisos(ModelRc::new(VecModel::from(avisos)));
 }
 
@@ -370,6 +385,13 @@ pub fn wire_papel_trabajo_callbacks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn papel_trabajo_avisa_de_datos_no_validos() {
+        assert!(avisos_de_captura("", "1.04931507").is_empty());
+        assert!(avisos_de_captura("350", "1.05").is_empty());
+        assert_eq!(avisos_de_captura("abc", "xyz").len(), 2);
+    }
 
     #[test]
     fn papel_trabajo_parsea_sdi_y_factor() {

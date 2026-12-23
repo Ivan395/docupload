@@ -412,6 +412,12 @@ pub fn resumen_avance(m: &MatrizAsignacion) -> ResumenAvance {
 /// Texto de orientación para el usuario según el escenario.
 pub fn texto_escenario(r: &ResumenAvance) -> String {
     match r.escenario {
+        Escenario::TodosVinculados if r.inconsistencias == 0 && r.sin_obra == 0 => {
+            "Todos tienen obra y no hay inconsistencias: ya puedes exportar.".to_string()
+        }
+        Escenario::TodosVinculados if r.inconsistencias == 0 => {
+            format!("Casi todos tienen obra: faltan {} empleado-mes sin obra.", r.sin_obra)
+        }
         Escenario::TodosVinculados => format!(
             "Casi todos tienen obra: revisa las {} inconsistencias y exporta.",
             r.inconsistencias
@@ -1603,7 +1609,8 @@ mod tests {
 
         let todos = armar(19); // 95 %
         assert_eq!(todos.escenario, Escenario::TodosVinculados);
-        assert!(texto_escenario(&todos).contains("revisa las 0 inconsistencias"));
+        assert!(texto_escenario(&todos).contains("faltan 1 empleado-mes sin obra"));
+        assert!(texto_escenario(&armar(20)).contains("ya puedes exportar"));
 
         let algunos = armar(10); // 50 %
         assert_eq!(algunos.escenario, Escenario::Algunos);

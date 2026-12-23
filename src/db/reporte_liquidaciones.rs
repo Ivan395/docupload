@@ -2544,10 +2544,11 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
     }
 
     // 3. Sincronizar reportes_vinculaciones_obras_liquidaciones y re-evaluar triggers para todos los padres afectados
-    for pid in affected_parents {
+    let padres: Vec<Uuid> = affected_parents.into_iter().collect();
+    for pid in &padres {
         tx.execute(
             "DELETE FROM reportes_vinculaciones_obras_liquidaciones WHERE id_reporte_liquidacion = $1",
-            &[&pid],
+            &[pid],
         ).map_err(|e| format!("Error limpiando vinculaciones reporte {}: {}", pid, crate::db::schema::format_pg_error(&e)))?;
 
         tx.execute(
@@ -2560,14 +2561,12 @@ pub fn cleanup_all_duplicate_reportes_detalles(client: &mut Client) -> Result<(u
             WHERE id_reporte_liquidacion = $1 AND id_registro_obra IS NOT NULL
             GROUP BY id_registro_obra, id_reporte_liquidacion
             "#,
-            &[&pid],
+            &[pid],
         ).map_err(|e| format!("Error reinsertando vinculaciones reporte {}: {}", pid, crate::db::schema::format_pg_error(&e)))?;
-
-        let _ = tx.execute(
-            "UPDATE reportes_detalles_liquidaciones SET id = id WHERE id_reporte_liquidacion = $1",
-            &[&pid],
-        );
     }
+
+    // Los importes quedan con la regla única de prorrateo: patronal + obrera = subtotal en cada renglón
+    crate::db::prorrateo::recalcular_prorrateo_tx(&mut tx, &padres)?;
 
     tx.commit().map_err(|e| format!("Error commit de limpieza global: {}", e))?;
     Ok((reassigned_count, deleted_count))

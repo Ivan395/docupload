@@ -1301,7 +1301,6 @@ export global AppData {
     in-out property <string> cedulas_periodo_rango_str: "";
     in-out property <string> cedulas_periodo_sub_str: "";
     in-out property <int> cedulas_mensuales_count: 0;
-    in-out property <int> cedulas_bimestrales_count: 0;
     in-out property <string> cedulas_sbc_promedio_str: "$0.00 MXN / día";
     in-out property <string> cedulas_sbc_sub_str: "";
     in-out property <string> cedulas_sbc_min_str: "Mínimo: $0.00";
@@ -1471,7 +1470,7 @@ export global AppData {
 
     // Columnas dinámicas de percepciones del reporte de nóminas
     in-out property <[string]> nominas_percepcion_headers: [];
-    in-out property <length> nominas_table_min_width: 1540px;
+    in-out property <length> nominas_table_min_width: 1642px;
     // --- Vista 7: Reporte de Liquidaciones y Prorrateo por Obra ---
     in-out property <bool> reporte_liquidaciones_access_allowed: false;
 
@@ -1700,7 +1699,6 @@ export global AppData {
     in-out property <string> reporte_footer_total_subtotal_str: "$0.00";
 
     // Resumen de Totales por Mes (sólo para "Todos los meses")
-    in-out property <bool> show_reporte_totales_por_mes: true;
     in-out property <[ReporteMesTotalItem]> reporte_totales_por_mes: [];
 
     // Análisis de Guarderías (Tope 18% por Registro de Obra del Usuario)

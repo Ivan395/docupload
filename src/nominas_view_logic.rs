@@ -471,8 +471,8 @@ pub fn render_nominas_ui(ui: &MainWindow, state: &NominasSessionState) {
             .map(|h| h.as_str().into())
             .collect::<Vec<SharedString>>(),
     )));
-    // 1708px de columnas fijas + 110px por columna de percepción.
-    let min_w = 1708.0 + (state.percepcion_headers.len() as f32) * 110.0;
+    // 1810px de columnas fijas + 110px por columna de percepción.
+    let min_w = 1810.0 + (state.percepcion_headers.len() as f32) * 110.0;
     d.set_nominas_table_min_width(min_w);
 
     // Totales por registro patronal de obras creadas por el usuario
