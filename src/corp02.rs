@@ -17,6 +17,21 @@ pub struct Domicilio {
 }
 
 impl Domicilio {
+    /// Copia con todos los datos en mayúsculas, como se presentan en los formatos del IMSS.
+    pub fn en_mayusculas(&self) -> Self {
+        let m = |v: &str| v.trim().to_uppercase();
+        Self {
+            calle: m(&self.calle),
+            num_ext: m(&self.num_ext),
+            num_int: m(&self.num_int),
+            colonia: m(&self.colonia),
+            municipio: m(&self.municipio),
+            localidad: m(&self.localidad),
+            entidad: m(&self.entidad),
+            cp: m(&self.cp),
+        }
+    }
+
     /// Arma el domicilio en una sola línea legible, omitiendo partes vacías.
     pub fn en_linea(&self) -> String {
         let mut partes: Vec<String> = Vec::new();

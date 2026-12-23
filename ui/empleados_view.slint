@@ -2,6 +2,7 @@ import { ScrollView, LineEdit, Button, Switch } from "std-widgets.slint";
 import { AppData, AppLogic, EmpleadoData } from "models.slint";
 import { HistorialEmpleadoModal } from "historial_empleado_modal.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
+import { Buscador } from "common.slint";
 
 export component EmpleadosView inherits Rectangle {
     background: #f8fafc;
@@ -174,15 +175,15 @@ export component EmpleadosView inherits Rectangle {
                 // Buscador de Empleados
                 // Se angosta en ventanas chicas para que los filtros y el conteo no se salgan por la derecha
                 HorizontalLayout {
-                    spacing: 10px;
                     alignment: start;
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    Text { text: "🔍"; font-size: 13px; vertical-alignment: center; }
-                    LineEdit {
-                        preferred-width: 320px;
-                        min-width: 150px;
-                        max-width: 320px;
+                    Buscador {
+                        preferred-width: 340px;
+                        min-width: 230px;
+                        max-width: 340px;
+                        height: 36px;
+                        cross-axis-self-alignment: center;
                         text <=> AppData.empleados_search;
                         placeholder-text: "Nombre, RFC, CURP o NSS";
                         edited => { AppLogic.filter_empleados_search(); }

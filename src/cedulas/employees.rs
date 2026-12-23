@@ -174,6 +174,21 @@ pub fn is_curp_candidate(s: &str) -> bool {
         && chars[4..10].iter().all(|c| c.is_ascii_digit())
 }
 
+/// Separa una CURP que el PDF trae pegada a la clave de ubicación («…N09N1» → CURP + «N1»).
+/// Exige la forma completa de la CURP (sexo, letras y dígito final) para no partir otra cosa.
+pub fn separar_curp_pegada(token: &str) -> Option<(String, String)> {
+    let limpio: Vec<char> = crate::validation::clean_alphanumeric_input(token).chars().collect();
+    if limpio.len() < 19 || limpio.len() > 26 {
+        return None;
+    }
+    let curp: String = limpio[..18].iter().collect();
+    let forma = is_curp_candidate(&curp)
+        && matches!(limpio[10], 'H' | 'M')
+        && limpio[11..16].iter().all(|c| c.is_ascii_alphabetic())
+        && limpio[17].is_ascii_digit();
+    forma.then(|| (curp, limpio[18..].iter().collect()))
+}
+
 pub fn is_rfc_candidate(s: &str) -> bool {
     let clean = crate::validation::clean_alphanumeric_input(s);
     if clean.len() < 10 || clean.len() > 13 {
@@ -350,7 +365,14 @@ pub fn clean_name_and_extract_pension(raw_name: &str) -> (String, Option<String>
 /// Soporta múltiples tokens de registros de obras (ej. C0617880-15 C0640941-7 C0640943-9)
 /// evitando que se queden incrustados en el nombre del trabajador.
 pub fn parse_encabezado_tokens(resto: &str) -> EncabezadoTokens {
-    let tokens: Vec<&str> = resto.split_whitespace().collect();
+    let separados: Vec<String> = resto
+        .split_whitespace()
+        .flat_map(|t| match separar_curp_pegada(t) {
+            Some((curp, clave)) => vec![curp, clave],
+            None => vec![t.to_string()],
+        })
+        .collect();
+    let tokens: Vec<&str> = separados.iter().map(String::as_str).collect();
     let mut fin = tokens.len();
 
     let mut curp = None;
@@ -937,6 +959,18 @@ mod tests {
 
         assert_eq!(emp.nombre.as_deref(), Some("JIMENEZ DE LA FUENTE MARIA ALEJANDRA"));
         assert_eq!(emp.clave_ubicacion, None);
+    }
+
+    /// Regresión: con la CURP pegada a la clave de ubicación, ambas quedaban dentro del nombre.
+    #[test]
+    fn curp_pegada_a_la_clave_de_ubicacion_se_separa() {
+        let t = parse_encabezado_tokens("PEREZ GARCIA ANA PEGA900101MDFRRN09N1");
+        assert_eq!(t.nombre, "PEREZ GARCIA ANA");
+        assert_eq!(t.curp.as_deref(), Some("PEGA900101MDFRRN09"));
+        assert_eq!(t.clave_ubicacion.as_deref(), Some("N1"));
+
+        assert_eq!(separar_curp_pegada("PEGA900101MDFRRN09"), None);
+        assert_eq!(separar_curp_pegada("GUADALUPEMARIADELOSANGELES"), None);
     }
 
     /// Regresión: un RFC genérico del SAT es válido como dato y debe conservarse,

@@ -1,6 +1,7 @@
 import { ScrollView, LineEdit, TextEdit, Button, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic, RegistroPatronalData } from "models.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
+import { Buscador } from "common.slint";
 
 export component RegistrosPatronalesView inherits Rectangle {
     background: #f8fafc;
@@ -167,25 +168,22 @@ export component RegistrosPatronalesView inherits Rectangle {
                 alignment: space-between;
 
                 // Buscador de Registros Patronales
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: center;
-                    Text { text: "🔍"; font-size: 13px; vertical-alignment: center; }
-                    LineEdit {
-                        width: 340px;
-                        text <=> AppData.rp_search;
-                        placeholder-text: "Buscar por NRP, Actividad o Delegación...";
-                        edited => { AppLogic.filter_rp_search(); }
-                    }
+                Buscador {
+                    width: 380px;
+                    height: 36px;
+                    cross-axis-self-alignment: center;
+                    text <=> AppData.rp_search;
+                    placeholder-text: "Buscar por NRP, Actividad o Delegación...";
+                    edited => { AppLogic.filter_rp_search(); }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: center;
+                    cross-axis-self-alignment: center;
 
                     Rectangle {
                         height: 26px;
-                        cross-axis-self-alignment: center;
                         border-radius: 13px;
                         background: #eff6ff;
                         border-width: 1px;
