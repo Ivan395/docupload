@@ -76,7 +76,7 @@ pub async fn conectar_pg(cfg: &ConfigRemota, cred: &CredencialesAnalista) -> Res
 pub async fn conectar_listener_permisos(
     cfg: &ConfigRemota,
     cred: &CredencialesAnalista,
-) -> Resultado<sqlx::postgres::PgListener> {
+) -> Resultado<crate::runtime::EnRuntime<sqlx::postgres::PgListener>> {
     let ssl = PgSslMode::from_str(&cfg.pg_ssl_mode).unwrap_or(PgSslMode::Prefer);
     let opciones = PgConnectOptions::new()
         .host(&cfg.pg_host)
@@ -88,7 +88,7 @@ pub async fn conectar_listener_permisos(
         .application_name("docupload-permisos-rt")
         .log_slow_statements(log::LevelFilter::Debug, Duration::from_secs(5));
     let limite = Duration::from_secs(cfg.timeout_s.max(1) as u64 + 15);
-    let mut listener = con_limite_de(limite, "la conexión de escucha de permisos", async {
+    let mut listener = crate::runtime::EnRuntime::nuevo(con_limite_de(limite, "la conexión de escucha de permisos", async {
         let pool = PgPoolOptions::new()
             .max_connections(1)
             .max_lifetime(None)
@@ -103,7 +103,7 @@ pub async fn conectar_listener_permisos(
         l.ignore_pool_close_event(true);
         Ok::<_, Error>(l)
     })
-    .await?;
+    .await?);
     con_limite_de(limite, "la suscripción al canal docu_permisos", async {
         listener
             .listen("docu_permisos")
@@ -147,17 +147,18 @@ pub async fn cambiar_contrasena_pg(cfg: &ConfigRemota, cred: &CredencialesAnalis
 /// Candado de una herramienta de mantenimiento en el servidor (9.6): `pg_try_advisory_lock` en una conexión
 /// propia, que lo conserva mientras viva. Se libera con [`CandadoMantenimiento::soltar`] (o al cerrar la conexión).
 pub struct CandadoMantenimiento {
-    con: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    con: crate::runtime::EnRuntime<sqlx::pool::PoolConnection<sqlx::Postgres>>,
     id: i64,
 }
 
 impl CandadoMantenimiento {
     /// Intenta tomar el candado `id`. `Ok(None)` si otro equipo ya lo tiene.
     pub async fn tomar(pg: &PgPool, id: i64) -> Resultado<Option<Self>> {
-        let mut con = con_limite("tomar el candado de mantenimiento", pg.acquire()).await?;
+        let mut con =
+            crate::runtime::EnRuntime::nuevo(con_limite("tomar el candado de mantenimiento", pg.acquire()).await?);
         let ok: bool = con_limite(
             "tomar el candado de mantenimiento",
-            sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(id).fetch_one(&mut *con),
+            sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(id).fetch_one(&mut **con),
         )
         .await?;
         Ok(ok.then_some(CandadoMantenimiento { con, id }))
@@ -166,7 +167,7 @@ impl CandadoMantenimiento {
     pub async fn soltar(mut self) -> Resultado<()> {
         con_limite(
             "soltar el candado de mantenimiento",
-            sqlx::query("SELECT pg_advisory_unlock($1)").bind(self.id).execute(&mut *self.con),
+            sqlx::query("SELECT pg_advisory_unlock($1)").bind(self.id).execute(&mut **self.con),
         )
         .await?;
         Ok(())

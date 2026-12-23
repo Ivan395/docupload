@@ -205,7 +205,14 @@ export component RegistrosObrasView inherits Rectangle {
 
                     btn_load_cedulas := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { AppLogic.open_resumen_cedulas_from_obras(); }
+                        // Con liquidaciones cargadas, "Resumen" lleva al Reporte de Liquidaciones (no a Cédulas)
+                        clicked => {
+                            if AppData.revision_has_cedulas {
+                                AppLogic.open_reporte_liquidaciones();
+                            } else {
+                                AppLogic.open_resumen_cedulas_from_obras();
+                            }
+                        }
                     }
                 }
 
@@ -334,7 +341,7 @@ export component RegistrosObrasView inherits Rectangle {
                         spacing: 4px;
                         Text { text: "TOTAL OBRAS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
                         Text {
-                            text: AppData.obras_list.length + " Obras";
+                            text: AppData.obras_list.length == 1 ? "1 Obra" : AppData.obras_list.length + " Obras";
                             font-size: 16px;
                             font-weight: 800;
                             color: #0f172a;
@@ -697,6 +704,7 @@ export component RegistrosObrasView inherits Rectangle {
 
                                     Text {
                                         text: "Tipo: " + obra.tipo_obra;
+                                        visible: obra.tipo_obra != "";
                                         font-size: 13px;
                                         font-weight: 600;
                                         color: #475569;
@@ -976,6 +984,9 @@ export component RegistrosObrasView inherits Rectangle {
                         VerticalLayout {
                             alignment: start;
                             spacing: 14px;
+                            // Margen a la derecha para que la barra de desplazamiento no tape los campos; margen abajo para el último renglón
+                            padding-right: 18px;
+                            padding-bottom: 8px;
 
                             // Línea 1: Número de Obra + Clase
                             HorizontalLayout {

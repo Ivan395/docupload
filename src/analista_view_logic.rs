@@ -3,7 +3,7 @@
 //! barra superior solo informa quién es. Las consultas a BD se hacen en hilos; las actualizaciones de UI vuelven
 //! al hilo de la interfaz con `invoke_from_event_loop`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use slint::ComponentHandle;
@@ -41,8 +41,20 @@ fn resolver<C: GenericClient>(client: &mut C, usuario: &str, nombre: &str) -> Re
     crear_o_obtener_analista(client, nombre)
 }
 
-/// Vuelve a identificar al analista de la computadora tras una sincronización. Se llama desde el hilo de
-/// sincronización: no toca la interfaz.
+/// Ventana principal, para mostrar al analista en cuanto se identifica.
+static VENTANA: OnceLock<slint::Weak<MainWindow>> = OnceLock::new();
+
+/// Muestra el nombre del analista en la barra superior (desde cualquier hilo).
+fn mostrar_analista(nombre: String) {
+    if let Some(ventana) = VENTANA.get() {
+        let _ = ventana.upgrade_in_event_loop(move |ui| {
+            ui.global::<AppData>().set_analista_actual_nombre(nombre.as_str().into());
+        });
+    }
+}
+
+/// Vuelve a identificar al analista de la computadora tras una sincronización (en el primer arranque la base
+/// local todavía no existe y solo se le puede identificar aquí). Se llama desde el hilo de sincronización.
 pub fn refrescar_analista_del_equipo() {
     let Some(pool) = crate::db::client::get_global_pool() else { return };
     let cred = match crate::sync_local::credenciales_del_equipo() {
@@ -58,6 +70,7 @@ pub fn refrescar_analista_del_equipo() {
         .and_then(|mut client| resolver(&mut *client, &cred.usuario, &cred.analista));
     match res {
         Ok(a) => {
+            mostrar_analista(a.nombre.clone());
             if id_analista_actual() != Some(a.id) {
                 fijar_analista_actual(Some(a));
                 // Las versiones vistas eran de otro analista.
@@ -70,6 +83,7 @@ pub fn refrescar_analista_del_equipo() {
 
 pub fn wire_analista_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPool>>) {
     let app_logic = main_window.global::<AppLogic>();
+    let _ = VENTANA.set(main_window.as_weak());
 
     // Arranque: identifica al analista asignado a esta computadora.
     if let Some(pool) = db_pool {

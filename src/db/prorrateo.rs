@@ -89,21 +89,52 @@ fn prorratear_rama(original: f64, factor: Decimal) -> Decimal {
     redondear_2(decimal_desde_f64(original) * factor)
 }
 
+/// Reparte los centavos que se pierden o sobran al redondear rama por rama, para que patronal + obrera sea igual
+/// al subtotal prorrateado. Los reciben las ramas cuyo redondeo se alejó más del valor exacto. Si en la cédula las
+/// ramas no suman el subtotal (falta un dato) no se ajusta nada.
+fn repartir_centavos(ramas: &mut [Decimal; 11], exactas: &[Decimal; 11], subtotal: Decimal) {
+    let centavo = Decimal::new(1, 2);
+    let exacto: Decimal = exactas.iter().sum();
+    if subtotal.is_zero() || (exacto - subtotal).abs() > centavo {
+        return;
+    }
+    let mut falta = subtotal - ramas.iter().sum::<Decimal>();
+    let paso = if falta.is_sign_negative() { -centavo } else { centavo };
+    let mut orden: Vec<usize> = (0..ramas.len()).filter(|i| !exactas[*i].is_zero()).collect();
+    orden.sort_by_key(|i| std::cmp::Reverse((exactas[*i] - ramas[*i]) * paso));
+    for i in orden {
+        if falta.is_zero() {
+            break;
+        }
+        ramas[i] += paso;
+        falta -= paso;
+    }
+}
+
 /// Prorratea todos los importes de un tramo con el factor dado.
-/// Cada rama se redondea individualmente; `patronal`/`obrera` son sumas de esas ramas redondeadas.
+/// Cada rama se redondea individualmente y los centavos de redondeo se reparten para que `patronal` + `obrera`
+/// (sumas de las ramas) coincida con el `subtotal`.
 pub fn prorratear(originales: &ImportesTramo, factor: Decimal) -> ImportesTramo {
-    let cf = prorratear_rama(originales.cf, factor);
-    let exc_pat = prorratear_rama(originales.exc_pat, factor);
-    let exc_obr = prorratear_rama(originales.exc_obr, factor);
-    let pd_pat = prorratear_rama(originales.pd_pat, factor);
-    let pd_obr = prorratear_rama(originales.pd_obr, factor);
-    let gmp_pat = prorratear_rama(originales.gmp_pat, factor);
-    let gmp_obr = prorratear_rama(originales.gmp_obr, factor);
-    let rt = prorratear_rama(originales.rt, factor);
-    let iv_pat = prorratear_rama(originales.iv_pat, factor);
-    let iv_obr = prorratear_rama(originales.iv_obr, factor);
-    let gps = prorratear_rama(originales.gps, factor);
+    let exactas: [Decimal; 11] = [
+        originales.cf,
+        originales.exc_pat,
+        originales.exc_obr,
+        originales.pd_pat,
+        originales.pd_obr,
+        originales.gmp_pat,
+        originales.gmp_obr,
+        originales.rt,
+        originales.iv_pat,
+        originales.iv_obr,
+        originales.gps,
+    ]
+    .map(|v| decimal_desde_f64(v) * factor);
+    let mut ramas = exactas.map(redondear_2);
     let subtotal = prorratear_rama(originales.subtotal, factor);
+    if factor != Decimal::ONE {
+        repartir_centavos(&mut ramas, &exactas, subtotal);
+    }
+    let [cf, exc_pat, exc_obr, pd_pat, pd_obr, gmp_pat, gmp_obr, rt, iv_pat, iv_obr, gps] = ramas;
 
     let patronal = cf + exc_pat + pd_pat + gmp_pat + rt + iv_pat + gps;
     let obrera = exc_obr + pd_obr + gmp_obr + iv_obr;
@@ -329,6 +360,31 @@ mod tests {
         let r = prorratear(&t, dec("0.5"));
         assert_eq!(r.patronal, 0.04);
         assert_eq!(r.obrera, 0.02);
+    }
+
+    /// Cédula de 30 días con 4 de obra: redondeando rama por rama, patronal + obrera pasaba del subtotal.
+    #[test]
+    fn patronal_mas_obrera_es_igual_al_subtotal() {
+        let cedula = ImportesTramo {
+            cf: 692.42,
+            pd_pat: 61.43,
+            pd_obr: 21.94,
+            gmp_pat: 92.15,
+            gmp_obr: 32.91,
+            rt: 490.48,
+            iv_pat: 153.58,
+            iv_obr: 54.85,
+            gps: 87.76,
+            subtotal: 1687.52,
+            ..Default::default()
+        };
+        for dias in 1..30 {
+            let r = prorratear(&cedula, factor_prorrateo(true, 30, dias, 0.0, 0.0, 0.0));
+            let suma = decimal_desde_f64(r.patronal) + decimal_desde_f64(r.obrera);
+            assert_eq!(suma, decimal_desde_f64(r.subtotal), "{dias} días");
+            let exacto = 692.42 * f64::from(dias) / 30.0;
+            assert!((r.cf - exacto).abs() < 0.0151, "{dias} días: {} vs {exacto}", r.cf);
+        }
     }
 
     #[test]

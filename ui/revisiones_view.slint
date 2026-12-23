@@ -191,7 +191,7 @@ export component RevisionesView inherits Rectangle {
                         alignment: center;
                         Text { text: "📑"; font-size: 13px; vertical-alignment: center; }
                         Text {
-                            text: "Cargar Cedulas de Cuotas";
+                            text: "Cargar Cédulas de Cuotas";
                             font-size: 12px;
                             font-weight: 700;
                             color: #ffffff;
@@ -205,7 +205,7 @@ export component RevisionesView inherits Rectangle {
                     }
                 }
 
-                // Botón + Nueva Revisión (F7)
+                // Botón + Nueva Revisión
                 Rectangle {
                     height: 38px;
                     cross-axis-self-alignment: center;
@@ -224,17 +224,6 @@ export component RevisionesView inherits Rectangle {
                             font-weight: 700;
                             color: #ffffff;
                             vertical-alignment: center;
-                        }
-                        Rectangle {
-                            height: 18px;
-                            cross-axis-self-alignment: center;
-                            border-radius: 3px;
-                            background: !AppData.selected_rp_is_valid_structure ? #64748b : #2563eb;
-                            HorizontalLayout {
-                                padding-left: 5px;
-                                padding-right: 5px;
-                                Text { text: "F7"; font-size: 9px; font-weight: 700; color: #ffffff; vertical-alignment: center; }
-                            }
                         }
                     }
 
@@ -327,7 +316,7 @@ export component RevisionesView inherits Rectangle {
                         spacing: 4px;
                         Text { text: "TOTAL REVISIONES"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
                         Text {
-                            text: AppData.revisiones_list.length + " Expedientes";
+                            text: AppData.revisiones_list.length == 1 ? "1 Expediente" : AppData.revisiones_list.length + " Expedientes";
                             font-size: 16px;
                             font-weight: 800;
                             color: #0f172a;
@@ -454,6 +443,9 @@ export component RevisionesView inherits Rectangle {
                     background: #ffffff;
                     border-width: 1px;
                     border-color: #cbd5e1;
+                    // Ctrl+K: pide foco y selecciona el texto del buscador (pedido por AppData)
+                    property <int> req_buscar: AppData.revisiones_focus_buscar;
+                    changed req_buscar => { buscador_rev.focus(); buscador_rev.select-all(); }
 
                     HorizontalLayout {
                         padding-left: 12px;
@@ -462,7 +454,7 @@ export component RevisionesView inherits Rectangle {
                         alignment: center;
 
                         Text { text: "🔍"; font-size: 12px; vertical-alignment: center; }
-                        LineEdit {
+                        buscador_rev := LineEdit {
                             text <=> AppData.revisiones_search;
                             placeholder-text: "Buscar por Folio IMSS, Nombre...";
                             edited => { AppLogic.filter_revisiones_search(); }
@@ -892,8 +884,13 @@ export component RevisionesView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 spacing: 2px;
                                 Text { text: "F. Máx Entrega IMSS"; font-size: 11px; font-weight: 700; color: #64748b; }
-                                Text { text: rev.fecha_maxima_entrega_imss; font-size: 13px; font-weight: 800; color: #0f172a; }
-                                Text { text: "Cumplido"; font-size: 10px; color: #059669; }
+                                // Sin fecha capturada: se dice «Sin fecha»
+                                Text {
+                                    text: (rev.fecha_maxima_entrega_imss == "-- / -- / ----" || rev.fecha_maxima_entrega_imss == "") ? "Sin fecha" : rev.fecha_maxima_entrega_imss;
+                                    font-size: 13px;
+                                    font-weight: 800;
+                                    color: (rev.fecha_maxima_entrega_imss == "-- / -- / ----" || rev.fecha_maxima_entrega_imss == "") ? #94a3b8 : #0f172a;
+                                }
                             }
 
                             // 5. F. Aprobación IMSS

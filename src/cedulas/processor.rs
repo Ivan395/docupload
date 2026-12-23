@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::archives::collect_or_extract_files;
-use crate::cedulas::business::Business;
+use crate::cedulas::business::{month_to_num, Business};
+use crate::cedulas::clasificacion::{motivos_descarte_extemporaneas, ClavePeriodo, TipoDocumentoCedula};
 use crate::cedulas::employees::{Columns, Employee};
 use crate::cedulas::excel::Excel;
 use crate::cedulas::pdf_extractor::{clean_text, extract_with_layout};
@@ -70,6 +71,22 @@ pub fn get_employee_data(data: &str, patterns: &OCRPatterns) -> Vec<Employee> {
         }
     }
     employees
+}
+
+/// Registro patronal, mes y año del primer trabajador legible del documento.
+fn clave_periodo_de(secciones: &[(Business, Vec<Employee>)]) -> Option<ClavePeriodo> {
+    let (biz, emps) = secciones.iter().find(|(_, e)| !e.is_empty())?;
+    let primero = emps.first()?;
+    let mes = month_to_num(primero.mes_periodo.as_deref().unwrap_or("ENERO"));
+    let anio = primero.anio_periodo.as_deref()?.trim().parse::<i32>().ok()?;
+    if !(1..=12).contains(&mes) {
+        return None;
+    }
+    Some(ClavePeriodo {
+        rp: canonical_reg(biz.registro_patronal.as_deref().unwrap_or("")),
+        mes,
+        anio,
+    })
 }
 
 fn normalize_ascii_lower(s: &str) -> String {
@@ -164,7 +181,7 @@ pub fn process_cedulas(
         .build()
         .map_err(|e| format!("Error creando thread pool para cédulas: {}", e))?;
 
-    let parse_results: Vec<Result<(String, Vec<(Business, Vec<Employee>)>), UnprocessedCedula>> = pool.install(|| {
+    let parse_results: Vec<Result<(String, Vec<(Business, Vec<Employee>)>, TipoDocumentoCedula), UnprocessedCedula>> = pool.install(|| {
         pdf_files
             .par_iter()
             .map(|pdf_path| {
@@ -216,8 +233,25 @@ pub fn process_cedulas(
                     });
                 }
 
-                // 3. Check for EMA or SUA cédula header markers
-                if crate::cedulas::ema::is_ema_document(&raw_text) {
+                // 3. Clasificación única del documento (ver `cedulas::clasificacion`)
+                let tipo = crate::cedulas::clasificacion::clasificar_documento(&raw_text);
+                if !tipo.es_cargable() {
+                    invalid_counter.fetch_add(1, Ordering::Relaxed);
+                    let cur = completed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                    let val = valid_counter.load(Ordering::Relaxed);
+                    let rem = total_files.saturating_sub(cur);
+                    progress_callback(cur, total_files, &format!("{}/{} analizadas ({} válidas SUA | Faltan {})", cur, total_files, val, rem));
+                    return Err(UnprocessedCedula {
+                        filename: file_display_name,
+                        registro_patronal: "N/D".to_string(),
+                        razon_social: "N/D".to_string(),
+                        identifier: "DOCUMENTO".to_string(),
+                        periodo: "N/D".to_string(),
+                        category: tipo.categoria().to_string(),
+                        reason: tipo.motivo().to_string(),
+                    });
+                }
+                if tipo == TipoDocumentoCedula::Ema {
                     match crate::cedulas::ema::parse_ema_document(&raw_text, &file_display_name) {
                         Ok((biz, emps)) => {
                             valid_counter.fetch_add(1, Ordering::Relaxed);
@@ -229,7 +263,7 @@ pub fn process_cedulas(
                                 total_files,
                                 &format!("{}/{} analizadas ({} válidas SUA/EMA | Faltan {})", cur, total_files, val, rem),
                             );
-                            return Ok((file_display_name, vec![(biz, emps)]));
+                            return Ok((file_display_name, vec![(biz, emps)], tipo));
                         }
                         Err(e) => {
                             invalid_counter.fetch_add(1, Ordering::Relaxed);
@@ -248,33 +282,6 @@ pub fn process_cedulas(
                             });
                         }
                     }
-                }
-
-                let text_lower = raw_text.to_lowercase();
-                let text_ascii = normalize_ascii_lower(&raw_text);
-                let is_bimestral = crate::cedulas::ema::is_bimestral_document(&raw_text);
-                let is_sua_cedula = !is_bimestral
-                    && (text_lower.contains("cédula de determinación de cuotas")
-                        || text_ascii.contains("cedula de determinacion de cuotas")
-                        || text_lower.contains("sistema único de autodeterminación")
-                        || text_ascii.contains("sistema unico de autodeterminacion")
-                        || (text_ascii.contains("registro patronal") && text_ascii.contains("delegacion imss")));
-
-                if !is_sua_cedula {
-                    invalid_counter.fetch_add(1, Ordering::Relaxed);
-                    let cur = completed_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                    let val = valid_counter.load(Ordering::Relaxed);
-                    let rem = total_files.saturating_sub(cur);
-                    progress_callback(cur, total_files, &format!("{}/{} analizadas ({} válidas SUA | Faltan {})", cur, total_files, val, rem));
-                    return Err(UnprocessedCedula {
-                        filename: file_display_name,
-                        registro_patronal: "N/D".to_string(),
-                        razon_social: "N/D".to_string(),
-                        identifier: "DOCUMENTO".to_string(),
-                        periodo: "N/D".to_string(),
-                        category: "NO CORRESPONDE A SUA/EMA".to_string(),
-                        reason: "El documento no corresponde al formato oficial de Cédula de Determinación de Cuotas del SUA ni EMA (faltan encabezados)".to_string(),
-                    });
                 }
 
                 // 4. Split into pages and clean
@@ -391,7 +398,7 @@ pub fn process_cedulas(
                     &format!("{}/{} analizadas localmente ({} válidas SUA | Faltan {})", cur, total_files, val, rem),
                 );
 
-                Ok((file_display_name, pdf_sections))
+                Ok((file_display_name, pdf_sections, tipo))
                 });
                 match resultado_pdf {
                     Ok(r) => r,
@@ -422,9 +429,32 @@ pub fn process_cedulas(
     let mut duplicate_count = 0;
     let mut seen_workers: HashSet<(String, String)> = HashSet::new();
 
-    for res in parse_results {
+    // Extemporáneas: no se cargan si el lote ya trae la oportuna del mismo registro patronal y mes.
+    // Se decide antes de agrupar para que la extemporánea no mezcle ni duplique meses.
+    let lote_decision: Vec<(TipoDocumentoCedula, Option<ClavePeriodo>)> = parse_results
+        .iter()
+        .map(|r| match r {
+            Ok((_, secciones, tipo)) => (*tipo, clave_periodo_de(secciones)),
+            Err(_) => (TipoDocumentoCedula::Otro, None),
+        })
+        .collect();
+    let motivos_descarte = motivos_descarte_extemporaneas(&lote_decision);
+
+    for (res, motivo_descarte) in parse_results.into_iter().zip(motivos_descarte) {
+        if let (Ok((file_display_name, _, _)), Some(motivo)) = (&res, &motivo_descarte) {
+            invalid_items.push(UnprocessedCedula {
+                filename: file_display_name.clone(),
+                registro_patronal: "N/D".to_string(),
+                razon_social: "N/D".to_string(),
+                identifier: "DOCUMENTO".to_string(),
+                periodo: "N/D".to_string(),
+                category: TipoDocumentoCedula::Extemporanea.categoria().to_string(),
+                reason: motivo.clone(),
+            });
+            continue;
+        }
         match res {
-            Ok((file_display_name, sections)) => {
+            Ok((file_display_name, sections, _)) => {
                 valid_count += 1;
                 for (biz, emps) in sections {
                     // Grouping key: Primary is canonical registro_patronal, secondary is canonical razon_social
@@ -571,7 +601,7 @@ pub fn process_cedulas(
             progress_callback(
                 0,
                 total_workers,
-                "Conectando a PostgreSQL y preparando guardado secuencial de cédulas...",
+                "Preparando el guardado de las cédulas…",
             );
 
             match crate::db::create_client() {
@@ -579,14 +609,14 @@ pub fn process_cedulas(
                     progress_callback(
                         0,
                         total_workers,
-                        "Guardando cédulas en PostgreSQL (secuencial)...",
+                        "Guardando cédulas…",
                     );
 
                     let biz_list: Vec<Business> = sheets.iter().map(|(_, b)| b.clone()).collect();
                     match crate::db::save_cedulas_to_db(&mut client, &biz_list) {
                         Ok(db_stats) => {
                             log::info!(
-                                "Cédulas guardadas en PostgreSQL: {} liquidaciones, {} detalles, {} vinculaciones obras, {} empleados, {} registros obras",
+                                "Cédulas guardadas: {} liquidaciones, {} detalles, {} vinculaciones obras, {} empleados, {} registros obras",
                                 db_stats.liquidaciones_guardadas,
                                 db_stats.detalles_guardados,
                                 db_stats.vinculaciones_guardadas,
@@ -625,7 +655,7 @@ pub fn process_cedulas(
             progress_callback(
                 total_workers,
                 total_workers,
-                "Guardado de cédulas en PostgreSQL finalizado.",
+                "Cédulas guardadas.",
             );
         }
     }

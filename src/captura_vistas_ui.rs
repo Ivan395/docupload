@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 13] = [
+const ESCENAS: [Escena; 18] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -83,7 +83,12 @@ const ESCENAS: [Escena; 13] = [
     Escena { nombre: "revisiones_historial", vista: 3, preparar: escena_revisiones_historial },
     Escena { nombre: "revisiones_confirmar_fase", vista: 3, preparar: escena_revisiones_confirmar_fase },
     Escena { nombre: "nominas_por_procesar", vista: 10, preparar: escena_nominas_por_procesar },
+    Escena { nombre: "papel_trabajo", vista: 9, preparar: escena_papel_trabajo },
+    Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
+    Escena { nombre: "asig_obra", vista: 7, preparar: escena_asig_obra },
+    Escena { nombre: "cedulas_detalle", vista: 6, preparar: escena_cedulas_detalle },
+    Escena { nombre: "cedulas_omitidos", vista: 6, preparar: escena_cedulas_omitidos },
 ];
 
 /// Empleados falsos de la asignación por empleado (25) y de las filas con discrepancia.
@@ -443,6 +448,28 @@ fn llenar_resumen_nominas(a: &AppData) {
     let pestana = std::env::var("CAPTURA_PESTANA_NOMINAS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     a.set_nominas_resumen_pestana(pestana);
     a.set_nominas_view_state(2);
+    // Detalle: el mes más largo y un nombre largo, para ver que nada se corta.
+    let detalle: Vec<NominaRow> = (0..12)
+        .map(|i| NominaRow {
+            idx: i + 1,
+            nombre_trabajador: if i % 4 == 0 {
+                "MARÍA GUADALUPE DE LOS ÁNGELES HERNÁNDEZ DE LA CRUZ".into()
+            } else {
+                "HERNÁNDEZ RUIZ JOSÉ LUIS".into()
+            },
+            rfc_curp: "HERJ780304KL1\nHERJ780304HDFRZS05".into(),
+            periodo_str: "SEPTIEMBRE / 2026".into(),
+            num_dias_pagados_str: "7".into(),
+            total_percepciones_str: "$12,205.28".into(),
+            row_bg_color: slint::Color::from_rgb_u8(255, 255, 255),
+            ..Default::default()
+        })
+        .collect();
+    a.set_nominas_view_detalle_total_count(212);
+    a.set_nominas_view_detalle_page_start_row(1);
+    a.set_nominas_view_detalle_page_end_row(100);
+    a.set_nominas_view_detalle_page_total(3);
+    a.set_nominas_view_detalle_list(ModelRc::new(VecModel::from(detalle)));
 }
 
 // ─── Escenas: estado previo a cada captura ───────────────────────────────────
@@ -455,6 +482,8 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_historial_fases_modal(false);
     a.set_show_confirmar_fase_modal(false);
     a.set_show_explorador_carpeta(false);
+    a.set_papel_trabajo_mostrar(false);
+    a.set_show_asig_asistente(false);
     a.set_nominas_view_files(ModelRc::default());
     a.set_nominas_view_files_count(0);
     a.set_permiso_noti_visible(false);
@@ -494,6 +523,134 @@ fn escena_modal_solicitar(a: &AppData) {
             .into(),
     );
     a.set_show_solicitar_permiso(true);
+}
+
+fn escena_papel_trabajo(a: &AppData) {
+    a.set_papel_trabajo_subtitulo("CONSTRUCTORA DE PRUEBA SA DE CV · 0000/PRU/2026/0001 · 01/06/2026 AL 13/11/2026".into());
+    a.set_papel_trabajo_sdi_input("350".into());
+    a.set_papel_trabajo_dias_cedula_str("321".into());
+    a.set_papel_trabajo_dias_nomina_str("300".into());
+    a.set_papel_trabajo_base_pagada_str("$93,906.00".into());
+    a.set_papel_trabajo_nomina_obra_str("$89,494.80".into());
+    a.set_papel_trabajo_nomina_integrada_str("$93,908.24".into());
+    a.set_papel_trabajo_diferencia_salario_str("$12,024.66".into());
+    a.set_papel_trabajo_base_omitida_str("$12,026.90".into());
+    a.set_papel_trabajo_sdi_necesario_str("$330.01".into());
+    a.set_papel_trabajo_otras_percepciones_str("$975.80".into());
+    a.set_papel_trabajo_avisos(lista(&["Las nóminas cubren 300 días y las cédulas 321: revisa los faltantes antes de usar la base omitida."]));
+    a.set_papel_trabajo_mostrar(true);
+}
+
+/// Pestaña "Asignación por obra" con una obra elegida: las columnas deben quedar bajo su encabezado.
+fn escena_asig_obra(a: &AppData) {
+    a.set_reporte_liquidaciones_access_allowed(true);
+    a.set_reporte_tab_idx(2);
+    a.set_asig_obra_tarjetas(ModelRc::new(VecModel::from(vec![AsigObraTarjeta {
+        id_obra: "1".into(),
+        numero: "C1229500".into(),
+        label: "C1229500".into(),
+        vigencia: "13/04/2026 – 09/09/2026".into(),
+        monto: "$1,598,220.00".into(),
+        empleados: 2,
+        empleado_mes: 12,
+        dias: 300,
+        gps: "$991.72".into(),
+        valor_guarderia: "$99,172.00".into(),
+        limite_18: "$287,679.60".into(),
+        supera_18: false,
+        sin_monto: false,
+        color_idx: 0,
+    }])));
+    a.set_asig_obra_sel_id("1".into());
+    a.set_asig_obra_sel_titulo("C1229500".into());
+    let filas: Vec<AsigObraRenglon> = (0..8)
+        .map(|i| AsigObraRenglon {
+            id_reporte: format!("{i}").into(),
+            id_empleado: format!("{i}").into(),
+            nombre: NOMBRES_EMPLEADOS[i].into(),
+            nss: "52017898700".into(),
+            etiqueta_mes: if i % 2 == 0 { "NOV 2026".into() } else { "MAY 2026".into() },
+            dias: if i % 2 == 0 { 4 } else { 15 },
+            dias_cedula: 30,
+            seleccionado: i == 1,
+        })
+        .collect();
+    a.set_asig_obra_renglones(ModelRc::new(VecModel::from(filas)));
+}
+
+/// Resumen de cédulas con nombres de largos distintos: las columnas deben quedar bajo su encabezado.
+fn escena_cedulas_detalle(a: &AppData) {
+    a.set_show_cedulas_duplicate_modal(false);
+    let filas: Vec<CedulaDetalleRow> = (0..12)
+        .map(|i| CedulaDetalleRow {
+            idx: i as i32,
+            reg_num_str: format!("{:04}", i + 1).into(),
+            mes_anio: "09 / 2026".into(),
+            registro_patronal: "A4455667788".into(),
+            registro_obra: if i % 2 == 0 { "SIN REGISTRO DE OBRA".into() } else { "C1229500".into() },
+            nss: "52017898700".into(),
+            rfc_curp: "XAXX010101000 / XAXX010101HNEXXXA4".into(),
+            nombre_trabajador: NOMBRES_EMPLEADOS[i].into(),
+            dias: 30,
+            sdi_str: "$330.57".into(),
+            cuota_patronal_str: "$1533.36".into(),
+            cuota_obrera_str: "$97.96".into(),
+            total_str: "$1631.32".into(),
+        })
+        .collect();
+    a.set_cedulas_detalle_list(ModelRc::new(VecModel::from(filas)));
+    let sumas: Vec<CedulaSumatoriaRow> = (0..6)
+        .map(|i| CedulaSumatoriaRow {
+            registro_patronal: "A4455667788".into(),
+            razon_social: if i % 2 == 0 { "CONSTRUCTORA DEMO SA DE CV".into() } else { "CONSTRUCTORA DEMO DEL NORTE SA DE CV".into() },
+            anio: "2026".into(),
+            mes: "SEPTIEMBRE".into(),
+            registro_obra: "SIN REGISTRO DE OBRA".into(),
+            trabajadores_count: 2,
+            total_dias: 60,
+            cuota_patronal_str: "$3,066.72".into(),
+            cuota_obrera_str: "$195.92".into(),
+            total_liquidacion_str: "$3,262.64".into(),
+        })
+        .collect();
+    a.set_cedulas_sumatorias_list(ModelRc::new(VecModel::from(sumas)));
+    a.set_cedulas_periodo_rango_str("SEP 2024 – SEP 2026".into());
+    a.set_cedulas_periodo_sub_str("Meses con cédula: 14".into());
+    a.set_cedulas_mensuales_count(14);
+    a.set_cedulas_view_state(2);
+}
+
+/// Archivos omitidos al cargar cédulas: cada renglón se lee completo desde el principio.
+fn escena_cedulas_omitidos(a: &AppData) {
+    let lineas: Vec<String> = (1..=9)
+        .map(|m| format!("{m:02}.26 empresa cedula oportuno obr-pat_gbl.pdf: ya estaba cargado como '{m:02}.26 empresa cedula oportuno cuotas obr-pat.pdf'"))
+        .chain(["resumen de liquidacion.pdf: no es una cédula mensual con trabajadores, no se cargó".to_string()])
+        .collect();
+    a.set_cedulas_duplicate_files_msg(lineas.join("\n").into());
+    a.set_show_cedulas_duplicate_modal(true);
+}
+
+fn escena_asistente_previa(a: &AppData) {
+    escena_asig_discrepancias(a);
+    let filas: Vec<AsigAsistentePrevia> = (0..14)
+        .map(|i| AsigAsistentePrevia {
+            nombre: NOMBRES_EMPLEADOS[i].into(),
+            nss: "52-01-78-9870-0".into(),
+            etiqueta_mes: "Nov 2026".into(),
+            obras: if i % 4 == 3 { "C1229500 · 13 días, C1229501 · 4 días".into() } else { "C1229500 · 13 días".into() },
+            resultado: if i % 4 == 3 {
+                "Quedan 4 días sin obra: ya están en C1229501 (0000/PRU/2026/0002)".into()
+            } else {
+                "Se asigna".into()
+            },
+            omitido: i % 5 == 4,
+        })
+        .collect();
+    a.set_asig_asistente_previa(ModelRc::new(VecModel::from(filas)));
+    a.set_asig_asistente_resumen("14 empleado-mes: 11 se asignan, 3 se omiten".into());
+    a.set_asig_asistente_puede_aplicar(true);
+    a.set_asig_asistente_paso(2);
+    a.set_show_asig_asistente(true);
 }
 
 fn escena_modal_compartir(a: &AppData) {
@@ -554,7 +711,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
     let mut out = Vec::new();
     let casos: [(&str, &str, &str, &str, bool, &str, &str, Vec<crate::db::fases_revision::EventoFase>); 5] = [
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 0 (INICIADA)",
+            "CONSTRUCTORA DE PRUEBA 0 (INICIADA)",
             "0503/CCE/2026/0220S",
             "INICIADA",
             "CORP 01",
@@ -567,7 +724,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
             ],
         ),
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 1 (EN REVISIÓN + CORP 02)",
+            "CONSTRUCTORA DE PRUEBA 1 (EN REVISIÓN + CORP 02)",
             "0503/CCE/2026/0221S",
             "EN REVISIÓN",
             "CORP 02",
@@ -582,7 +739,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
             ],
         ),
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 2 (FINALIZADA + CORP 03)",
+            "CONSTRUCTORA DE PRUEBA 2 (FINALIZADA + CORP 03)",
             "0503/CCE/2026/0222S",
             "FINALIZADA",
             "CORP 03",
@@ -599,7 +756,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
             ],
         ),
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 3 (CON PRÓRROGA)",
+            "CONSTRUCTORA DE PRUEBA 3 (CON PRÓRROGA)",
             "0503/CCE/2026/0223S",
             "EN REVISIÓN",
             "CORP 02",
@@ -614,7 +771,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
             ],
         ),
         (
-            "MAPROSSA SERVICIO Y CONSTRUCCION 4 (FINALIZADA + CORP 02)",
+            "CONSTRUCTORA DE PRUEBA 4 (FINALIZADA + CORP 02)",
             "0503/CCE/2026/0224S",
             "FINALIZADA",
             "CORP 02",
@@ -668,7 +825,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
 }
 
 fn escena_revisiones_historial(a: &AppData) {
-    a.set_historial_fases_revision_nombre("MAPROSSA SERVICIO Y CONSTRUCCION 2 (FINALIZADA + CORP 03)".into());
+    a.set_historial_fases_revision_nombre("CONSTRUCTORA DE PRUEBA 2 (FINALIZADA + CORP 03)".into());
     a.set_historial_fases_revision_folio("0503/CCE/2026/0222S".into());
     let filas = vec![
         FaseHistorialUi {
@@ -786,7 +943,7 @@ fn escena_explorador_carpeta(a: &AppData) {
 
 fn escena_revisiones_confirmar_fase(a: &AppData) {
     a.set_confirmar_fase_id_revision("rev0".into());
-    a.set_confirmar_fase_revision_nombre("MAPROSSA SERVICIO Y CONSTRUCCION 0 (INICIADA)".into());
+    a.set_confirmar_fase_revision_nombre("CONSTRUCTORA DE PRUEBA 0 (INICIADA)".into());
     a.set_confirmar_fase_tipo("imss".into());
     a.set_confirmar_fase_seccion("Estatus Dictamen IMSS".into());
     a.set_confirmar_fase_es_retroceso(false);
@@ -1087,6 +1244,8 @@ fn captura_vistas() {
             }
         });
     }
+    // Sin ventanas abiertas, F2–F10 y Ctrl+K deben responder: una bandera que nazca en true los apagaría siempre.
+    assert!(win.get_atajos_activos(), "los atajos están apagados sin ninguna ventana abierta");
     win.show().expect("no se pudo mostrar la ventana");
 
     let pasos = Rc::new(pasos());
@@ -1148,4 +1307,93 @@ fn captura_vistas() {
     drop(timer);
     println!("Capturas en {}: {}", dir.display(), pngs.borrow().len());
     assert_eq!(pngs.borrow().len(), pasos.len());
+}
+
+/// Envía una tecla (pulsar y soltar) a la ventana, con Ctrl si se pide.
+fn pulsar(win: &MainWindow, texto: impl Into<SharedString>, ctrl: bool) {
+    use slint::platform::{Key, WindowEvent};
+    let texto = texto.into();
+    let control: SharedString = Key::Control.into();
+    if ctrl {
+        win.window().dispatch_event(WindowEvent::KeyPressed { text: control.clone() });
+    }
+    win.window().dispatch_event(WindowEvent::KeyPressed { text: texto.clone() });
+    win.window().dispatch_event(WindowEvent::KeyReleased { text: texto });
+    if ctrl {
+        win.window().dispatch_event(WindowEvent::KeyReleased { text: control });
+    }
+}
+
+/// Teclado de punta a punta sobre la ventana real:
+/// 1. Escribir "13" en los días de una obra guarda 13 una sola vez (guardaba el 1 de la primera tecla).
+/// 2. Los atajos siguen vivos aunque el campo que tenía el foco desaparezca al cambiar de vista.
+#[test]
+#[ignore]
+fn teclado_dias_y_atajos() {
+    use slint::platform::Key;
+    const MAX_TABULADORES: usize = 40;
+
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
+    llenar_datos(&win);
+    let a = win.global::<AppData>();
+    escena_asig_discrepancias(&a);
+    let mut celda = celda_asig(EMP_SEL, 0);
+    let chips: Vec<AsigObraChip> = slint::Model::iter(&celda.obras)
+        .take(1)
+        .map(|c| AsigObraChip { dias: 2, tope: 30, ..c })
+        .collect();
+    assert_eq!(chips.len(), 1, "la escena necesita un mes con obra");
+    celda.obras = ModelRc::new(VecModel::from(chips));
+    a.set_asig_detalle(ModelRc::new(VecModel::from(vec![celda])));
+    a.set_current_view(7);
+
+    let dias = Rc::new(RefCell::new(Vec::<i32>::new()));
+    let vistas = Rc::new(RefCell::new(Vec::<i32>::new()));
+    {
+        let dias = dias.clone();
+        win.global::<AppLogic>().on_asig_cambiar_dias(move |_, _, d| dias.borrow_mut().push(d));
+        let vistas = vistas.clone();
+        win.global::<AppLogic>().on_navigate_view(move |v| vistas.borrow_mut().push(v));
+    }
+    win.show().expect("no se pudo mostrar la ventana");
+
+    // Un paso cada 800 ms: más que la espera del campo (700 ms), para que cada intento termine antes del siguiente.
+    let timer = slint::Timer::default();
+    let (w, d) = (win.as_weak(), dias.clone());
+    let paso = Cell::new(0usize);
+    let fase = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(800), move || {
+        let Some(win) = w.upgrade() else { return };
+        match fase.get() {
+            0 if d.borrow().is_empty() && paso.get() < MAX_TABULADORES => {
+                paso.set(paso.get() + 1);
+                pulsar(&win, Key::Tab, false);
+                pulsar(&win, "a", true);
+                pulsar(&win, "1", false);
+                pulsar(&win, "3", false);
+            }
+            0 => {
+                // El buscador de Revisiones toma el foco y desaparece con su vista
+                win.global::<AppData>().set_current_view(3);
+                fase.set(1);
+            }
+            1 => {
+                pulsar(&win, "k", true);
+                win.global::<AppData>().set_current_view(2);
+                fase.set(2);
+            }
+            2 => {
+                pulsar(&win, Key::F2, false);
+                fase.set(3);
+            }
+            _ => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+    assert_eq!(*dias.borrow(), vec![13], "los días deben guardarse completos y una sola vez");
+    assert_eq!(*vistas.borrow(), vec![1], "F2 debe responder después de cambiar de vista");
 }

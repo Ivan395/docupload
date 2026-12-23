@@ -63,6 +63,85 @@ export component MainWindow inherits Window {
     property <int> vista_actual: AppData.current_view;
     changed vista_actual => {
         if (root.sidebar_overlay) { AppData.is_sidebar_open = false; }
+        // Con la vista anterior desaparece el campo que tenía el foco y nadie recibiría F2..F10: vuelve a la capa
+        // de atajos. El reporte lo recupera con su propia señal para que Ctrl+F y Escape lleguen a su pestaña.
+        if (!root.modal_abierto) {
+            atajos.focus();
+            AppData.reporte_focus_restaurar += 1;
+        }
+    }
+
+    // Condiciones de habilitado del menú lateral: el clic y las teclas F2..F10 usan estas mismas
+    property <bool> can_go_rp: AppData.selected_cliente_id != "";
+    property <bool> can_go_revisiones: AppData.selected_cliente_id != "" && AppData.selected_rp_id != "";
+    property <bool> can_go_obras: AppData.selected_cliente_id != "" && AppData.selected_rp_id != "" && AppData.selected_revision_id != "";
+    property <bool> can_go_empleados: AppData.selected_cliente_id != "";
+    property <bool> can_go_cedulas: AppData.selected_cliente_id != "" && AppData.selected_rp_id != "";
+    property <bool> can_go_reporte: AppData.selected_cliente_id != "" && AppData.selected_rp_id != "" && AppData.selected_revision_id != "" && (AppData.revision_has_liquidaciones || AppData.revision_has_cedulas || AppData.reportes_liquidaciones_data_exists || AppData.reporte_liquidaciones_access_allowed || AppData.rp_has_cedulas || AppData.cedulas_access_allowed);
+    property <bool> can_go_nominas: AppData.selected_cliente_id != "" && AppData.selected_rp_id != "" && AppData.selected_revision_id != "" && (AppData.revision_has_nominas || AppData.nominas_data_exists || AppData.nominas_access_allowed);
+
+    // Hay algún modal o panel abierto: los atajos no deben actuar
+    property <bool> modal_abierto: AppData.show_reporte_confirmar_revertir
+            || AppData.show_entregable_modal
+            || AppData.show_entregable_historial
+            || AppData.show_asig_obra_agregar_modal
+            || AppData.show_asig_asistente
+            || AppData.show_historial_empleado
+            || AppData.show_new_cliente_modal
+            || AppData.show_edit_cliente_modal
+            || AppData.show_delete_cliente_modal
+            || AppData.show_rp_modal
+            || AppData.show_delete_rp_modal
+            || AppData.show_edit_empleado_panel
+            || AppData.show_confirmar_fase_modal
+            || AppData.show_explorador_carpeta
+            || AppData.show_historial_fases_modal
+            || AppData.show_revision_modal
+            || AppData.show_revisiones_lote_modal
+            || AppData.show_delete_revision_modal
+            || AppData.show_obra_modal
+            || AppData.show_obras_lote_modal
+            || AppData.show_delete_obra_modal
+            || AppData.show_contrasena_modal
+            || AppData.show_update_modal
+            || AppData.show_delete_all_cedulas_modal
+            || AppData.show_cedulas_client_mismatch_modal
+            || AppData.show_cedulas_success_modal
+            || AppData.show_cedulas_duplicate_modal
+            || AppData.show_cedulas_overwrite_confirm_modal
+            || AppData.show_cargar_cedulas_modal
+            || AppData.show_cargar_nominas_modal
+            || AppData.show_nominas_mismatch_modal
+            || AppData.show_delete_all_nominas_modal
+            || AppData.show_reporte_confirm_batch_dias_modal
+            || AppData.show_reporte_edit_modal
+            || AppData.show_reporte_batch_edit_modal
+            || AppData.show_reporte_add_obra_modal
+            || AppData.show_reporte_obra_picker_modal
+            || AppData.show_reporte_edit_dias_modal
+            || AppData.show_reporte_sort_modal
+            || AppData.show_reporte_emp_modal
+            || AppData.show_reporte_select_obras_modal
+            || AppData.show_reporte_export_sua_modal
+            || AppData.show_carga_adv_modal
+            || AppData.show_duplicados_modal
+            || AppData.show_colaboracion_modal
+            || AppData.show_conceder_permiso_modal
+            || AppData.show_compartir_revision
+            || AppData.show_solicitar_permiso
+            || AppData.cal_show_add_holiday_modal
+            || AppData.cal_show_day_detail_modal
+            || AppData.cal_show_delete_holiday_modal
+            || AppData.nominas_show_copy_modal
+            || AppData.nominas_show_edit_modal
+            || AppData.nominas_show_faltantes_modal
+            || AppData.papel_trabajo_mostrar
+            || AppData.show_system_error_modal;
+    // Los atajos tampoco actúan con una operación en curso
+    out property <bool> atajos_activos: !root.modal_abierto && !AppData.operacion_en_curso;
+    // Al cerrar un modal, el foco vuelve a la capa de atajos para que F2..F10 sigan funcionando
+    changed modal_abierto => {
+        if (!root.modal_abierto) { atajos.focus(); }
     }
 
     init => {
@@ -70,12 +149,79 @@ export component MainWindow inherits Window {
         if (root.sidebar_overlay) { AppData.is_sidebar_open = false; }
     }
 
+    // Capa de atajos: las teclas que el campo enfocado no usa suben hasta aquí (F2..F10, Ctrl+K)
+    atajos := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        init => { self.focus(); }
+
+        KeyBinding { keys: @keys(F2); enabled: root.atajos_activos; activated => { AppLogic.navigate_view(1); } }
+        KeyBinding {
+            keys: @keys(F3); enabled: root.atajos_activos;
+            activated => {
+                if root.can_go_rp { AppLogic.navigate_view(2); } else { AppLogic.show_navigation_warning("Seleccione primero un Cliente para acceder a Registros Patronales."); }
+            }
+        }
+        KeyBinding {
+            keys: @keys(F4); enabled: root.atajos_activos;
+            activated => {
+                if root.can_go_revisiones { AppLogic.navigate_view(3); } else { AppLogic.show_navigation_warning("Seleccione un Registro Patronal para acceder a sus Revisiones."); }
+            }
+        }
+        KeyBinding {
+            keys: @keys(F5); enabled: root.atajos_activos;
+            activated => {
+                if root.can_go_obras { AppLogic.navigate_view(4); } else { AppLogic.show_navigation_warning("Seleccione una Revisión para gestionar sus Registros de Obras."); }
+            }
+        }
+        KeyBinding {
+            keys: @keys(F6); enabled: root.atajos_activos;
+            activated => {
+                if root.can_go_empleados { AppLogic.navigate_view(5); } else { AppLogic.show_navigation_warning("Seleccione primero un Cliente para ver sus Empleados."); }
+            }
+        }
+        KeyBinding {
+            keys: @keys(F7); enabled: root.atajos_activos;
+            activated => {
+                if root.can_go_cedulas { AppLogic.navigate_view(6); } else { AppLogic.show_navigation_warning("Seleccione un Registro Patronal para acceder a Cédulas."); }
+            }
+        }
+        KeyBinding {
+            keys: @keys(F8); enabled: root.atajos_activos;
+            activated => {
+                if root.can_go_reporte { AppLogic.navigate_view(7); } else { AppLogic.show_navigation_warning("Seleccione un Registro Patronal con Cédulas para ver el Reporte."); }
+            }
+        }
+        KeyBinding { keys: @keys(F9); enabled: root.atajos_activos; activated => { AppLogic.navigate_view(8); } }
+        KeyBinding {
+            keys: @keys(F10); enabled: root.atajos_activos;
+            activated => {
+                if root.can_go_nominas { AppLogic.navigate_view(9); } else { AppLogic.show_navigation_warning("Seleccione una Revisión para ver el Reporte de Nóminas."); }
+            }
+        }
+        // Ctrl/Cmd+K: enfoca el buscador de Revisiones (es lo que anuncia su campo)
+        KeyBinding {
+            keys: @keys(Control + K);
+            enabled: root.atajos_activos && AppData.current_view == 3;
+            activated => { AppData.revisiones_focus_buscar += 1; }
+        }
+
     HorizontalLayout {
         padding: 0px;
         spacing: 0px;
+        width: parent.width;
+        height: parent.height;
 
         // 1. Barra Lateral de Navegación (Sidebar Colapsable)
-        if AppData.is_sidebar_open && !root.sidebar_overlay : Sidebar {}
+        if AppData.is_sidebar_open && !root.sidebar_overlay : Sidebar {
+            can_go_rp: root.can_go_rp;
+            can_go_revisiones: root.can_go_revisiones;
+            can_go_obras: root.can_go_obras;
+            can_go_empleados: root.can_go_empleados;
+            can_go_cedulas: root.can_go_cedulas;
+            can_go_reporte: root.can_go_reporte;
+            can_go_nominas: root.can_go_nominas;
+        }
 
         // 2. Contenedor Principal Derecho (TopBar + Vista Activa + BottomBar)
         VerticalLayout {
@@ -419,7 +565,7 @@ export component MainWindow inherits Window {
                             step-color-bg: #ccfbf1;
                             step-color-fg: #0f766e;
                             title: "Cédulas de Determinación de Cuotas";
-                            subtitle: "Cédulas generadas por el SUA en formato PDF (mensuales/bimestrales).";
+                            subtitle: "Cédulas mensuales del SUA o EMA en PDF. Las bimestrales no se cargan.";
                             drop-icon: "📥";
                             drop-icon-bg: #ccfbf1;
                             drop-icon-fg: #0f766e;
@@ -536,6 +682,7 @@ export component MainWindow inherits Window {
             BottomBar {}
         }
     }
+    }
 
     // Sidebar superpuesto (ventanas angostas): fondo semitransparente que cierra al hacer clic fuera.
     if AppData.is_sidebar_open && root.sidebar_overlay : Rectangle {
@@ -557,6 +704,13 @@ export component MainWindow inherits Window {
             x: 0px;
             y: 0px;
             height: parent.height;
+            can_go_rp: root.can_go_rp;
+            can_go_revisiones: root.can_go_revisiones;
+            can_go_obras: root.can_go_obras;
+            can_go_empleados: root.can_go_empleados;
+            can_go_cedulas: root.can_go_cedulas;
+            can_go_reporte: root.can_go_reporte;
+            can_go_nominas: root.can_go_nominas;
             drop-shadow-blur: 24px;
             drop-shadow-color: #00000055;
         }

@@ -337,10 +337,11 @@ pub fn get_clean_non_generic_rfc(rfc: &str) -> Option<String> {
 }
 
 pub fn format_curr(val: f64) -> String {
-    let is_neg = val < -0.001;
-    let abs_val = val.abs();
-    let int_part = abs_val.trunc() as u64;
-    let frac_part = ((abs_val.fract() * 100.0).round() as u64).min(99);
+    // Se redondea el importe completo en centavos: 94,511.999 es 94,512.00 y no 94,511.99.
+    let centavos = (val.abs() * 100.0).round() as u64;
+    let is_neg = val < 0.0 && centavos > 0;
+    let int_part = centavos / 100;
+    let frac_part = centavos % 100;
 
     let int_str = int_part.to_string();
     let mut formatted_int = String::new();
@@ -1393,6 +1394,8 @@ pub fn render_reporte_ui(ui: &MainWindow, state: &ReporteSessionState) {
         total_cuotas_orig += r.subtotal_orig;
         total_prorrateado += r.subtotal;
     }
+    let sin_obra: f64 = state.all_rows.iter().filter(|r| r.id_registro_obra.is_none()).map(|r| r.subtotal).sum();
+    let con_obra = total_prorrateado - sin_obra;
 
     let diferencia = total_prorrateado - total_cuotas_orig;
     let dif_pct = if total_cuotas_orig > 0.0 {
@@ -1405,10 +1408,11 @@ pub fn render_reporte_ui(ui: &MainWindow, state: &ReporteSessionState) {
     app_data.set_reporte_kpi_total_registros_str(format!("{} filas (100 en pág)", total_procesados).into());
 
     app_data.set_reporte_kpi_obras_count(obras_count as i32);
-    app_data.set_reporte_kpi_obras_homologadas_str(format!("{} Homologadas", obras_count).into());
+    app_data.set_reporte_kpi_obras_homologadas_str(if obras_count == 1 { "1 Homologada".to_string() } else { format!("{} Homologadas", obras_count) }.into());
 
     app_data.set_reporte_kpi_subtotal_imss_str(format_curr(total_cuotas_orig).into());
-    app_data.set_reporte_kpi_prorrateado_str(format_curr(total_prorrateado).into());
+    app_data.set_reporte_kpi_prorrateado_str(format_curr(con_obra).into());
+    app_data.set_reporte_kpi_sin_obra_str(if sin_obra > 0.0 { format!("Sin obra: {}", format_curr(sin_obra)).into() } else { "".into() });
 
     let dif_str = if diferencia < 0.0 {
         format!("{} ({:.1}%)", format_curr(diferencia), dif_pct)
@@ -2115,6 +2119,19 @@ pub fn sync_and_load_reporte_data(
         render_reporte_ui(ui, &state);
     }
 
+    // «Deshacer» siempre corresponde a la revisión que se acaba de cargar.
+    let ultimo = crate::db::bitacora_reportes::ultimo_lote_revision(&mut client, rev_uuid).unwrap_or_else(|e| {
+        log::error!("Consulta del último cambio de la revisión: {e}");
+        None
+    });
+    app_data.set_asig_puede_deshacer(ultimo.is_some());
+    app_data.set_asig_ultimo_cambio(
+        ultimo
+            .map(|(_, accion)| crate::db::bitacora_reportes::nombre_accion(&accion).to_string())
+            .unwrap_or_default()
+            .into(),
+    );
+
     // Tras renderizar, avisa a la vista (Slint) para devolver el foco a su FocusScope y que
     // los atajos sigan funcionando después de la recarga.
     let ad = ui.global::<AppData>();
@@ -2586,7 +2603,18 @@ pub fn wire_reporte_liquidaciones_callbacks(
                         "Validación",
                         "No hay revisión seleccionada",
                     );
-                    crate::show_toast_message(&ui, "Selecciona primero una revisión para ver el Reporte de Liquidaciones.");
+                    // Sin revisión: se ofrece elegirla desde Revisiones (o Clientes si no hay Registro Patronal)
+                    // y al elegirla se abre el reporte (ver navegacion_logic)
+                    let rp_id = app_data.get_selected_rp_id().to_string();
+                    if rp_id.trim().is_empty() {
+                        let cliente_id = app_data.get_selected_cliente_id().to_string();
+                        app_data.set_current_view(if cliente_id.trim().is_empty() { 1 } else { 2 });
+                        crate::show_toast_message(&ui, "Selecciona un Registro Patronal y una revisión para ver el Reporte de Liquidaciones.");
+                    } else {
+                        crate::navegacion_logic::marcar_reporte_pendiente();
+                        app_data.set_current_view(3);
+                        crate::show_toast_message(&ui, "Elige la revisión cuyo Reporte de Liquidaciones quieres ver.");
+                    }
                     return;
                 }
                 app_data.set_reporte_liquidaciones_access_allowed(true);
@@ -6180,6 +6208,15 @@ pub fn wire_reporte_liquidaciones_callbacks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_curr_acarrea_los_centavos_al_peso() {
+        assert_eq!(format_curr(94_511.999), "$94,512.00");
+        assert_eq!(format_curr(999.996), "$1,000.00");
+        assert_eq!(format_curr(5_829.27), "$5,829.27");
+        assert_eq!(format_curr(-1_234.5), "-$1,234.50");
+        assert_eq!(format_curr(-0.001), "$0.00");
+    }
     use super::build_rfc_curp_label;
 
     #[test]

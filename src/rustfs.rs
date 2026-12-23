@@ -870,7 +870,7 @@ mod tests {
         assert!(es_clave_sin_contexto("GENERAL/GENERAL/GENERAL/Nominas/a.xml"));
         assert!(es_clave_sin_contexto("\\general\\General\\x.pdf"));
         assert!(!es_clave_sin_contexto("GENERAL/A123/GENERAL/Nominas/a.xml"));
-        assert!(!es_clave_sin_contexto("MAPROSA/A3677610109/GENERAL/Nominas/a.xml"));
+        assert!(!es_clave_sin_contexto("CLIENTE/Y5410204108/GENERAL/Nominas/a.xml"));
         let e = guardar_objeto(&mut *c, &b, "GENERAL/GENERAL/GENERAL/Nominas/a.xml", CATEGORIA_NOMINAS, "ACTIVO", &b"x"[..]);
         assert!(e.unwrap_err().contains("falta el cliente"));
 
@@ -883,7 +883,7 @@ mod tests {
             &[&huerfana, &g.sha256],
         )
         .unwrap();
-        let buena = "MAPROSA/A3677610109/GENERAL/Nominas/a.xml";
+        let buena = "CLIENTE/Y5410204108/GENERAL/Nominas/a.xml";
         guardar_objeto(&mut *c, &b, buena, CATEGORIA_NOMINAS, "ACTIVO", &b"y"[..]).unwrap();
         assert_eq!(limpiar_archivos_sin_contexto_en(&mut *c, &b).unwrap(), 1);
         assert!(!b.existe(&huerfana));
