@@ -1833,6 +1833,22 @@ export global AppData {
     in-out property <string> nominas_faltantes_search: "";
     in-out property <string> nominas_faltantes_status_msg: "";
 
+    // Modal de Papel de trabajo (conciliación y exportación a Excel)
+    in-out property <bool> papel_trabajo_mostrar: false;
+    in-out property <string> papel_trabajo_subtitulo: "";
+    in-out property <string> papel_trabajo_sdi_input: "";
+    in-out property <string> papel_trabajo_factor_input: "1.04931507";
+    in-out property <string> papel_trabajo_dias_cedula_str: "0";
+    in-out property <string> papel_trabajo_dias_nomina_str: "0";
+    in-out property <string> papel_trabajo_base_pagada_str: "$0.00";
+    in-out property <string> papel_trabajo_nomina_obra_str: "$0.00";
+    in-out property <string> papel_trabajo_nomina_integrada_str: "$0.00";
+    in-out property <string> papel_trabajo_diferencia_salario_str: "$0.00";
+    in-out property <string> papel_trabajo_base_omitida_str: "$0.00";
+    in-out property <string> papel_trabajo_sdi_necesario_str: "-";
+    in-out property <string> papel_trabajo_otras_percepciones_str: "$0.00";
+    in-out property <[string]> papel_trabajo_avisos: [];
+
     // Modal global de Error de Sistema / Guardado Atómico (PostgreSQL + rustfs)
     // Errores del formulario/modal abierto (solo hay uno abierto a la vez).
     // form_errors: error por campo; form_error_*: causa general (servidor, red o validación).
@@ -2357,6 +2373,13 @@ callback recargar_cedulas_view();
     callback nominas_faltantes_toggle_all(bool);
     callback nominas_faltantes_crear_individual(int);
     callback nominas_faltantes_crear_masivo();
+
+    // Callbacks de Papel de trabajo
+    callback papel_trabajo_abrir();
+    callback papel_trabajo_cerrar();
+    callback papel_trabajo_cambiar_sdi(string);
+    callback papel_trabajo_cambiar_factor(string);
+    callback papel_trabajo_exportar();
 
     // Actualizaciones de Software
     callback check_for_updates();
