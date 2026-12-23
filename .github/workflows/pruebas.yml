@@ -1,7 +1,7 @@
 # Flujo de pruebas de las ramas de trabajo (no master; master lo cubre release.yml).
 #
-# - compilar: cargo check, clippy y pruebas de docu_local en Linux, Windows y macOS. En Linux también
-#   corren las pruebas del binario docu_ffacd.
+# - compilar: cargo check, clippy y pruebas de docu_local en Linux y Windows (macOS en pausa por decisión
+#   del 22/12/2026 hasta nuevo aviso). En Linux también corren las pruebas del binario docu_ffacd.
 # - punta_a_punta: levanta PostgreSQL 19 como servicio, prepara el servidor de prueba con
 #   scripts/desarrollo/servidor_de_prueba.sh y corre las pruebas ignoradas de docu_local que hablan con PostgreSQL.
 
@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -136,4 +136,4 @@ jobs:
           grep '^export DOCU_PRUEBA_' "$RUNNER_TEMP/servidor_de_prueba.log" | sed 's/^export //' >> "$GITHUB_ENV"
 
       - name: Pruebas ignoradas de punta a punta
-        run: cargo test -p docu_local -- --ignored hidrata_desde_servidor_de_prueba dos_equipos_convergen cambia_la_contrasena_con_scram base_local_se_integra_al_servidor dueno_concede_permiso_sin_solicitud permisos_no_se_pueden_falsificar --nocapture
+        run: cargo test -p docu_local -- --ignored hidrata_desde_servidor_de_prueba dos_equipos_convergen cambia_la_contrasena_con_scram base_local_se_integra_al_servidor dueno_concede_permiso_sin_solicitud permisos_no_se_pueden_falsificar fases_viajan_y_se_recuperan_al_actualizar --nocapture

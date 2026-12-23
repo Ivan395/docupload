@@ -30,8 +30,9 @@ import { ContrasenaModal } from "contrasena_modal.slint";
 import { CargaAdvertenciasModal } from "carga_advertencias_modal.slint";
 import { DuplicadosModal, AvisoDuplicados } from "duplicados_modal.slint";
 import { ColaboracionModal, SolicitarPermisoModal, CompartirRevisionModal, ConcederPermisoModal } from "colaboracion_modal.slint";
-export { AppData, AppLogic, DateHelper, DateDmy, FileItemData, UnprocessedItemData, MismatchDetailItem, ProcessingSummary, ClienteCardData, RegistroPatronalData, EmpleadoData, RevisionData, RegistroObraData, CedulaFileItem, CedulaDetalleRow, CedulaSumatoriaRow, ReporteObraItem, ReporteLiquidacionRow, CalendarDayCell, CalendarHolidayItem, CalendarRevisionItem } from "models.slint";
+export { AppData, AppLogic, DateHelper, DateDmy, FileItemData, UnprocessedItemData, MismatchDetailItem, ProcessingSummary, ClienteCardData, RegistroPatronalData, EmpleadoData, RevisionData, FaseUi, FaseHistorialUi, EntradaCarpeta, RegistroObraData, CedulaFileItem, CedulaDetalleRow, CedulaSumatoriaRow, ReporteObraItem, ReporteLiquidacionRow, CalendarDayCell, CalendarHolidayItem, CalendarRevisionItem } from "models.slint";
 import { AppData, AppLogic } from "models.slint";
+import { ExploradorCarpetaModal } from "explorador_carpeta_modal.slint";
 import { OperacionEnCursoOverlay } from "operacion_overlay.slint";
 
 export component MainWindow inherits Window {
@@ -805,6 +806,15 @@ export component MainWindow inherits Window {
         width: parent.width;
         height: parent.height;
         z: 9000;
+    }
+
+    // Explorador de carpetas para cargar nóminas
+    if AppData.show_explorador_carpeta : ExploradorCarpetaModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 8900;
     }
 
     if AppData.show_system_error_modal : Rectangle {

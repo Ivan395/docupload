@@ -228,23 +228,23 @@ Gestiona los expedientes de corrección patronal IMSS (*Art. 173 RGGIT*) vincula
 - **Barra contextual**: badges del RP seleccionado (o banner rojo `⚠️ Estructura Inválida` si el NRP no cumple el formato de 11 caracteres), Cliente + RFC, etiqueta `"Vía Corrección Patronal Art. 173 RGGIT"` y botones **`Cargar Cedulas de Cuotas`** y **`+ Nueva Revisión [F7]`**.
 - **4 Tarjetas KPI**:
   1. `TOTAL REVISIONES`: conteo de `revisiones_list` (post-filtro).
-  2. `EN TÉRMINO LEGAL`: `"Vigentes"` calculado sobre todas las revisiones del RP cuyo `estatus` en mayúsculas no contiene `"FINALIZADA"` ni `"RECHAZADA"`.
+  2. `EN TÉRMINO LEGAL`: `"Vigentes"` calculado sobre todas las revisiones del RP que no están en la fase `FINALIZADA`.
   3. `PRÓRROGAS AUTORIZADAS`: conteo con `pidio_prorroga == true`.
   4. `SUBDELEGACIÓN`: `selected_rp_subdelegacion` (fallback visual `"01 Hidalgo Sur"`).
 - **Buscador**: filtra sin distinguir mayúsculas/minúsculas sobre `nombre`, `folio` y `concepto_diferencia`.
 - **4 Pestañas (`filter_revisiones_tab`)**:
   - `0 — Todos (N)`
-  - `1 — En Proceso`: `estatus` contiene `"PROCESO"`, `"REVISIÓN"` o `"INICIADA"`.
-  - `2 — Aprobadas IMSS`: `estatus_imss` contiene `"APROBADA"`.
+  - `1 — En Proceso`: la revisión no está en la fase `FINALIZADA`.
+  - `2 — Aprobadas IMSS`: el dictamen está en `CORP 02` o `CORP 03`.
   - `3 — Con Prórroga (N)`: `pidio_prorroga == true`.
 - **Ordenamiento (`sort_revisiones`)**: selector + botón toggle `▲ ASC` / `▼ DESC` con 8 opciones: `Fecha de Creación` (por defecto `DESC` en SQL), `Folio IMSS`, `Nombre`, `Fecha Entrega Revisión`, `Fecha Entrega IMSS`, `Fecha Aprobación IMSS`, `Fecha Con Prórroga` y **`Multi-Criterio (Todos a la vez)`** (desempate en cascada: `folio -> nombre -> fecha_entrega_revision -> fecha_entrega_imss -> created_at_str`, invirtiendo si `DESC`).
-- **Tarjetas de Revisión (`RevisionData`)**: muestran nombre, `FOLIO` (o `"S/F"`), `ID DB` (primeros 4 caracteres), pills de estatus interno y ante IMSS, `Concepto Diferencia`, **grid de 6 fechas** (`F. Entrega Revisión`, `F. Máx Entrega Rev.`, `F. Entrega IMSS`, `F. Máx Entrega IMSS`, `F. Aprobación IMSS`, `F. Máx Aprobación IMSS`), barra de prórroga (`SÍ`/`NO`, `F. Aprobación Prórroga`, `F. Entrega con Prórroga`) y 3 acciones al pie: **`Ver Registros de Obras (<N>)`**, **`Editar`** y **`🗑`**.
+- **Tarjetas de Revisión (`RevisionData`)**: muestran nombre, `FOLIO` (o `"S/F"`), `ID DB` (primeros 4 caracteres), **dos líneas de fases** (ver «Fases con historial»), `Concepto Diferencia`, **grid de 6 fechas** (`F. Entrega Revisión`, `F. Máx Entrega Rev.`, `F. Entrega IMSS`, `F. Máx Entrega IMSS`, `F. Aprobación IMSS`, `F. Máx Aprobación IMSS`), barra de prórroga (`SÍ`/`NO`, `F. Aprobación Prórroga`, `F. Entrega con Prórroga`) y 3 acciones al pie: **`Ver Registros de Obras (<N>)`**, **`Editar`** y **`🗑`**.
 
 ## 3.3 Lógica de Botones y Modales
 
 1. **`+ Nueva Revisión [F7]` (`open_new_revision_dialog`)**: bloquea la apertura si `!selected_rp_id` o si `validate_registro_patronal` falla sobre el NRP actual; limpia `rev_form_*` y abre modal (`Escape`, `Tab`/`Backtab`, `Return` soportados con `FocusScope`).
 2. **Modal Crear / Editar Revisión (`show_revision_modal`)**:
-   - Inputs: `Nombre`, `Folio`, combos `Concepto`, `Estatus`, `Estatus IMSS`, `DatePickerField` de `Fecha Entrega IMSS`, `Fecha Aprobación IMSS`, `Fecha Entrega Revisión`, campos calculados de fechas máximas, switch `toggle_rev_prorroga()` (`pidio_prorroga`), `Fecha Aprobación Prórroga` y `Fecha Entrega con Prórroga`.
+   - Inputs: `Nombre`, `Folio`, combo `Concepto`, fases en solo lectura, `DatePickerField` de `Fecha Entrega IMSS`, `Fecha Aprobación IMSS`, `Fecha Entrega Revisión`, campos calculados de fechas máximas, switch `toggle_rev_prorroga()` (`pidio_prorroga`), `Fecha Aprobación Prórroga` y `Fecha Entrega con Prórroga`.
    - Al editar (`select_revision_for_edit`): recalcula dinámicamente los 4 plazos derivados, además ejecuta `check_all_data_exists` actualizando los flags del Sidebar.
    - Botón **`Guardar`** (`submit_revision`): valida e inserta/actualiza en `public.revisiones`, lanza en segundo plano `rustfs::ensure_revision_structure(&client_nom, &rp_reg, &rev_nom)` y recarga lista.
 3. **Modal Confirmar Eliminación (`confirm_delete_revision`)**: abre transacción SQL que primero ejecuta `UPDATE public.nominas SET id_revision = NULL WHERE id_revision = $1` (para no destruir CFDIs maestros de nómina), luego ejecuta `DELETE FROM public.revisiones` (propagando cascada a `registros_obras`, `liquidaciones`, etc.) y mueve `<Cliente>/<RP>/<Revision>/` a `<Cliente>/<RP>/Trash/<Revision>/` en RustFS.
@@ -264,7 +264,8 @@ Todos los plazos derivados utilizan `add_business_days(start, count, Some(&holid
 - **Normalización y unicidad**: `nombre` y `folio` se guardan en mayúsculas (`uq_revisiones_id_registro_patronal_nombre`, `uq_revisiones_id_registro_patronal_folio`); si `folio` queda vacío o `"S/F"`, se guarda `NULL` en PostgreSQL para evitar colisiones.
 - **Conteo `obras_count`**: en la tarjeta de revisión, SQL cuenta **exclusivamente** obras con `COALESCE(ro.creado_usuario, false) = true`.
 - **Catálogos semilla en BD (`src/db/schema.rs`)**:
-  - `public.estatus`: `INICIADA`, `EN REVISIÓN`, `EN PROCESO DE ACLARACIÓN`, `APROBADA POR EMPRESA`, `PENDIENTE DICTAMEN IMSS`, `APROBADA POR IMSS`, `RECHAZADA`, `APROBADA`, `FINALIZADA`.
+  - `public.estatus`: `INICIADA`, `EN REVISIÓN`, `FINALIZADA`, `CORP 01`, `CORP 02`, `CORP 03` (los nombres anteriores se conservan, sin uso).
+  - **Fases con historial (v0.6.17)**: `Estatus de la Revisión` avanza `INICIADA → EN REVISIÓN → FINALIZADA` y `Estatus Dictamen IMSS` avanza `CORP 01 → CORP 02 → CORP 03` (`CORP 03` solo si pidió prórroga). Toda revisión nueva empieza en la primera fase; el analista avanza o regresa de una en una, con confirmación y fecha automática. Cada movimiento queda en `public.revisiones_fases` (`INICIO`, `AVANCE`, `RETROCESO`, `CONVERSION`) con fecha y analista (`src/db/fases_revision.rs`, `scripts/servidor/07_fases_revision.sql`).
   - `public.conceptos` (`PERCEPCIONES` `'001'..'004'`): diferencia en SBC y días inhábiles (Art. 173), omisión de avisos/variables, factor de integración, rectificación de prima RT.
 
 ## 3.5 Discrepancias Detectadas

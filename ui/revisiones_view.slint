@@ -3,6 +3,7 @@ import { AppData, AppLogic, RevisionData } from "models.slint";
 import { DatePickerField } from "date_picker.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { RevisionesLoteModal } from "revisiones_lote_modal.slint";
+import { LineaFases, ConfirmarCambioFaseModal, HistorialFasesModal } from "fases_revision.slint";
 
 export component RevisionesView inherits Rectangle {
     background: #f8fafc;
@@ -770,57 +771,33 @@ export component RevisionesView inherits Rectangle {
                                 }
                             }
 
-                            // Estatus Pills a la derecha
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: center;
+                            // Botón Historial de fases a la derecha
+                            Rectangle {
+                                height: 30px;
+                                cross-axis-self-alignment: center;
+                                border-radius: 6px;
+                                background: btn_hist_fases.has-hover ? #e0e7ff : #f8fafc;
+                                border-width: 1px;
+                                border-color: #cbd5e1;
 
-                                // Estatus Usuario
-                                Rectangle {
-                                    height: 28px;
-                                    cross-axis-self-alignment: center;
-                                    border-radius: 14px;
-                                    background: rev.estatus == "APROBADA POR EMPRESA" ? #dcfce7 : (rev.estatus == "RECHAZADA" ? #f1f5f9 : #ede9fe);
-                                    border-width: 1px;
-                                    border-color: rev.estatus == "APROBADA POR EMPRESA" ? #bbf7d0 : (rev.estatus == "RECHAZADA" ? #cbd5e1 : #ddd6fe);
-                                    HorizontalLayout {
-                                        padding-left: 10px;
-                                        padding-right: 10px;
-                                        Text {
-                                            text: "● " + rev.estatus;
-                                            font-size: 12px;
-                                            font-weight: 800;
-                                            color: rev.estatus == "APROBADA POR EMPRESA" ? #15803d : (rev.estatus == "RECHAZADA" ? #475569 : #6d28d9);
-                                            vertical-alignment: center;
-                                        }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 6px;
+                                    alignment: center;
+                                    Text { text: "🕒"; font-size: 12px; vertical-alignment: center; }
+                                    Text {
+                                        text: "Historial de fases";
+                                        font-size: 11.5px;
+                                        font-weight: 700;
+                                        color: #1e3a8a;
+                                        vertical-alignment: center;
                                     }
                                 }
 
-                                // Estatus IMSS
-                                Rectangle {
-                                    height: 28px;
-                                    cross-axis-self-alignment: center;
-                                    border-radius: 14px;
-                                    background: rev.aprobada_imss ? #064e3b : #0f172a;
-                                    HorizontalLayout {
-                                        padding-left: 10px;
-                                        padding-right: 10px;
-                                        spacing: 4px;
-                                        Text {
-                                            text: rev.aprobada_imss ? "✓" : "⚖";
-                                            font-size: 12px;
-                                            color: #ffffff;
-                                            font-weight: 800;
-                                            vertical-alignment: center;
-                                        }
-                                        Text {
-                                            text: rev.estatus_imss;
-                                            font-size: 12px;
-                                            font-weight: 700;
-                                            color: #ffffff;
-                                            vertical-alignment: center;
-                                        }
-                                    }
+                                btn_hist_fases := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { AppLogic.ver_historial_fases(rev.id); }
                                 }
                             }
                         }
@@ -842,6 +819,35 @@ export component RevisionesView inherits Rectangle {
                                 font-size: 12px;
                                 color: #475569;
                                 vertical-alignment: center;
+                            }
+                        }
+
+                        // Líneas de fases lado a lado: Estatus de la Revisión y Estatus Dictamen IMSS
+                        HorizontalLayout {
+                            spacing: 10px;
+
+                            LineaFases {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                titulo: "Estatus de la Revisión";
+                                pasos: rev.fases_revision;
+                                siguiente: rev.siguiente_revision;
+                                anterior: rev.anterior_revision;
+                                avanzar => { AppLogic.pedir_cambio_fase(rev.id, "revision", false); }
+                                regresar => { AppLogic.pedir_cambio_fase(rev.id, "revision", true); }
+                            }
+
+                            LineaFases {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                titulo: "Estatus Dictamen IMSS";
+                                pasos: rev.fases_imss;
+                                siguiente: rev.siguiente_imss;
+                                anterior: rev.anterior_imss;
+                                avanzar => { AppLogic.pedir_cambio_fase(rev.id, "imss", false); }
+                                regresar => { AppLogic.pedir_cambio_fase(rev.id, "imss", true); }
                             }
                         }
 
@@ -1252,34 +1258,71 @@ export component RevisionesView inherits Rectangle {
                                 }
                             }
 
-                            // Línea 3: Estatus + Estatus IMSS
-                            HorizontalLayout {
-                                spacing: 10px;
+                            // Línea 3: Fases actuales (solo lectura; se avanzan desde la tarjeta)
+                            VerticalLayout {
+                                spacing: 4px;
 
-                                FormField {
-                                    horizontal-stretch: 1;
-                                    // Columnas proporcionales a horizontal-stretch, no a su contenido.
-                                    preferred-width: 0px;
-                                    min-width: 0px;
-                                    label: "Estatus de la Revisión";
-                                    campo: "estatus";
-                                    ComboBox {
-                                        model: AppData.estatus_combo;
-                                        current-value <=> AppData.rev_form_estatus_val;
+                                HorizontalLayout {
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        spacing: 3px;
+                                        Text { text: "Estatus de la Revisión"; font-size: 10px; font-weight: 700; color: #475569; }
+                                        Rectangle {
+                                            height: 32px;
+                                            border-radius: 6px;
+                                            background: #f1f5f9;
+                                            border-width: 1px;
+                                            border-color: #cbd5e1;
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                Text {
+                                                    text: AppData.rev_form_estatus_val;
+                                                    font-size: 11.5px;
+                                                    font-weight: 700;
+                                                    color: #334155;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        spacing: 3px;
+                                        Text { text: "Estatus Dictamen IMSS"; font-size: 10px; font-weight: 700; color: #475569; }
+                                        Rectangle {
+                                            height: 32px;
+                                            border-radius: 6px;
+                                            background: #f1f5f9;
+                                            border-width: 1px;
+                                            border-color: #cbd5e1;
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                Text {
+                                                    text: AppData.rev_form_estatus_imss_val;
+                                                    font-size: 11.5px;
+                                                    font-weight: 700;
+                                                    color: #334155;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 
-                                FormField {
-                                    horizontal-stretch: 1;
-                                    // Columnas proporcionales a horizontal-stretch, no a su contenido.
-                                    preferred-width: 0px;
-                                    min-width: 0px;
-                                    label: "Estatus Dictamen IMSS";
-                                    campo: "estatus_imss";
-                                    ComboBox {
-                                        model: AppData.estatus_imss_combo;
-                                        current-value <=> AppData.rev_form_estatus_imss_val;
-                                    }
+                                Text {
+                                    text: "Las fases se avanzan desde la tarjeta de la revisión";
+                                    font-size: 10px;
+                                    color: #64748b;
+                                    wrap: word-wrap;
                                 }
                             }
 
@@ -1587,8 +1630,6 @@ export component RevisionesView inherits Rectangle {
                                         AppData.rev_form_nombre,
                                         AppData.rev_form_folio,
                                         AppData.rev_form_concepto_val,
-                                        AppData.rev_form_estatus_val,
-                                        AppData.rev_form_estatus_imss_val,
                                         AppData.rev_form_fecha_entrega_rev,
                                         AppData.rev_form_fecha_max_entrega_rev,
                                         AppData.rev_form_fecha_entrega_imss,
@@ -1597,8 +1638,8 @@ export component RevisionesView inherits Rectangle {
                                         AppData.rev_form_pidio_prorroga,
                                         AppData.rev_form_fecha_aprobacion_prorroga,
                                         AppData.rev_form_fecha_entrega_con_prorroga,
-                                    AppData.rev_form_periodo_inicio,
-                                    AppData.rev_form_periodo_fin
+                                        AppData.rev_form_periodo_inicio,
+                                        AppData.rev_form_periodo_fin
                                     );
                                     return accept;
                                 }
@@ -1636,8 +1677,6 @@ export component RevisionesView inherits Rectangle {
                                             AppData.rev_form_nombre,
                                             AppData.rev_form_folio,
                                             AppData.rev_form_concepto_val,
-                                            AppData.rev_form_estatus_val,
-                                            AppData.rev_form_estatus_imss_val,
                                             AppData.rev_form_fecha_entrega_rev,
                                             AppData.rev_form_fecha_max_entrega_rev,
                                             AppData.rev_form_fecha_entrega_imss,
@@ -1646,8 +1685,8 @@ export component RevisionesView inherits Rectangle {
                                             AppData.rev_form_pidio_prorroga,
                                             AppData.rev_form_fecha_aprobacion_prorroga,
                                             AppData.rev_form_fecha_entrega_con_prorroga,
-                                        AppData.rev_form_periodo_inicio,
-                                        AppData.rev_form_periodo_fin
+                                            AppData.rev_form_periodo_inicio,
+                                            AppData.rev_form_periodo_fin
                                         );
                                     }
                                 }
@@ -1935,6 +1974,7 @@ export component RevisionesView inherits Rectangle {
                         }
 
                         VerticalLayout {
+                            alignment: center;
                             spacing: 4px;
                             horizontal-stretch: 1;
                             Text {
@@ -1998,6 +2038,7 @@ export component RevisionesView inherits Rectangle {
                         }
 
                         VerticalLayout {
+                            alignment: center;
                             spacing: 4px;
                             horizontal-stretch: 1;
                             Text {
@@ -2180,6 +2221,7 @@ export component RevisionesView inherits Rectangle {
                         }
 
                         VerticalLayout {
+                            alignment: center;
                             spacing: 4px;
                             horizontal-stretch: 1;
                             Text {
@@ -2243,6 +2285,7 @@ export component RevisionesView inherits Rectangle {
                         }
 
                         VerticalLayout {
+                            alignment: center;
                             spacing: 4px;
                             horizontal-stretch: 1;
                             Text {
@@ -2313,4 +2356,14 @@ export component RevisionesView inherits Rectangle {
 
     // Alta masiva de revisiones (ADD-03)
     if AppData.show_revisiones_lote_modal : RevisionesLoteModal { }
+
+    // Modales de fases de la revisión (confirmación e historial)
+    if AppData.show_confirmar_fase_modal : ConfirmarCambioFaseModal {
+        width: 100%;
+        height: 100%;
+    }
+    if AppData.show_historial_fases_modal : HistorialFasesModal {
+        width: 100%;
+        height: 100%;
+    }
 }

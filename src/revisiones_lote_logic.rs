@@ -52,7 +52,7 @@ pub struct RevisionExistente {
 const ALIAS_NOMBRE: &[&str] = &["NOMBRE", "REVISION", "NOMBRE DE LA REVISION"];
 const ALIAS_FOLIO: &[&str] = &["FOLIO"];
 const ALIAS_CONCEPTO: &[&str] = &["CONCEPTO", "CONCEPTO DE DIFERENCIA"];
-const ALIAS_ESTATUS: &[&str] = &["ESTATUS"];
+const ALIAS_ESTATUS: &[&str] = &["ESTATUS", "FASE"];
 const ALIAS_INICIO: &[&str] = &["PERIODO INICIO", "INICIO PERIODO", "INICIO"];
 const ALIAS_FIN: &[&str] = &["PERIODO FIN", "FIN PERIODO", "FIN"];
 const ALIAS_APROBACION: &[&str] = &["F APROBACION IMSS", "FECHA APROBACION IMSS", "APROBACION IMSS"];
@@ -103,6 +103,72 @@ impl Columnas {
 
 fn celda(celdas: &[String], idx: Option<usize>) -> &str {
     idx.and_then(|i| celdas.get(i)).map(|s| s.trim()).unwrap_or("")
+}
+
+/// Normaliza el texto de estatus (mayúsculas, sin acentos y espacios colapsados) para validar
+/// nombres permitidos antes de mapearlos con `fases_revision::indice_fase`.
+fn normalizar_texto_estatus(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut espacio_prev = true;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !espacio_prev {
+                out.push(' ');
+                espacio_prev = true;
+            }
+            continue;
+        }
+        espacio_prev = false;
+        match ch {
+            'á' | 'à' | 'â' | 'ã' | 'Á' | 'À' | 'Â' | 'Ã' => out.push('A'),
+            'é' | 'è' | 'ê' | 'É' | 'È' | 'Ê' => out.push('E'),
+            'í' | 'ì' | 'î' | 'Í' | 'Ì' | 'Î' => out.push('I'),
+            'ó' | 'ò' | 'ô' | 'õ' | 'Ó' | 'Ò' | 'Ô' | 'Õ' => out.push('O'),
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => out.push('U'),
+            c => {
+                for uc in c.to_uppercase() {
+                    out.push(uc);
+                }
+            }
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Interpreta la columna ESTATUS del alta masiva:
+/// - Vacío → `INICIADA`.
+/// - Nombres de fase (`INICIADA`, `EN REVISIÓN`, `FINALIZADA`) y nombres anteriores
+///   (`EN PROCESO`, `EN PROCESO DE ACLARACIÓN`, `APROBADA POR EMPRESA`, `RECHAZADA`) → fase canónica
+///   mediante `fases_revision::indice_fase`.
+/// - Cualquier otro texto se reporta como error de la fila en vez de perderse.
+pub fn interpretar_estatus_lote(raw: &str) -> Result<&'static str, String> {
+    use crate::db::fases_revision::{fases, indice_fase, TipoFase};
+
+    let limpio = raw.trim();
+    if limpio.is_empty() {
+        return Ok("INICIADA");
+    }
+    let norm = normalizar_texto_estatus(limpio);
+    let reconocido = matches!(
+        norm.as_str(),
+        "INICIADA"
+            | "EN REVISION"
+            | "FINALIZADA"
+            | "EN PROCESO"
+            | "EN PROCESO DE ACLARACION"
+            | "APROBADA POR EMPRESA"
+            | "RECHAZADA"
+    );
+    if !reconocido {
+        return Err(format!(
+            "Estatus desconocido: '{limpio}'. Valores permitidos: INICIADA, EN REVISIÓN o FINALIZADA."
+        ));
+    }
+    let idx = indice_fase(TipoFase::Revision, limpio);
+    Ok(fases(TipoFase::Revision)[idx])
 }
 
 /// Interpreta la tabla del lote. Si el primer renglón no reconoce ninguna columna, asume pegado sin
@@ -198,12 +264,21 @@ fn interpretar_renglon(renglon: usize, celdas: &[String], cols: &Columnas) -> Re
         }
     }
 
+    let estatus_raw = celda(celdas, cols.estatus);
+    let estatus = match interpretar_estatus_lote(estatus_raw) {
+        Ok(canon) => canon.to_string(),
+        Err(msg) => {
+            errores.push(msg);
+            estatus_raw.to_string()
+        }
+    };
+
     RevisionLoteFila {
         renglon,
         nombre,
         folio,
         concepto: celda(celdas, cols.concepto).to_string(),
-        estatus: celda(celdas, cols.estatus).to_string(),
+        estatus,
         periodo_inicio,
         periodo_fin,
         fecha_aprobacion_imss,
@@ -243,7 +318,7 @@ pub fn generar_por_prefijo(
                 nombre: format!("{}{:0ancho$}", pn, n, ancho = ancho),
                 folio,
                 concepto: String::new(),
-                estatus: String::new(),
+                estatus: "INICIADA".to_string(),
                 periodo_inicio: None,
                 periodo_fin: None,
                 fecha_aprobacion_imss: None,
@@ -324,7 +399,7 @@ mod tests {
     #[test]
     fn tabla_con_encabezado_y_fechas_en_tres_formatos() {
         let texto = "nombre\tfolio\tconcepto\testatus\tperiodo inicio\tperiodo fin\tf aprobacion imss\tf entrega revision\n\
-                     rev a\tf-1\tDiferencia\tPagado\t01/01/2025\t2025-01-31\t31-03-2025\t\n\
+                     rev a\tf-1\tDiferencia\tEn Revision\t01/01/2025\t2025-01-31\t31-03-2025\t\n\
                      \t\t\t\t\t\t\t\n";
         let filas = interpretar_tabla_revisiones(&tabla_desde_texto_pegado(texto)).unwrap();
         assert_eq!(filas.len(), 1);
@@ -333,7 +408,7 @@ mod tests {
         assert_eq!(f.nombre, "REV A");
         assert_eq!(f.folio.as_deref(), Some("F-1"));
         assert_eq!(f.concepto, "Diferencia");
-        assert_eq!(f.estatus, "Pagado");
+        assert_eq!(f.estatus, "EN REVISIÓN");
         assert_eq!(f.periodo_inicio, d(2025, 1, 1));
         assert_eq!(f.periodo_fin, d(2025, 1, 31));
         assert_eq!(f.fecha_aprobacion_imss, d(2025, 3, 31));
@@ -343,20 +418,46 @@ mod tests {
 
     #[test]
     fn sin_encabezado_usa_orden_posicional() {
-        let texto = "REV01\tF01\tDiferencia\tPagado\t01/01/2025\t31/01/2025\nREV02\tS/F\t\t\t\t";
+        let texto = "REV01\tF01\tDiferencia\tFINALIZADA\t01/01/2025\t31/01/2025\nREV02\tS/F\t\t\t\t";
         let filas = interpretar_tabla_revisiones(&tabla_desde_texto_pegado(texto)).unwrap();
         assert_eq!(filas.len(), 2);
         assert_eq!(filas[0].nombre, "REV01");
         assert_eq!(filas[0].folio.as_deref(), Some("F01"));
-        assert_eq!(filas[0].estatus, "Pagado");
+        assert_eq!(filas[0].estatus, "FINALIZADA");
         assert_eq!(filas[0].periodo_fin, d(2025, 1, 31));
         assert_eq!(filas[1].folio, None);
+        assert_eq!(filas[1].estatus, "INICIADA");
         assert!(filas[1].errores.is_empty());
     }
 
     #[test]
+    fn estatus_acepta_fases_nombres_viejos_vacio_y_rechaza_desconocidos() {
+        let texto = "NOMBRE\tESTATUS\n\
+                     R1\t\n\
+                     R2\tiniciada\n\
+                     R3\tEN PROCESO\n\
+                     R4\tAPROBADA POR EMPRESA\n\
+                     R5\tFINALIZADA\n\
+                     R6\tPagado\n";
+        let filas = interpretar_tabla_revisiones(&tabla_desde_texto_pegado(texto)).unwrap();
+        assert_eq!(filas.len(), 6);
+        assert_eq!(filas[0].estatus, "INICIADA");
+        assert!(filas[0].errores.is_empty());
+        assert_eq!(filas[1].estatus, "INICIADA");
+        assert!(filas[1].errores.is_empty());
+        assert_eq!(filas[2].estatus, "EN REVISIÓN");
+        assert!(filas[2].errores.is_empty());
+        assert_eq!(filas[3].estatus, "EN REVISIÓN");
+        assert!(filas[3].errores.is_empty());
+        assert_eq!(filas[4].estatus, "FINALIZADA");
+        assert!(filas[4].errores.is_empty());
+        assert_eq!(filas[5].errores.len(), 1);
+        assert!(filas[5].errores[0].contains("Estatus desconocido"));
+    }
+
+    #[test]
     fn encabezado_sin_nombre_es_error() {
-        let t = tabla_desde_texto_pegado("FOLIO\tESTATUS\nF01\tPagado");
+        let t = tabla_desde_texto_pegado("FOLIO\tESTATUS\nF01\tINICIADA");
         assert_eq!(
             interpretar_tabla_revisiones(&t).unwrap_err(),
             "Falta la columna NOMBRE de la revisión"

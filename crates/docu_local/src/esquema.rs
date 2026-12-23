@@ -4,6 +4,7 @@
 //!   servidor (`scripts/servidor/generar_esquema_sqlite.py`): mismas tablas, columnas y UUID.
 //! - `migraciones/0002_sync_local.sql`: cola de salida, versiones por campo, reloj y `vault_objects`.
 //! - `migraciones/0003_reglas_locales.sql`: lo que hacían los disparadores BEFORE de PostgreSQL (7.4).
+//! - `migraciones/0005_diccionario.sql`: tabla `diccionario_datos` con la explicación de cada objeto.
 //! - `migraciones/0004_permisos_locales.sql`: solo lectura de las revisiones ajenas sin permiso vigente (9.3).
 //!
 //! Todo el SQL es idempotente: subir [`VERSION_ESQUEMA`] lo reaplica completo en las bases ya creadas.
@@ -29,7 +30,13 @@ use crate::Resultado;
 ///   (`inicia_at`, `revocado_at`, `id_registro_obra` en `revisiones_permisos` y vista `revisiones_bloqueadas`).
 /// - 6: una transferencia aprobada ya no da edición por sí misma (la vista `revisiones_bloqueadas` solo cuenta
 ///   PERMANENTE y TEMPORAL vigente).
-pub const VERSION_ESQUEMA: i64 = 6;
+/// - 7: tabla `revisiones_fases` (historial de fases de revisión y dictamen IMSS) y marca `tablas_por_descargar`
+///   al migrar bases ya existentes (1..=6) para recuperar filas descartadas antes de conocer la tabla.
+pub const VERSION_ESQUEMA: i64 = 7;
+
+/// Clave de `sync_estado`: arreglo JSON de tablas nuevas que deben descargarse completas del servidor
+/// (insertando solo las filas faltantes en local).
+pub const CLAVE_TABLAS_POR_DESCARGAR: &str = "tablas_por_descargar";
 
 pub const SQL_BASE: &str = include_str!("../migraciones/0001_esquema_base.sql");
 pub const SQL_SYNC: &str = include_str!("../migraciones/0002_sync_local.sql");
@@ -37,6 +44,8 @@ pub const SQL_SYNC: &str = include_str!("../migraciones/0002_sync_local.sql");
 pub const SQL_REGLAS: &str = include_str!("../migraciones/0003_reglas_locales.sql");
 /// Solo lectura de las revisiones ajenas sin permiso vigente (9.3). Desde el esquema 2.
 pub const SQL_PERMISOS: &str = include_str!("../migraciones/0004_permisos_locales.sql");
+/// Explicación de cada tabla, columna, llave, índice y disparador (SQLite no tiene `COMMENT ON`).
+pub const SQL_DICCIONARIO: &str = include_str!("../migraciones/0005_diccionario.sql");
 const CATALOGO_JSON: &str = include_str!("../migraciones/tablas.json");
 
 /// Columnas que no viajan en los `UPDATE` capturados (las mantiene cada lado).
@@ -269,6 +278,20 @@ pub async fn aplicar_esquema(con: &mut SqliteConnection, dispositivo: &uuid::Uui
     for t in &catalogo().tablas {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql_disparadores(t))).execute(&mut *tx).await?;
     }
+    sqlx::raw_sql(SQL_DICCIONARIO).execute(&mut *tx).await?;
+    if (1..=6).contains(&version) {
+        // Un equipo que sincronizó en esquema <= 6 pudo haber descartado cambios de `revisiones_fases` y
+        // adelantado su cursor; se deja pendiente su descarga completa (en SQLite no se reconstruye `revisiones`).
+        let mut pendientes: Vec<String> = estado(&mut *tx, CLAVE_TABLAS_POR_DESCARGAR)
+            .await?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        if !pendientes.iter().any(|t| t == "revisiones_fases") {
+            pendientes.push("revisiones_fases".to_string());
+        }
+        let json = serde_json::to_string(&pendientes).map_err(|e| crate::Error::otro(e.to_string()))?;
+        fijar_estado(&mut *tx, CLAVE_TABLAS_POR_DESCARGAR, Some(&json)).await?;
+    }
     if version >= 1 {
         // Las bases ya hidratadas guardan los `character(n)` con relleno de PostgreSQL. Se limpian aquí
         // con la captura y las reglas desactivadas: no se encola nada ni se disparan permisos.
@@ -336,7 +359,7 @@ mod tests {
     #[test]
     fn catalogo_completo_y_ordenado() {
         let c = catalogo();
-        assert_eq!(c.tablas.len(), 43);
+        assert_eq!(c.tablas.len(), 44);
         for t in &c.tablas {
             assert!(t.columna("id").is_some_and(|x| x.tipo == TipoColumna::Uuid), "{}", t.tabla);
             for fk in &t.fks {
@@ -565,6 +588,115 @@ mod tests {
         }
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(p).await.unwrap();
         assert_eq!(n, 0);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(p).await.unwrap();
+        assert_eq!(version, VERSION_ESQUEMA);
+        base.cerrar().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn base_nueva_no_deja_tablas_por_descargar() {
+        let (_d, base) = base_temporal().await;
+        assert_eq!(estado(&base.lectura, CLAVE_TABLAS_POR_DESCARGAR).await.unwrap(), None);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&base.lectura).await.unwrap();
+        assert_eq!(version, VERSION_ESQUEMA);
+        base.cerrar().await;
+    }
+
+    /// Todo objeto de la base (salvo los índices automáticos) está explicado en `diccionario_datos`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn diccionario_explica_todos_los_objetos() {
+        let (_d, base) = base_temporal().await;
+        let sin_explicar: Vec<String> = sqlx::query_scalar(
+            "WITH objetos AS (
+                 SELECT upper(type) AS tipo, tbl_name AS tabla, name AS nombre FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'
+                 UNION ALL
+                 SELECT 'COLUMN', m.name, c.name FROM sqlite_master m, pragma_table_info(m.name) c
+                  WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%'
+                 UNION ALL
+                 SELECT 'FOREIGN KEY', m.name, f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+                  WHERE m.type = 'table'
+             )
+             SELECT tipo || ' ' || tabla || '.' || nombre FROM objetos o
+              WHERE NOT EXISTS (SELECT 1 FROM diccionario_datos d
+                                 WHERE d.tipo = o.tipo AND d.tabla = o.tabla AND d.nombre = o.nombre)",
+        )
+        .fetch_all(&base.lectura)
+        .await
+        .unwrap();
+        assert!(sin_explicar.is_empty(), "sin comentario: regenera con generar_comentarios.py: {sin_explicar:?}");
+        base.cerrar().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn migracion_6_a_7_crea_tabla_disparadores_y_pendiente() {
+        let (_d, base) = base_temporal().await;
+        let p = &base.escritura;
+        // Simula una base en esquema 6 que aún no tiene `revisiones_fases` ni sus disparadores.
+        sqlx::raw_sql(
+            "DROP TRIGGER IF EXISTS permiso_revisiones_fases_ins;
+             DROP TRIGGER IF EXISTS permiso_revisiones_fases_upd;
+             DROP TRIGGER IF EXISTS permiso_revisiones_fases_del;
+             DROP TRIGGER IF EXISTS sync_revisiones_fases_ins;
+             DROP TRIGGER IF EXISTS sync_revisiones_fases_upd;
+             DROP TRIGGER IF EXISTS sync_revisiones_fases_del;
+             DROP TABLE IF EXISTS revisiones_fases;
+             DELETE FROM sync_estado WHERE clave = 'tablas_por_descargar';
+             PRAGMA user_version = 6;",
+        )
+        .execute(p)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM sync_salida").execute(p).await.unwrap();
+
+        let mut con = p.acquire().await.unwrap();
+        aplicar_esquema(&mut con, &uuid::Uuid::now_v7()).await.unwrap();
+        drop(con);
+
+        let cols: Vec<String> = sqlx::query("PRAGMA table_info(revisiones_fases)")
+            .fetch_all(p)
+            .await
+            .unwrap()
+            .iter()
+            .map(|f| f.try_get::<String, _>("name").unwrap())
+            .collect();
+        for esperada in [
+            "id",
+            "id_revision",
+            "tipo",
+            "id_estatus",
+            "id_estatus_anterior",
+            "movimiento",
+            "cambiado_at",
+            "id_analista",
+            "inserted_at",
+            "updated_at",
+        ] {
+            assert!(cols.iter().any(|c| c == esperada), "falta columna {esperada} en {cols:?}");
+        }
+
+        let triggers: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'revisiones_fases' ORDER BY name",
+        )
+        .fetch_all(p)
+        .await
+        .unwrap();
+        for esperado in [
+            "permiso_revisiones_fases_del",
+            "permiso_revisiones_fases_ins",
+            "permiso_revisiones_fases_upd",
+            "sync_revisiones_fases_del",
+            "sync_revisiones_fases_ins",
+            "sync_revisiones_fases_upd",
+        ] {
+            assert!(triggers.iter().any(|t| t == esperado), "falta trigger {esperado} en {triggers:?}");
+        }
+
+        assert_eq!(
+            estado(p, CLAVE_TABLAS_POR_DESCARGAR).await.unwrap().as_deref(),
+            Some(r#"["revisiones_fases"]"#)
+        );
+        let encolados: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(p).await.unwrap();
+        assert_eq!(encolados, 0);
         let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(p).await.unwrap();
         assert_eq!(version, VERSION_ESQUEMA);
         base.cerrar().await;
