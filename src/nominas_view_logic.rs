@@ -942,15 +942,22 @@ pub fn wire_nominas_callbacks(
             Ok(_) => {
                 match crate::temporales::guardar_como(&out_file, "Guardar Reporte de Nóminas", crate::temporales::FILTRO_EXCEL) {
                     Ok(Some(destino)) => {
+                        let _ = std::fs::remove_file(&out_file);
                         crate::show_toast_message(&win, &format!("Excel guardado: {}", destino.display()));
                         if let Some(carpeta) = destino.parent() {
                             crate::open_folder_in_os(carpeta);
                         }
                     }
-                    Ok(None) => crate::show_toast_message(&win, "No se guardó el Excel."),
-                    Err(e) => crate::show_toast_message(&win, &e),
+                    Ok(None) => {
+                        let _ = std::fs::remove_file(&out_file);
+                        crate::show_toast_message(&win, "No se guardó el Excel.");
+                    }
+                    Err(e) => {
+                        // Se conserva el temporal si falla la escritura.
+                        log::error!("{e}");
+                        crate::show_toast_message(&win, &format!("Error al guardar el Excel: {e}"));
+                    }
                 }
-                let _ = std::fs::remove_file(&out_file);
             }
             Err(e) => {
                 log::error!("Error exportando excel de nóminas: {}", e);

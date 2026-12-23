@@ -2325,21 +2325,64 @@ fn modelo_puntos(lista: &ListaVerificacion) -> ModelRc<EntregablePunto> {
     ModelRc::new(VecModel::from(puntos))
 }
 
-/// "Guardar como..." del Excel generado en los temporales; si el usuario lo guarda, abre la carpeta elegida.
-fn ofrecer_guardar(ui: &MainWindow, ruta: &Path, titulo: &str) {
-    match crate::temporales::guardar_como(ruta, titulo, crate::temporales::FILTRO_EXCEL) {
+/// Mensaje al cancelar "Guardar como...". Si el Excel corresponde a una versión ya registrada, aclara que
+/// quedó en "Entregables" y se puede descargar desde el historial sin generar otra.
+fn mensaje_guardado_cancelado(version_registrada: Option<i32>) -> String {
+    match version_registrada {
+        Some(v) => format!(
+            "No se guardó la copia local. La versión v{v} ya quedó guardada en \"Entregables\" y se puede descargar desde el historial sin generar otra."
+        ),
+        None => "No se guardó una copia del Excel.".to_string(),
+    }
+}
+
+/// Mensaje cuando falla la escritura de "Guardar como...". Empieza con "Error" para que el toast se muestre
+/// como error aunque el aviso mencione que la versión ya quedó guardada.
+fn mensaje_error_guardado(error: &str, version_registrada: Option<i32>) -> String {
+    match version_registrada {
+        Some(v) => format!(
+            "Error al guardar la copia ({error}). La versión v{v} ya quedó guardada en \"Entregables\" y se puede descargar desde el historial sin generar otra."
+        ),
+        None => format!("Error al guardar el Excel: {error}"),
+    }
+}
+
+/// Aplica el resultado de [`crate::temporales::guardar_como`]: borra el temporal solo si se guardó o se canceló
+/// (si la escritura falló, el temporal se conserva) y devuelve la ruta destino y el aviso para el usuario.
+fn aplicar_resultado_guardado(
+    ruta: &Path,
+    resultado: Result<Option<PathBuf>, String>,
+    version_registrada: Option<i32>,
+) -> (Option<PathBuf>, String) {
+    match resultado {
         Ok(Some(destino)) => {
-            if let Some(carpeta) = destino.parent() {
-                crate::open_folder_in_os(carpeta);
-            }
+            let _ = std::fs::remove_file(ruta);
+            let msg = match version_registrada {
+                Some(v) => format!("Entregable v{v} guardado en: {}", destino.display()),
+                None => format!("Excel guardado en: {}", destino.display()),
+            };
+            (Some(destino), msg)
         }
-        Ok(None) => crate::show_toast_message(ui, "No se guardó una copia del Excel."),
+        Ok(None) => {
+            let _ = std::fs::remove_file(ruta);
+            (None, mensaje_guardado_cancelado(version_registrada))
+        }
         Err(e) => {
             log::error!("{e}");
-            crate::show_toast_message(ui, &e);
+            (None, mensaje_error_guardado(&e, version_registrada))
         }
     }
-    let _ = std::fs::remove_file(ruta);
+}
+
+/// "Guardar como..." del Excel generado en los temporales; si el usuario lo guarda, abre la carpeta elegida.
+/// No borra `ruta` si falla la escritura.
+fn ofrecer_guardar(ui: &MainWindow, ruta: &Path, titulo: &str, version_registrada: Option<i32>) {
+    let resultado = crate::temporales::guardar_como(ruta, titulo, crate::temporales::FILTRO_EXCEL);
+    let (destino, mensaje) = aplicar_resultado_guardado(ruta, resultado, version_registrada);
+    crate::show_toast_message(ui, &mensaje);
+    if let Some(carpeta) = destino.as_deref().and_then(Path::parent) {
+        crate::open_folder_in_os(carpeta);
+    }
 }
 
 /// Genera el Excel en `out_file`. El borrador usa todas las filas activas, o solo la vista filtrada
@@ -2458,7 +2501,7 @@ fn generar_entregable(
     generar_excel(ctx, &meta, ModoEntregable::Entregable { version }, &ruta)?;
 
     let bytes = std::fs::read(&ruta)
-        .map_err(|e| format!("No se pudo leer el archivo generado: {e}"))?;
+        .map_err(|e| format!("No se pudo leer el archivo generado ({}): {e}", ruta.display()))?;
     let hash = sha256_hex(&bytes);
     let clave = upload_file_to_rustfs(
         &ctx.cliente_nombre,
@@ -2496,7 +2539,12 @@ fn generar_entregable(
 fn descargar_version(info: &ExportacionInfo) -> Result<(PathBuf, bool), String> {
     let bytes = download_rustfs_file(&info.rustfs_key)?;
     let coincide = sha256_hex(&bytes).eq_ignore_ascii_case(&info.sha256);
-    let nombre = info.rustfs_key.rsplit('/').next().unwrap_or("entregable.xlsx");
+    let nombre = info
+        .rustfs_key
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("entregable.xlsx");
     let ruta = directorio_salida().join(nombre);
     std::fs::write(&ruta, &bytes)
         .map_err(|e| format!("No se pudo guardar el archivo descargado: {e}"))?;
@@ -5030,7 +5078,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
                                 "Excel de trabajo generado (todas las filas activas)"
                             };
                             crate::show_toast_message(ui, &format!("{etiqueta}: {nombre}"));
-                            ofrecer_guardar(ui, &ruta, "Guardar Excel de trabajo");
+                            ofrecer_guardar(ui, &ruta, "Guardar Excel de trabajo", None);
                         }
                         Err(e) => {
                             log::error!("Error generando borrador de liquidaciones: {}", e);
@@ -5081,7 +5129,12 @@ pub fn wire_reporte_liquidaciones_callbacks(
                                     hash_corto(&entregado.hash)
                                 ),
                             );
-                            ofrecer_guardar(ui, &entregado.ruta, "Guardar entregable IMSS");
+                            ofrecer_guardar(
+                                ui,
+                                &entregado.ruta,
+                                "Guardar entregable IMSS",
+                                Some(entregado.version),
+                            );
                         }
                         Err(e) => {
                             log::error!("Error generando entregable de liquidaciones: {}", e);
@@ -5181,6 +5234,7 @@ pub fn wire_reporte_liquidaciones_callbacks(
                     );
                     return;
                 };
+                let version = info.version;
                 crate::operacion_ui::ejecutar_con_avance(
                     &ui,
                     "Descargando entregable…",
@@ -5190,17 +5244,22 @@ pub fn wire_reporte_liquidaciones_callbacks(
                         Ok((ruta, true)) => {
                             crate::show_toast_message(
                                 ui,
-                                "Entregable verificado: coincide con el hash registrado.",
+                                &format!("Entregable v{version} verificado: coincide con el hash registrado."),
                             );
-                            ofrecer_guardar(ui, &ruta, "Guardar entregable IMSS");
+                            ofrecer_guardar(ui, &ruta, "Guardar entregable IMSS", Some(version));
                         }
                         Ok((ruta, false)) => {
                             crate::show_toast_message(
                                 ui,
-                                "⚠ El archivo descargado no coincide con el hash registrado.",
+                                &format!("⚠ El archivo descargado (v{version}) no coincide con el hash registrado."),
                             );
                             log::error!("Hash distinto al registrado en {}", ruta.display());
-                            ofrecer_guardar(ui, &ruta, "Guardar entregable (no coincide con el registro)");
+                            ofrecer_guardar(
+                                ui,
+                                &ruta,
+                                "Guardar entregable (no coincide con el registro)",
+                                Some(version),
+                            );
                         }
                         Err(e) => {
                             log::error!("Error descargando entregable de liquidaciones: {}", e);
@@ -7239,6 +7298,70 @@ mod tests_entregable_flujo {
         assert_eq!(codigo_severidad(&Severidad::Bloqueante), 0);
         assert_eq!(codigo_severidad(&Severidad::Advertencia), 1);
         assert_eq!(codigo_severidad(&Severidad::Info), 2);
+    }
+
+    #[test]
+    fn guardado_cancelado_de_entregable_avisa_historial_y_borra_temporal() {
+        let dir = tempfile::tempdir().unwrap();
+        let temporal = dir.path().join("v3_reporte.xlsx");
+        std::fs::write(&temporal, b"excel").unwrap();
+
+        let (destino, msg) = aplicar_resultado_guardado(&temporal, Ok(None), Some(3));
+
+        assert!(destino.is_none());
+        assert!(!temporal.exists());
+        assert!(msg.contains("v3"), "mensaje: {msg}");
+        assert!(msg.contains("Entregables"), "mensaje: {msg}");
+        assert!(msg.contains("historial"), "mensaje: {msg}");
+    }
+
+    #[test]
+    fn guardado_fallido_conserva_temporal_y_avisa_historial() {
+        let dir = tempfile::tempdir().unwrap();
+        let temporal = dir.path().join("v4_reporte.xlsx");
+        std::fs::write(&temporal, b"excel").unwrap();
+
+        let (destino, msg) = aplicar_resultado_guardado(
+            &temporal,
+            Err("No se pudo guardar en el destino (/solo/lectura.xlsx): permiso denegado".into()),
+            Some(4),
+        );
+
+        assert!(destino.is_none());
+        assert!(temporal.exists(), "el temporal no debe borrarse si falló la escritura");
+        assert!(msg.starts_with("Error"), "mensaje: {msg}");
+        assert!(msg.contains("v4"), "mensaje: {msg}");
+        assert!(msg.contains("Entregables"), "mensaje: {msg}");
+        assert!(msg.contains("historial"), "mensaje: {msg}");
+    }
+
+    #[test]
+    fn guardado_fallido_de_borrador_conserva_temporal() {
+        let dir = tempfile::tempdir().unwrap();
+        let temporal = dir.path().join("borrador.xlsx");
+        std::fs::write(&temporal, b"excel").unwrap();
+
+        let (destino, msg) = aplicar_resultado_guardado(&temporal, Err("disco lleno".into()), None);
+
+        assert!(destino.is_none());
+        assert!(temporal.exists());
+        assert!(msg.starts_with("Error"), "mensaje: {msg}");
+        assert!(!msg.contains("Entregables"), "mensaje: {msg}");
+    }
+
+    #[test]
+    fn guardado_exitoso_borra_temporal_y_devuelve_destino() {
+        let dir = tempfile::tempdir().unwrap();
+        let temporal = dir.path().join("v2_reporte.xlsx");
+        let destino_esperado = dir.path().join("entregado.xlsx");
+        std::fs::write(&temporal, b"excel").unwrap();
+
+        let (destino, msg) =
+            aplicar_resultado_guardado(&temporal, Ok(Some(destino_esperado.clone())), Some(2));
+
+        assert_eq!(destino, Some(destino_esperado));
+        assert!(!temporal.exists());
+        assert!(msg.contains("v2"), "mensaje: {msg}");
     }
 }
 
