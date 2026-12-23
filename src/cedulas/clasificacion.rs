@@ -255,6 +255,23 @@ fn normalizar(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Manual: `CEDULAS_DIR=<carpeta> cargo test clasifica_carpeta_real -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "necesita CEDULAS_DIR con PDF reales"]
+    fn clasifica_carpeta_real() {
+        let dir = std::env::var("CEDULAS_DIR").expect("CEDULAS_DIR");
+        let mut archivos =
+            crate::file_dialog::escanear_archivos_por_extension(std::path::Path::new(&dir), &["pdf"]).archivos;
+        archivos.sort();
+        for a in archivos {
+            let tipo = match crate::cedulas::pdf_extractor::extract_with_layout(&a) {
+                Ok(t) => format!("{:?}", clasificar_documento(&t)),
+                Err(e) => format!("ERROR {e}"),
+            };
+            println!("{tipo:<22} {}", a.strip_prefix(&dir).unwrap_or(&a).display());
+        }
+    }
+
     /// Texto sintético y anonimizado de una cédula mensual oportuna.
     fn cedula_mensual(extra: &str) -> String {
         format!(
