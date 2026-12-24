@@ -56,7 +56,8 @@ pub struct ClienteItem {
     pub id_regimen_fiscal: String,
     pub registros_patronales_count: i32,
     pub empleados_count: i32,
-    pub has_ingested_data: bool,
+    pub tiene_nominas: bool,
+    pub tiene_cedulas: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -79,7 +80,8 @@ pub struct RegistroPatronalItem {
     pub fraccion_codigo: String,
     pub fraccion_actividad: String,
     pub empleados_count: i32,
-    pub has_ingested_data: bool,
+    pub tiene_nominas: bool,
+    pub tiene_cedulas: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -316,10 +318,15 @@ pub fn fetch_clientes(client: &mut Client) -> Result<Vec<ClienteItem>, String> {
                 (SELECT COUNT(*) FROM registros_patronales rp WHERE rp.id_cliente = c.id) AS rp_count,
                 (SELECT COUNT(*) FROM empleados e WHERE e.id_cliente = c.id) AS emp_count,
                 EXISTS (
-                    SELECT 1 FROM registros_patronales rp 
-                    JOIN revisiones r ON rp.id = r.id_registro_patronal 
+                    SELECT 1 FROM registros_patronales rp
+                    JOIN nominas n ON rp.id = n.id_registro_patronal
                     WHERE rp.id_cliente = c.id
-                ) AS has_ingested_data
+                ) AS tiene_nominas,
+                EXISTS (
+                    SELECT 1 FROM registros_patronales rp
+                    JOIN liquidaciones l ON rp.id = l.id_registro_patronal
+                    WHERE rp.id_cliente = c.id
+                ) AS tiene_cedulas
             FROM clientes c
             LEFT JOIN clasificaciones_clientes cc ON c.id_clasificacion_cliente = cc.id
             LEFT JOIN tipos_personas tp ON cc.id_tipo_persona = tp.id
@@ -346,7 +353,8 @@ pub fn fetch_clientes(client: &mut Client) -> Result<Vec<ClienteItem>, String> {
         let id_rf: String = r.get(11);
         let rp_count: i32 = r.get(12);
         let emp_count: i32 = r.get(13);
-        let has_data: bool = r.get(14);
+        let tiene_nominas: bool = r.get(14);
+        let tiene_cedulas: bool = r.get(15);
 
         list.push(ClienteItem {
             id: id.to_string(),
@@ -363,7 +371,8 @@ pub fn fetch_clientes(client: &mut Client) -> Result<Vec<ClienteItem>, String> {
             id_regimen_fiscal: id_rf,
             registros_patronales_count: rp_count,
             empleados_count: emp_count,
-            has_ingested_data: has_data,
+            tiene_nominas,
+            tiene_cedulas,
         });
     }
 
@@ -509,7 +518,8 @@ pub fn create_cliente(
         id_regimen_fiscal: id_regimen_fiscal.to_string(),
         registros_patronales_count: 0,
         empleados_count: 0,
-        has_ingested_data: false,
+        tiene_nominas: false,
+        tiene_cedulas: false,
     })
 }
 
@@ -661,8 +671,11 @@ pub fn fetch_registros_patronales_by_cliente(
                     WHERE l.id_registro_patronal = rp.id
                 ) AS emp_count,
                 EXISTS (
-                    SELECT 1 FROM revisiones rev WHERE rev.id_registro_patronal = rp.id
-                ) AS has_ingested_data
+                    SELECT 1 FROM nominas n WHERE n.id_registro_patronal = rp.id
+                ) AS tiene_nominas,
+                EXISTS (
+                    SELECT 1 FROM liquidaciones l WHERE l.id_registro_patronal = rp.id
+                ) AS tiene_cedulas
             FROM registros_patronales rp
             JOIN clientes c ON rp.id_cliente = c.id
             LEFT JOIN clasificaciones_registros_patronales crp ON rp.id_clasificacion_regimen_persona = crp.id
@@ -695,7 +708,8 @@ pub fn fetch_registros_patronales_by_cliente(
         let fracc_cod: String = r.get(15);
         let fracc_act: String = r.get(16);
         let emp_cnt: i32 = r.get(17);
-        let has_data: bool = r.get(18);
+        let tiene_nominas: bool = r.get(18);
+        let tiene_cedulas: bool = r.get(19);
 
         list.push(RegistroPatronalItem {
             id: id.to_string(),
@@ -716,7 +730,8 @@ pub fn fetch_registros_patronales_by_cliente(
             fraccion_codigo: fracc_cod,
             fraccion_actividad: fracc_act,
             empleados_count: emp_cnt,
-            has_ingested_data: has_data,
+            tiene_nominas,
+            tiene_cedulas,
         });
     }
 
@@ -868,7 +883,8 @@ pub fn create_registro_patronal(
         fraccion_codigo: "".to_string(),
         fraccion_actividad: "".to_string(),
         empleados_count: 0,
-        has_ingested_data: false,
+        tiene_nominas: false,
+        tiene_cedulas: false,
     })
 }
 
@@ -1382,6 +1398,25 @@ pub fn delete_registro_patronal(client: &mut Client, id: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Da formato a la prima de riesgo anual; si es cero, negativa o no finita devuelve cadena vacía.
+pub fn texto_prima(prima: f64) -> String {
+    if prima.is_finite() && prima > 0.0 {
+        format!("{prima:.5}")
+    } else {
+        String::new()
+    }
+}
+
+/// Texto de disponibilidad de nóminas y cédulas (sin viñeta).
+pub fn etiqueta_datos(tiene_nominas: bool, tiene_cedulas: bool) -> &'static str {
+    match (tiene_nominas, tiene_cedulas) {
+        (true, true) => "Con nóminas y cédulas",
+        (true, false) => "Solo nóminas",
+        (false, true) => "Solo cédulas",
+        (false, false) => "Sin nóminas ni cédulas",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1508,6 +1543,25 @@ mod tests {
         assert_eq!(clean_uppercase_opt(""), None);
         assert_eq!(clean_uppercase_opt("  "), None);
         assert_eq!(clean_uppercase_opt("  ciudad de méxico "), Some("CIUDAD DE MÉXICO".to_string()));
+    }
+
+    #[test]
+    fn texto_prima_maneja_opcionales_y_formato() {
+        assert_eq!(texto_prima(0.0), "");
+        assert_eq!(texto_prima(-1.0), "");
+        assert_eq!(texto_prima(f64::NAN), "");
+        assert_eq!(texto_prima(f64::INFINITY), "");
+        assert_eq!(texto_prima(f64::NEG_INFINITY), "");
+        assert_eq!(texto_prima(7.58875), "7.58875");
+        assert_eq!(texto_prima(0.5), "0.50000");
+    }
+
+    #[test]
+    fn etiqueta_datos_cubre_cuatro_casos() {
+        assert_eq!(etiqueta_datos(true, true), "Con nóminas y cédulas");
+        assert_eq!(etiqueta_datos(true, false), "Solo nóminas");
+        assert_eq!(etiqueta_datos(false, true), "Solo cédulas");
+        assert_eq!(etiqueta_datos(false, false), "Sin nóminas ni cédulas");
     }
 }
 

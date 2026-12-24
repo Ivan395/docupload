@@ -89,6 +89,10 @@ pub fn wire_analista_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbP
     if let Some(pool) = db_pool {
         let ui_weak = main_window.as_weak();
         thread::spawn(move || {
+            if !pool.esta_abierta() {
+                log::info!("Analista de la computadora: la base local aún no está lista; se identificará al terminar de prepararla.");
+                return;
+            }
             let res = crate::sync_local::credenciales_del_equipo().and_then(|cred| {
                 pool.get()
                     .map_err(|e| format!("Error de conexión: {e}"))
@@ -102,8 +106,14 @@ pub fn wire_analista_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbP
                         fijar_analista_actual(Some(a));
                     }
                     Err(e) => {
-                        log::error!("Analista de la computadora: {e}");
-                        show_toast_message(&ui, &format!("No se pudo identificar al analista de esta computadora: {e}"));
+                        if analista_actual().is_some() {
+                            log::info!("Analista de la computadora: ya hay analista identificado; se omite error previo ({e}).");
+                        } else if crate::db::get_global_pool().is_none() {
+                            log::info!("Analista de la computadora: la base local aún no está lista ({e}); se identificará al terminar de prepararla.");
+                        } else {
+                            log::error!("Analista de la computadora: {e}");
+                            show_toast_message(&ui, &format!("No se pudo identificar al analista de esta computadora: {e}"));
+                        }
                     }
                 }
             });
