@@ -78,6 +78,9 @@ mod pruebas_integracion_historial;
 mod pruebas_integracion_analistas;
 
 #[cfg(test)]
+mod pruebas_integracion_catalogos;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use chrono::NaiveDate;

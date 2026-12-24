@@ -196,12 +196,14 @@ fn llenar_datos(w: &MainWindow) {
             codigo_postal: "64000".into(),
             entidad: "NUEVO LEÓN".into(),
             delegacion: "COAHUILA".into(),
-            subdelegacion: "CIUDAD ACUÑA".into(),
-            prima_riesgo: "7.58875".into(),
+            // Uno de cada dos, sin los datos opcionales.
+            subdelegacion: if i % 2 == 0 { "CIUDAD ACUÑA" } else { "" }.into(),
+            prima_riesgo: if i % 2 == 0 { "7.58875" } else { "" }.into(),
             clase_nombre: "V".into(),
             fraccion_codigo: "412".into(),
             empleados_count: 30 + i,
-            has_ingested_data: true,
+            has_ingested_data: i % 2 == 0,
+            estado_label: crate::db::etiqueta_datos(i % 2 == 0, i % 2 == 0).into(),
             is_valid_structure: true,
             ..Default::default()
         })
