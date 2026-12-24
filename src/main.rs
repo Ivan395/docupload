@@ -87,6 +87,10 @@ mod corp02_view_logic;
 pub mod corp01;
 pub mod corp01_pdf;
 mod corp01_view_logic;
+pub mod membrete;
+mod membrete_view_logic;
+pub mod documentos;
+mod documentos_view_logic;
 pub mod sat;
 pub mod sua_export;
 pub mod paths;
@@ -6007,6 +6011,11 @@ fn main() -> Result<(), slint::PlatformError> {
                                     if !cliente_nom.is_empty() && !rp_reg.is_empty() && !rev_nom.is_empty() {
                                         let _ = crate::rustfs::move_revision_to_trash(&cliente_nom, &rp_reg, &rev_nom);
                                     }
+                                    if let Ok(rev_uuid) = Uuid::parse_str(&rev_id_str) {
+                                        if let Err(e) = crate::documentos::mover_revision_a_papelera(rev_uuid) {
+                                            log::warn!("No se pudieron enviar a papelera los documentos de la revisión {rev_uuid}: {e}");
+                                        }
+                                    }
                                     crate::sync_local::notificar_cambios_locales();
                                 }
                                 del_res
@@ -6163,6 +6172,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         let res = match pool.get() {
                             Ok(mut client) => {
                                 let mut cliente_nom = String::new();
+                                let mut rev_ids: Vec<Uuid> = Vec::new();
                                 if let Ok(c_uuid) = Uuid::parse_str(&cliente_id_str) {
                                     if let Ok(Some(row)) = client.query_opt(
                                         "SELECT nombre FROM clientes WHERE id = $1",
@@ -6170,11 +6180,33 @@ fn main() -> Result<(), slint::PlatformError> {
                                     ) {
                                         cliente_nom = row.get(0);
                                     }
+                                    if let Ok(rows) = client.query(
+                                        "SELECT r.id
+                                           FROM revisiones r
+                                           JOIN registros_patronales rp ON r.id_registro_patronal = rp.id
+                                          WHERE rp.id_cliente = $1",
+                                        &[&c_uuid],
+                                    ) {
+                                        rev_ids = rows.into_iter().map(|r| r.get(0)).collect();
+                                    }
                                 }
                                 let del_res = delete_cliente(&mut client, cliente_id_str.as_str());
                                 if del_res.is_ok() {
                                     if !cliente_nom.is_empty() {
                                         let _ = crate::rustfs::move_client_to_trash(&cliente_nom);
+                                    }
+                                    if let Ok(c_uuid) = Uuid::parse_str(&cliente_id_str) {
+                                        if let Err(e) = crate::membrete::quitar(c_uuid) {
+                                            log::warn!("No se pudo enviar a papelera el membrete del cliente {c_uuid}: {e}");
+                                        }
+                                        if let Err(e) = crate::documentos::mover_cliente_a_papelera(c_uuid) {
+                                            log::warn!("No se pudieron enviar a papelera los documentos del cliente {c_uuid}: {e}");
+                                        }
+                                    }
+                                    for rev_uuid in rev_ids {
+                                        if let Err(e) = crate::documentos::mover_revision_a_papelera(rev_uuid) {
+                                            log::warn!("No se pudieron enviar a papelera los documentos de la revisión {rev_uuid}: {e}");
+                                        }
                                     }
                                     crate::sync_local::notificar_cambios_locales();
                                 }
@@ -6274,6 +6306,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             Ok(mut client) => {
                                 let mut cliente_nom = String::new();
                                 let mut rp_reg = String::new();
+                                let mut rev_ids: Vec<Uuid> = Vec::new();
                                 if let Ok(rp_uuid) = Uuid::parse_str(&rp_id_str) {
                                     if let Ok(Some(row)) = client.query_opt(
                                         "SELECT c.nombre, rp.registro
@@ -6285,11 +6318,22 @@ fn main() -> Result<(), slint::PlatformError> {
                                         cliente_nom = row.get(0);
                                         rp_reg = row.get(1);
                                     }
+                                    if let Ok(rows) = client.query(
+                                        "SELECT id FROM revisiones WHERE id_registro_patronal = $1",
+                                        &[&rp_uuid],
+                                    ) {
+                                        rev_ids = rows.into_iter().map(|r| r.get(0)).collect();
+                                    }
                                 }
                                 let del_res = delete_registro_patronal(&mut client, rp_id_str.as_str());
                                 if del_res.is_ok() {
                                     if !cliente_nom.is_empty() && !rp_reg.is_empty() {
                                         let _ = crate::rustfs::move_rp_to_trash(&cliente_nom, &rp_reg);
+                                    }
+                                    for rev_uuid in rev_ids {
+                                        if let Err(e) = crate::documentos::mover_revision_a_papelera(rev_uuid) {
+                                            log::warn!("No se pudieron enviar a papelera los documentos de la revisión {rev_uuid}: {e}");
+                                        }
                                     }
                                     crate::sync_local::notificar_cambios_locales();
                                 }
@@ -7010,10 +7054,13 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // 23. Modal: Abrir y Cerrar Editar Cliente
+    // 23. Modal: Abrir y Cerrar Editar Cliente (+ estado del membrete)
+    let membrete_session = membrete_view_logic::nuevo_estado();
+    membrete_view_logic::wire_membrete_callbacks(&main_window, membrete_session.clone());
     {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
+        let memb_sess_open = membrete_session.clone();
         app_logic.on_open_edit_cliente_dialog(move |client_id| {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
@@ -7021,6 +7068,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Ok(mut client) = pool.get() {
                         if let Ok(clientes) = fetch_clientes(&mut client) {
                             if let Some(c) = clientes.into_iter().find(|x| x.id == client_id.as_str()) {
+                                let c_id_uuid = Uuid::parse_str(&c.id).ok();
                                 let app_data = ui.global::<AppData>();
                                 app_data.set_edit_cliente_id(c.id.into());
                                 app_data.set_edit_cliente_nombre(c.nombre.into());
@@ -7066,6 +7114,11 @@ fn main() -> Result<(), slint::PlatformError> {
                                 app_data.set_edit_cliente_curp_status("".into());
                                 app_data.set_edit_cliente_curp_msg("".into());
                                 app_data.set_show_edit_cliente_modal(true);
+                                if let Some(id_uuid) = c_id_uuid {
+                                    membrete_view_logic::al_abrir(&ui, &memb_sess_open, id_uuid);
+                                } else {
+                                    membrete_view_logic::al_cerrar(&ui, &memb_sess_open);
+                                }
                                 run_validate_edit_cliente(&ui);
                             }
                         }
@@ -7080,8 +7133,10 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let ui_weak = main_window.as_weak();
+        let memb_sess_close = membrete_session.clone();
         app_logic.on_close_edit_cliente_dialog(move || {
             if let Some(ui) = ui_weak.upgrade() {
+                membrete_view_logic::al_cerrar(&ui, &memb_sess_close);
                 let app_data = ui.global::<AppData>();
                 app_data.set_show_edit_cliente_modal(false);
             }
@@ -7138,9 +7193,15 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
+        let memb_sess_save = membrete_session.clone();
         app_logic.on_submit_edit_cliente(move |id, nombre, razon_social, rfc, curp, tp_val, reg_val, representante_legal| {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let Some(ui) = ui_weak.upgrade() else { return };
+            if ui.global::<AppData>().get_edit_cliente_membrete_preparando() {
+                show_toast_message(&ui, "Espera a que termine de prepararse el membrete.");
+                return;
+            }
+            let memb_sess_inner = memb_sess_save.clone();
             crate::operacion_ui::guardar_con_capa(&ui, "Guardando cliente", "Guardando los cambios del cliente…", move |ui| {
                 let tp_opt = if tp_val.to_uppercase().contains("MORAL") {
                     Some("MORAL")
@@ -7195,14 +7256,37 @@ fn main() -> Result<(), slint::PlatformError> {
                             ) {
                                 Ok(()) => {
                                     let app_data = ui.global::<AppData>();
-                                    app_data.set_show_edit_cliente_modal(false);
                                     if app_data.get_selected_cliente_id().as_str() == id.as_str() {
                                         app_data.set_selected_cliente_nombre(nombre.clone());
                                         app_data.set_selected_cliente_rfc(rfc.clone());
                                     }
-                                    show_toast_message(&ui, "Cliente actualizado exitosamente.");
                                     load_clientes_ui(&ui, pool);
                                     update_global_stats(&ui, pool);
+
+                                    let pendiente = Uuid::parse_str(id.as_str())
+                                        .ok()
+                                        .map(|u| (u, membrete_view_logic::tomar_pendiente(&memb_sess_inner, u)));
+                                    match pendiente {
+                                        Some((id_uuid, accion @ (membrete_view_logic::AccionPendiente::Guardar(_) | membrete_view_logic::AccionPendiente::Quitar))) => {
+                                            let memb_fin = memb_sess_inner.clone();
+                                            membrete_view_logic::aplicar_pendiente_en_hilo(
+                                                &ui,
+                                                &memb_sess_inner,
+                                                id_uuid,
+                                                accion,
+                                                move |ui| {
+                                                    membrete_view_logic::al_cerrar(ui, &memb_fin);
+                                                    ui.global::<AppData>().set_show_edit_cliente_modal(false);
+                                                    show_toast_message(ui, "Cliente y membrete actualizados exitosamente.");
+                                                },
+                                            );
+                                        }
+                                        _ => {
+                                            membrete_view_logic::al_cerrar(&ui, &memb_sess_inner);
+                                            ui.global::<AppData>().set_show_edit_cliente_modal(false);
+                                            show_toast_message(&ui, "Cliente actualizado exitosamente.");
+                                        }
+                                    }
                                 }
                                 Err(e) => {
                                     form_errors::mostrar_error_general(&ui, "No se pudo actualizar el cliente", &e);
@@ -8595,6 +8679,8 @@ fn main() -> Result<(), slint::PlatformError> {
     corp02_view_logic::wire_corp02_callbacks(&main_window, db_pool.clone());
     // 57a2b. Callbacks del modal de Solicitud CORP-01
     corp01_view_logic::wire_corp01_callbacks(&main_window, db_pool.clone());
+    // 57a2c. Callbacks del modal de Documentos por revisión y cliente
+    documentos_view_logic::wire_documentos_callbacks(&main_window, db_pool.clone());
     // 57a3. Callbacks del modal de Movimientos ASC/DESC
     movimientos_view_logic::wire_movimientos_callbacks(&main_window, db_pool.clone());
 

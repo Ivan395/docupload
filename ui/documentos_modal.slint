@@ -1,0 +1,780 @@
+// Modal de «Documentos» por revisión y por cliente (cifrados en la bóveda y sincronizados con RustFS).
+import { ScrollView, ComboBox } from "std-widgets.slint";
+import { AppData, AppLogic, DocumentoUi } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+
+component PestanaDoc inherits Rectangle {
+    in property <string> texto;
+    in property <bool> activo: false;
+    callback clicked();
+
+    height: 34px;
+    border-radius: 6px;
+    background: root.activo ? #1e3a8a : (ta.has-hover ? #e2e8f0 : #f1f5f9);
+    border-width: 1px;
+    border-color: root.activo ? #1e3a8a : #cbd5e1;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+
+        Text {
+            text: root.texto;
+            font-size: 12px;
+            font-weight: 700;
+            color: root.activo ? #ffffff : #334155;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component BotonAccionFila inherits Rectangle {
+    in property <string> texto;
+    in property <color> bg: #f8fafc;
+    in property <color> bg-hover: #e2e8f0;
+    in property <color> borde: #cbd5e1;
+    in property <color> fg: #1e293b;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: ta.has-hover ? root.bg-hover : root.bg;
+    border-width: 1px;
+    border-color: root.borde;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: center;
+
+        Text {
+            text: root.texto;
+            font-size: 11px;
+            font-weight: 700;
+            color: root.fg;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DocumentosModal inherits ModalOverlay {
+    ancho-max: 1080px;
+    alto-contenido: 760px;
+    cerrar-con-fondo: false;
+
+    property <bool> puede_editar: AppData.doc_tab == 1 || !AppData.doc_solo_lectura;
+
+    init => {
+        scope.focus();
+    }
+
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AppLogic.documentos_cerrar();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            // Encabezado fijo
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Text {
+                        text: "Documentos";
+                        font-size: 17px;
+                        font-weight: 800;
+                        color: #0f172a;
+                        wrap: word-wrap;
+                    }
+                    if AppData.doc_subtitulo != "" : Text {
+                        text: AppData.doc_subtitulo;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #64748b;
+                        overflow: elide;
+                    }
+                }
+
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: close_doc.has-hover ? #fee2e2 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+
+                    Text {
+                        text: "✕";
+                        font-size: 14px;
+                        font-weight: 800;
+                        color: #b91c1c;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close_doc := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.documentos_cerrar(); }
+                    }
+                }
+            }
+
+            // Pestañas y acciones principales
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    PestanaDoc {
+                        texto: "De la revisión (" + AppData.doc_count_revision + ")";
+                        activo: AppData.doc_tab == 0;
+                        clicked => { AppLogic.documentos_cambiar_tab(0); }
+                    }
+                    PestanaDoc {
+                        texto: "Del cliente (" + AppData.doc_count_cliente + ")";
+                        activo: AppData.doc_tab == 1;
+                        clicked => { AppLogic.documentos_cambiar_tab(1); }
+                    }
+                }
+
+                if root.puede_editar : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    Text {
+                        text: "Tipo:";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #334155;
+                        vertical-alignment: center;
+                    }
+
+                    ComboBox {
+                        width: 170px;
+                        height: 34px;
+                        cross-axis-self-alignment: center;
+                        model: AppData.doc_tipos_opciones;
+                        current-index <=> AppData.doc_tipo_seleccionado;
+                    }
+
+                    Rectangle {
+                        height: 34px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: btn_add_doc.has-hover ? #1d4ed8 : #1e3a8a;
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            Text {
+                                text: "+";
+                                font-size: 13px;
+                                font-weight: 800;
+                                color: #ffffff;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "Agregar archivos…";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: #ffffff;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        btn_add_doc := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.documentos_agregar(); }
+                        }
+                    }
+                }
+            }
+
+            // Aviso de solo lectura (revisión de otro analista)
+            if AppData.doc_tab == 0 && AppData.doc_solo_lectura : Rectangle {
+                background: #fef3c7;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #fcd34d;
+
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+
+                    Text {
+                        text: AppData.doc_dueno_nombre != ""
+                            ? ("Solo lectura: esta revisión es de " + AppData.doc_dueno_nombre + ". Puedes ver, abrir y guardar copia.")
+                            : "Solo lectura: esta revisión es de otro analista. Puedes ver, abrir y guardar copia.";
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: #92400e;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Confirmación para archivos mayores a 25 MB
+            if AppData.doc_confirmar_grande_visible : Rectangle {
+                background: #fffbeb;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #f59e0b;
+
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: AppData.doc_confirmar_grande_texto;
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #92400e;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-self-alignment: center;
+
+                        BotonAccionFila {
+                            texto: "Cancelar";
+                            bg: #ffffff;
+                            bg-hover: #f1f5f9;
+                            borde: #cbd5e1;
+                            fg: #475569;
+                            clicked => { AppLogic.documentos_cancelar_grandes(); }
+                        }
+                        BotonAccionFila {
+                            texto: "Agregar";
+                            bg: #b45309;
+                            bg-hover: #92400e;
+                            borde: #92400e;
+                            fg: #ffffff;
+                            clicked => { AppLogic.documentos_confirmar_grandes(); }
+                        }
+                    }
+                }
+            }
+
+            // Confirmación para enviar a la papelera
+            if AppData.doc_confirmar_quitar_clave != "" : Rectangle {
+                background: #fef2f2;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #fca5a5;
+
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 2px;
+
+                        Text {
+                            text: "¿Enviar «" + AppData.doc_confirmar_quitar_nombre + "» a la papelera?";
+                            font-size: 12px;
+                            font-weight: 800;
+                            color: #991b1b;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "El archivo se moverá a la papelera y dejará de mostrarse aquí (no se borra de forma definitiva).";
+                            font-size: 11px;
+                            color: #7f1d1d;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-self-alignment: center;
+
+                        BotonAccionFila {
+                            texto: "Cancelar";
+                            bg: #ffffff;
+                            bg-hover: #f1f5f9;
+                            borde: #cbd5e1;
+                            fg: #475569;
+                            clicked => { AppLogic.documentos_cancelar_quitar(); }
+                        }
+                        BotonAccionFila {
+                            texto: "Enviar a papelera";
+                            bg: #dc2626;
+                            bg-hover: #b91c1c;
+                            borde: #b91c1c;
+                            fg: #ffffff;
+                            clicked => { AppLogic.documentos_confirmar_quitar(AppData.doc_confirmar_quitar_clave); }
+                        }
+                    }
+                }
+            }
+
+            // Selector inline para cambiar el tipo de un documento
+            if AppData.doc_cambiar_clave != "" : Rectangle {
+                background: #eff6ff;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #bfdbfe;
+
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 10px;
+                    alignment: space-between;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: "Cambiar tipo de «" + AppData.doc_cambiar_nombre + "» a:";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #1e3a8a;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-self-alignment: center;
+
+                        ComboBox {
+                            width: 170px;
+                            height: 28px;
+                            cross-axis-self-alignment: center;
+                            model: AppData.doc_tipos_opciones;
+                            current-index <=> AppData.doc_cambiar_tipo_idx;
+                        }
+                        BotonAccionFila {
+                            texto: "Guardar tipo";
+                            bg: #1e3a8a;
+                            bg-hover: #1d4ed8;
+                            borde: #1e3a8a;
+                            fg: #ffffff;
+                            clicked => {
+                                AppLogic.documentos_confirmar_cambiar_tipo(
+                                    AppData.doc_cambiar_clave,
+                                    AppData.doc_cambiar_tipo_idx
+                                );
+                            }
+                        }
+                        BotonAccionFila {
+                            texto: "Cancelar";
+                            bg: #ffffff;
+                            bg-hover: #f1f5f9;
+                            borde: #cbd5e1;
+                            fg: #475569;
+                            clicked => { AppLogic.documentos_cancelar_cambiar_tipo(); }
+                        }
+                    }
+                }
+            }
+
+            // Aviso informativo (ej. al abrir copia)
+            if AppData.doc_aviso != "" : Rectangle {
+                background: #eff6ff;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #bfdbfe;
+
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+
+                    Text {
+                        text: AppData.doc_aviso;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: #1e40af;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Error general
+            if AppData.doc_error != "" : Rectangle {
+                background: #fef2f2;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #fecaca;
+
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+
+                    Text {
+                        text: AppData.doc_error;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: #b91c1c;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Resultados por archivo tras agregar varios (rechazos / duplicados)
+            if AppData.doc_resultados.length > 0 : Rectangle {
+                background: #f8fafc;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #cbd5e1;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "Detalle de archivos procesados:";
+                            font-size: 11.5px;
+                            font-weight: 800;
+                            color: #334155;
+                            vertical-alignment: center;
+                        }
+                        BotonAccionFila {
+                            texto: "Ocultar";
+                            bg: #ffffff;
+                            bg-hover: #f1f5f9;
+                            borde: #cbd5e1;
+                            fg: #475569;
+                            clicked => { AppLogic.documentos_limpiar_resultados(); }
+                        }
+                    }
+
+                    for linea in AppData.doc_resultados : Text {
+                        text: "• " + linea;
+                        font-size: 11px;
+                        color: #475569;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Encabezado de la tabla
+            Rectangle {
+                height: 32px;
+                background: #f1f5f9;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: #e2e8f0;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+
+                    Text {
+                        text: "Nombre";
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        preferred-width: 120px;
+                        font-size: 11px;
+                        font-weight: 800;
+                        color: #475569;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Tipo";
+                        width: 120px;
+                        font-size: 11px;
+                        font-weight: 800;
+                        color: #475569;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Tamaño";
+                        width: 78px;
+                        font-size: 11px;
+                        font-weight: 800;
+                        color: #475569;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Fecha";
+                        width: 118px;
+                        font-size: 11px;
+                        font-weight: 800;
+                        color: #475569;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Acciones";
+                        width: root.puede_editar ? 330px : 168px;
+                        font-size: 11px;
+                        font-weight: 800;
+                        color: #475569;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Cuerpo desplazable
+            Rectangle {
+                vertical-stretch: 1;
+                background: #ffffff;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #e2e8f0;
+                clip: true;
+
+                if AppData.doc_cargando : VerticalLayout {
+                    alignment: center;
+                    padding: 24px;
+                    Text {
+                        text: "Cargando documentos…";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: #64748b;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                if !AppData.doc_cargando && AppData.doc_lista.length == 0 : VerticalLayout {
+                    alignment: center;
+                    padding: 24px;
+                    Text {
+                        text: "Aún no hay documentos.";
+                        font-size: 13.5px;
+                        font-weight: 700;
+                        color: #64748b;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                if !AppData.doc_cargando && AppData.doc_lista.length > 0 : ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.width;
+
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 0px;
+
+                        for doc[idx] in AppData.doc_lista : Rectangle {
+                            min-height: 44px;
+                            background: Math.mod(idx, 2) == 0 ? #ffffff : #f8fafc;
+                            border-width: 0px;
+
+                            VerticalLayout {
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    spacing: 10px;
+
+                                    // Nombre con elipsis (y marca si aún no está en este equipo)
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 120px;
+                                        preferred-width: 120px;
+                                        spacing: 6px;
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            text: doc.nombre;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: #0f172a;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+                                        if !doc.local_present : Rectangle {
+                                            height: 20px;
+                                            horizontal-stretch: 0;
+                                            cross-axis-self-alignment: center;
+                                            border-radius: 4px;
+                                            background: #e0f2fe;
+                                            border-width: 1px;
+                                            border-color: #7dd3fc;
+
+                                            HorizontalLayout {
+                                                padding-left: 5px;
+                                                padding-right: 5px;
+                                                Text {
+                                                    text: "En servidor";
+                                                    font-size: 9.5px;
+                                                    font-weight: 700;
+                                                    color: #0369a1;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Tipo
+                                    Rectangle {
+                                        width: 120px;
+                                        height: 24px;
+                                        cross-axis-self-alignment: center;
+                                        border-radius: 4px;
+                                        background: #eff6ff;
+                                        border-width: 1px;
+                                        border-color: #bfdbfe;
+
+                                        HorizontalLayout {
+                                            padding-left: 6px;
+                                            padding-right: 6px;
+                                            alignment: start;
+                                            Text {
+                                                text: doc.tipo_etiqueta;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                color: #1e3a8a;
+                                                overflow: elide;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    // Tamaño
+                                    Text {
+                                        width: 78px;
+                                        text: doc.tamano;
+                                        font-size: 11.5px;
+                                        color: #475569;
+                                        vertical-alignment: center;
+                                    }
+
+                                    // Fecha
+                                    Text {
+                                        width: 118px;
+                                        text: doc.fecha;
+                                        font-size: 11px;
+                                        color: #64748b;
+                                        vertical-alignment: center;
+                                    }
+
+                                    // Acciones
+                                    HorizontalLayout {
+                                        width: root.puede_editar ? 330px : 168px;
+                                        spacing: 5px;
+                                        alignment: end;
+                                        cross-axis-alignment: center;
+
+                                        BotonAccionFila {
+                                            texto: "Abrir";
+                                            bg: #eff6ff;
+                                            bg-hover: #dbeafe;
+                                            borde: #bfdbfe;
+                                            fg: #1d4ed8;
+                                            clicked => { AppLogic.documentos_abrir_archivo(doc.clave); }
+                                        }
+                                        BotonAccionFila {
+                                            texto: "Guardar copia…";
+                                            bg: #f8fafc;
+                                            bg-hover: #e2e8f0;
+                                            borde: #cbd5e1;
+                                            fg: #334155;
+                                            clicked => { AppLogic.documentos_guardar_copia(doc.clave); }
+                                        }
+                                        if root.puede_editar : BotonAccionFila {
+                                            texto: "Cambiar tipo";
+                                            bg: #f8fafc;
+                                            bg-hover: #e2e8f0;
+                                            borde: #cbd5e1;
+                                            fg: #334155;
+                                            clicked => {
+                                                AppLogic.documentos_iniciar_cambiar_tipo(doc.clave, doc.nombre, doc.tipo_idx);
+                                            }
+                                        }
+                                        if root.puede_editar : BotonAccionFila {
+                                            texto: "Quitar";
+                                            bg: #fef2f2;
+                                            bg-hover: #fee2e2;
+                                            borde: #fecaca;
+                                            fg: #b91c1c;
+                                            clicked => { AppLogic.documentos_pedir_quitar(doc.clave, doc.nombre); }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: #f1f5f9;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pie fijo
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: btn_doc_cerrar.has-hover ? #f1f5f9 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        alignment: center;
+                        Text {
+                            text: "Cerrar";
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: #334155;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_doc_cerrar := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.documentos_cerrar(); }
+                    }
+                }
+            }
+        }
+    }
+}

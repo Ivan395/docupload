@@ -56,9 +56,12 @@ struct ObraUbicacion {
 struct Corp02SessionState {
     id_revision: Option<Uuid>,
     id_registro_patronal: Option<Uuid>,
+    id_cliente: Option<Uuid>,
     meta: ReporteFinalHeaderMeta,
     periodo: Option<(NaiveDate, NaiveDate)>,
     curp: String,
+    fiscal_propuesto: Domicilio,
+    centro_propuesto: Domicilio,
     obras: Vec<ObraUbicacion>,
     cuotas: Vec<CuotaMes>,
     omitidos: Vec<(String, String)>,
@@ -71,6 +74,8 @@ struct Corp02SessionState {
 struct DatosAperturaDb {
     id_revision: Uuid,
     id_registro_patronal: Option<Uuid>,
+    id_cliente: Option<Uuid>,
+    tiene_membrete: bool,
     meta: ReporteFinalHeaderMeta,
     periodo: Option<(NaiveDate, NaiveDate)>,
     curp: String,
@@ -85,6 +90,35 @@ struct DatosAperturaDb {
     rev_guardado: Option<Corp02RevisionGuardada>,
     despacho_guardado: Option<DespachoContacto>,
     otros_registros: Vec<Corp02RegistroGuardado>,
+}
+
+pub(crate) fn propuesta_fiscal(rp_domicilio: &str, rp_cp: &str, rp_entidad: &str) -> Domicilio {
+    corp02::partir_domicilio(rp_domicilio, rp_cp, "", rp_entidad)
+}
+
+pub(crate) fn propuesta_centro(primera_obra_ubicacion: &str) -> Domicilio {
+    if !primera_obra_ubicacion.trim().is_empty() {
+        corp02::partir_domicilio(primera_obra_ubicacion, "", "", "")
+    } else {
+        Domicilio::default()
+    }
+}
+
+pub(crate) fn domicilio_si_difiere(actual: &Domicilio, propuesta: &Domicilio) -> Domicilio {
+    let eq = |a: &str, b: &str| a.trim().to_uppercase() == b.trim().to_uppercase();
+    if eq(&actual.calle, &propuesta.calle)
+        && eq(&actual.num_ext, &propuesta.num_ext)
+        && eq(&actual.num_int, &propuesta.num_int)
+        && eq(&actual.colonia, &propuesta.colonia)
+        && eq(&actual.municipio, &propuesta.municipio)
+        && eq(&actual.localidad, &propuesta.localidad)
+        && eq(&actual.entidad, &propuesta.entidad)
+        && eq(&actual.cp, &propuesta.cp)
+    {
+        Domicilio::default()
+    } else {
+        actual.clone()
+    }
 }
 
 fn fmt_dec(v: Decimal) -> String {
@@ -217,18 +251,12 @@ fn armar_datos_iniciales(
 ) -> DatosCorp02 {
     let fiscal = match reg_guardado {
         Some(g) if !g.fiscal.calle.trim().is_empty() => g.fiscal.clone(),
-        _ => corp02::partir_domicilio(rp_domicilio, rp_cp, "", rp_entidad),
+        _ => propuesta_fiscal(rp_domicilio, rp_cp, rp_entidad),
     };
 
     let centro = match rev_guardado {
         Some(g) if !g.centro.calle.trim().is_empty() => g.centro.clone(),
-        _ => {
-            if !primera_obra_ubicacion.trim().is_empty() {
-                corp02::partir_domicilio(primera_obra_ubicacion, "", "", "")
-            } else {
-                Domicilio::default()
-            }
-        }
+        _ => propuesta_centro(primera_obra_ubicacion),
     };
 
     let trabajadores = match rev_guardado {
@@ -451,22 +479,20 @@ fn publicar_datos_ui(win: &MainWindow, datos: &DatosCorp02, meta: &ReporteFinalH
     d.set_corp02_fecha(formatear_fecha_dmy(datos.fecha).into());
 }
 
-/// Recuerda en este equipo lo capturado. La fecha del día y el conteo automático no se guardan: se vuelven a proponer
-/// al abrir, para que el formato no salga con datos viejos.
-fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp02SessionState, datos: &DatosCorp02) {
-    let Some(pool) = pool else { return };
-    let Ok(mut client) = pool.get() else {
-        log::warn!("CORP-02: sin conexión para recordar datos locales.");
-        return;
-    };
+fn recordar_en(
+    client: &mut crate::db::local::Client,
+    st: &Corp02SessionState,
+    datos: &DatosCorp02,
+    hoy: NaiveDate,
+) {
     if let Some(rp) = st.id_registro_patronal {
         let reg = Corp02RegistroGuardado {
-            fiscal: datos.fiscal.clone(),
+            fiscal: domicilio_si_difiere(&datos.fiscal, &st.fiscal_propuesto),
             telefono: datos.telefono.trim().to_string(),
             correo: datos.correo.trim().to_string(),
             lugar: datos.lugar.trim().to_string(),
         };
-        if let Err(e) = corp02_datos::guardar_registro(&mut client, rp, &reg) {
+        if let Err(e) = corp02_datos::guardar_registro(client, rp, &reg) {
             log::warn!("CORP-02: no se pudo recordar datos del registro patronal: {e}");
         }
     }
@@ -476,26 +502,36 @@ fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp02SessionState, datos: &DatosCo
         correo: datos.correo.trim().to_string(),
     };
     if !capturado.esta_vacio() {
-        let actual = corp02_datos::leer_despacho_contacto(&mut client).ok().flatten();
+        let actual = corp02_datos::leer_despacho_contacto(client).ok().flatten();
         if actual.map(|c| c.esta_vacio()).unwrap_or(true) {
-            if let Err(e) = corp02_datos::guardar_despacho_contacto(&mut client, &capturado) {
+            if let Err(e) = corp02_datos::guardar_despacho_contacto(client, &capturado) {
                 log::warn!("CORP-02: no se pudo recordar el contacto del despacho: {e}");
             }
         }
     }
     if let Some(rev) = st.id_revision {
-        let hoy = chrono::Local::now().date_naive();
         let guardado = Corp02RevisionGuardada {
-            centro: datos.centro.clone(),
+            centro: domicilio_si_difiere(&datos.centro, &st.centro_propuesto),
             trabajadores: if datos.trabajadores == st.trabajadores_auto { 0 } else { datos.trabajadores },
             espontanea: datos.espontanea,
             cuotas: st.cuotas.clone(),
             fecha: datos.fecha.filter(|f| *f != hoy),
         };
-        if let Err(e) = corp02_datos::guardar_revision(&mut client, rev, &guardado) {
+        if let Err(e) = corp02_datos::guardar_revision(client, rev, &guardado) {
             log::warn!("CORP-02: no se pudo recordar datos de la revisión: {e}");
         }
     }
+}
+
+/// Recuerda en este equipo lo capturado. La fecha del día, el conteo automático y los domicilios sin editar no se
+/// guardan: se vuelven a proponer al abrir, para que el formato no salga con datos viejos.
+fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp02SessionState, datos: &DatosCorp02) {
+    let Some(pool) = pool else { return };
+    let Ok(mut client) = pool.get() else {
+        log::warn!("CORP-02: sin conexión para recordar datos locales.");
+        return;
+    };
+    recordar_en(&mut client, st, datos, chrono::Local::now().date_naive());
 }
 
 /// Lee en segundo plano los PDF que entrega `buscar` (con los avisos de la búsqueda) y publica el paso 1. Si ninguno
@@ -592,7 +628,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     .query_opt(
                         "SELECT r.id_registro_patronal, COALESCE(rp.domicilio, ''), \
                          COALESCE(rp.codigo_postal, ''), COALESCE(rp.entidad, ''), \
-                         COALESCE(c.curp, '') \
+                         COALESCE(c.curp, ''), rp.id_cliente \
                          FROM revisiones r \
                          LEFT JOIN registros_patronales rp ON rp.id = r.id_registro_patronal \
                          LEFT JOIN clientes c ON c.id = rp.id_cliente \
@@ -601,15 +637,27 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     )
                     .map_err(|e| crate::db::schema::format_pg_error(&e))?;
 
-                let (id_registro_patronal, rp_domicilio, rp_cp, rp_entidad, curp) = match fila_cat {
+                let (id_registro_patronal, rp_domicilio, rp_cp, rp_entidad, curp, id_cliente) = match fila_cat {
                     Some(f) => (
                         f.get::<_, Option<Uuid>>(0),
                         f.get::<_, String>(1),
                         f.get::<_, String>(2),
                         f.get::<_, String>(3),
                         f.get::<_, String>(4),
+                        f.get::<_, Option<Uuid>>(5),
                     ),
-                    None => (None, String::new(), String::new(), String::new(), String::new()),
+                    None => (None, String::new(), String::new(), String::new(), String::new(), None),
+                };
+
+                let tiene_membrete = match id_cliente {
+                    Some(id) => match crate::membrete::existe(id) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            log::warn!("CORP-02: no se pudo verificar membrete del cliente {id}: {e}");
+                            false
+                        }
+                    },
+                    None => false,
                 };
 
                 let filas_obras = client
@@ -708,6 +756,8 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 Ok(DatosAperturaDb {
                     id_revision: id_rev,
                     id_registro_patronal,
+                    id_cliente,
+                    tiene_membrete,
                     meta,
                     periodo,
                     curp,
@@ -768,12 +818,18 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         .collect();
                     let subtitulo = construir_subtitulo(&datos_db.meta);
 
+                    let fiscal_prop = propuesta_fiscal(&datos_db.rp_domicilio, &datos_db.rp_cp, &datos_db.rp_entidad);
+                    let centro_prop = propuesta_centro(primera_ubi);
+
                     let Ok(mut st) = sess.lock() else { return };
                     st.id_revision = Some(datos_db.id_revision);
                     st.id_registro_patronal = datos_db.id_registro_patronal;
+                    st.id_cliente = datos_db.id_cliente;
                     st.meta = datos_db.meta;
                     st.periodo = datos_db.periodo;
                     st.curp = datos_db.curp;
+                    st.fiscal_propuesto = fiscal_prop;
+                    st.centro_propuesto = centro_prop;
                     st.obras = datos_db.obras;
                     st.cuotas = cuotas_init;
                     st.omitidos.clear();
@@ -790,6 +846,8 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     d.set_corp02_obra_idx(0);
                     d.set_corp02_despacho_telefono(despacho_actual.telefono.into());
                     d.set_corp02_despacho_correo(despacho_actual.correo.into());
+                    d.set_corp02_tiene_membrete(datos_db.tiene_membrete);
+                    d.set_corp02_usar_membrete(true);
                     publicar_paso1_ui(win, &st, true);
                     publicar_datos_ui(win, &datos_init, &st.meta, st.periodo);
                     d.set_corp02_mostrar(true);
@@ -1056,7 +1114,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
     let sess_doc = session.clone();
     app_logic.on_corp02_exportar_word(move || {
         let Some(win) = ui_weak_doc.upgrade() else { return };
-        let (datos, meta, out_file) = {
+        let (datos, meta, out_file, usar_membrete, id_cliente) = {
             let Ok(st) = sess_doc.lock() else { return };
             let datos = leer_datos_de_ui(&win, &st);
             let d = win.global::<AppData>();
@@ -1080,7 +1138,8 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
             let folio = limpiar_folio_archivo(&st.meta.revision_folio);
             let out_file = temporales::subdir("reportes")
                 .join(format!("Escrito_CORP02_{folio}_{}.docx", fecha.format("%Y-%m-%d")));
-            (datos, st.meta.clone(), out_file)
+            let usar_membrete = d.get_corp02_tiene_membrete() && d.get_corp02_usar_membrete();
+            (datos, st.meta.clone(), out_file, usar_membrete, st.id_cliente)
         };
 
         ejecutar_con_avance(
@@ -1088,7 +1147,23 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
             "Generando escrito CORP-02",
             "Construyendo documento Word…",
             move || -> Result<PathBuf, String> {
-                corp02_escrito::exportar(&out_file, &datos, &meta)?;
+                let memb = if usar_membrete {
+                    let Some(id_cli) = id_cliente else {
+                        return Err("No se identificó el cliente para leer su membrete. Desmarca «Usar membrete del cliente» para generar el escrito sin encabezado.".to_string());
+                    };
+                    match crate::membrete::leer(id_cli) {
+                        Ok(Some(m)) => Some(m),
+                        Ok(None) => {
+                            return Err("El cliente ya no tiene membrete disponible. Desmarca «Usar membrete del cliente» para generar el escrito sin encabezado.".to_string());
+                        }
+                        Err(e) => {
+                            return Err(format!("No se pudo leer el membrete del cliente: {e}. Puedes desmarcar «Usar membrete del cliente» para generar el escrito sin encabezado."));
+                        }
+                    }
+                } else {
+                    None
+                };
+                corp02_escrito::exportar(&out_file, &datos, &meta, memb.as_ref())?;
                 Ok(out_file)
             },
             move |win, resultado| match resultado {
@@ -1280,5 +1355,89 @@ mod tests {
             parsear_fecha_dmy("07/12/2026"),
             NaiveDate::from_ymd_opt(2026, 12, 7)
         );
+    }
+
+    #[test]
+    fn recordar_solo_guarda_domicilios_editados() {
+        let mut c = crate::db::local::pruebas::conectar();
+        let id_rp = Uuid::now_v7();
+        let id_rev = Uuid::now_v7();
+        let hoy = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        let meta = meta_demo();
+        let fiscal_cat = propuesta_fiscal("CALLE VIEJA 10 COL. CENTRO", "25000", "COAHUILA");
+        let centro_cat = propuesta_centro("AV. OBRA VIEJA 20 COL. NORTE");
+
+        let st = Corp02SessionState {
+            id_revision: Some(id_rev),
+            id_registro_patronal: Some(id_rp),
+            meta: meta.clone(),
+            fiscal_propuesto: fiscal_cat.clone(),
+            centro_propuesto: centro_cat.clone(),
+            trabajadores_auto: 3,
+            ..Default::default()
+        };
+
+        // 1) Sin editar: guarda Domicilio::default() para fiscal y centro.
+        let sin_editar = armar_datos_iniciales(
+            &meta,
+            None,
+            "",
+            "CALLE VIEJA 10 COL. CENTRO",
+            "25000",
+            "COAHUILA",
+            "AV. OBRA VIEJA 20 COL. NORTE",
+            3,
+            hoy,
+            None,
+            None,
+        );
+        recordar_en(&mut c, &st, &sin_editar, hoy);
+        let reg1 = corp02_datos::leer_registro(&mut c, id_rp).unwrap().unwrap();
+        let rev1 = corp02_datos::leer_revision(&mut c, id_rev).unwrap().unwrap();
+        assert_eq!(reg1.fiscal, Domicilio::default());
+        assert_eq!(rev1.centro, Domicilio::default());
+
+        // Al cambiar el catálogo después, el cambio se ve inmediatamente.
+        let tras_cambio = armar_datos_iniciales(
+            &meta,
+            None,
+            "",
+            "CALLE CORREGIDA 99 COL. MODERNA",
+            "25100",
+            "COAHUILA",
+            "AV. OBRA NUEVA 77 COL. PARQUE",
+            3,
+            hoy,
+            Some(&reg1),
+            Some(&rev1),
+        );
+        assert_eq!(tras_cambio.fiscal.calle, "CALLE CORREGIDA");
+        assert_eq!(tras_cambio.centro.calle, "AV. OBRA NUEVA");
+
+        // 2) Editado manualmente: sí se conserva aunque cambie el catálogo.
+        let mut editado = sin_editar;
+        editado.fiscal.num_ext = "10 BIS".into();
+        editado.centro.colonia = "COLONIA EDITADA".into();
+        recordar_en(&mut c, &st, &editado, hoy);
+        let reg2 = corp02_datos::leer_registro(&mut c, id_rp).unwrap().unwrap();
+        let rev2 = corp02_datos::leer_revision(&mut c, id_rev).unwrap().unwrap();
+        assert_eq!(reg2.fiscal.num_ext, "10 BIS");
+        assert_eq!(rev2.centro.colonia, "COLONIA EDITADA");
+
+        let con_editado = armar_datos_iniciales(
+            &meta,
+            None,
+            "",
+            "CALLE CORREGIDA 99 COL. MODERNA",
+            "25100",
+            "COAHUILA",
+            "AV. OBRA NUEVA 77 COL. PARQUE",
+            3,
+            hoy,
+            Some(&reg2),
+            Some(&rev2),
+        );
+        assert_eq!(con_editado.fiscal.num_ext, "10 BIS");
+        assert_eq!(con_editado.centro.colonia, "COLONIA EDITADA");
     }
 }
