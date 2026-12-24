@@ -183,9 +183,78 @@ fn valor_o_respaldo<'a>(primario: &'a str, respaldo: &'a str) -> &'a str {
     if !p.is_empty() { p } else { respaldo.trim() }
 }
 
-fn parrafo(xml: &mut String, texto: &str, alinear: &str, negrita: bool, despues_twips: u32) {
+/// Espaciado vertical del escrito (twips). Con membrete se compacta para caber en una hoja.
+#[derive(Clone, Copy)]
+struct Espaciado {
+    linea: u32,
+    fecha: u32,
+    oficina: u32,
+    intro: u32,
+    vineta: u32,
+    tras_vinetas: u32,
+    finales: u32,
+    saludos: u32,
+    firma_vacio: u32,
+    linea_firma: u32,
+}
+
+const ESPACIADO_NORMAL: Espaciado = Espaciado {
+    linea: 276,
+    fecha: 240,
+    oficina: 280,
+    intro: 180,
+    vineta: 40,
+    tras_vinetas: 120,
+    finales: 160,
+    saludos: 480,
+    firma_vacio: 240,
+    linea_firma: 40,
+};
+
+const ESPACIADO_COMPACTO: Espaciado = Espaciado {
+    linea: 240,
+    fecha: 140,
+    oficina: 160,
+    intro: 100,
+    vineta: 20,
+    tras_vinetas: 40,
+    finales: 80,
+    saludos: 160,
+    firma_vacio: 320,
+    linea_firma: 20,
+};
+
+/// Control de paginación para mantener unido el bloque de cierre.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cierre {
+    Ninguno,
+    Seguir,
+    Ultimo,
+}
+
+fn escribir_keep_ppr(xml: &mut String, cierre: Cierre) {
+    match cierre {
+        Cierre::Ninguno => {}
+        Cierre::Seguir => xml.push_str("<w:keepNext/><w:keepLines/>"),
+        Cierre::Ultimo => xml.push_str("<w:keepLines/>"),
+    }
+}
+
+fn parrafo(
+    xml: &mut String,
+    texto: &str,
+    alinear: &str,
+    negrita: bool,
+    despues_twips: u32,
+    linea_twips: u32,
+    cierre: Cierre,
+) {
     xml.push_str("<w:p><w:pPr>");
-    xml.push_str(&format!("<w:spacing w:after=\"{despues_twips}\" w:line=\"276\" w:lineRule=\"auto\"/>"));
+    // Orden del esquema OOXML: keepNext, keepLines, spacing, jc.
+    escribir_keep_ppr(xml, cierre);
+    xml.push_str(&format!(
+        "<w:spacing w:after=\"{despues_twips}\" w:line=\"{linea_twips}\" w:lineRule=\"auto\"/>"
+    ));
     xml.push_str(&format!("<w:jc w:val=\"{alinear}\"/>"));
     xml.push_str("</w:pPr><w:r><w:rPr>");
     xml.push_str("<w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/>");
@@ -198,16 +267,19 @@ fn parrafo(xml: &mut String, texto: &str, alinear: &str, negrita: bool, despues_
     xml.push_str("</w:t></w:r></w:p>");
 }
 
-fn parrafo_vacio(xml: &mut String, despues_twips: u32) {
-    xml.push_str(&format!(
-        "<w:p><w:pPr><w:spacing w:after=\"{despues_twips}\"/></w:pPr></w:p>"
-    ));
+fn parrafo_vacio(xml: &mut String, despues_twips: u32, cierre: Cierre) {
+    xml.push_str("<w:p><w:pPr>");
+    escribir_keep_ppr(xml, cierre);
+    xml.push_str(&format!("<w:spacing w:after=\"{despues_twips}\"/>"));
+    xml.push_str("</w:pPr></w:p>");
 }
 
-fn parrafo_vineta(xml: &mut String, texto: &str) {
+fn parrafo_vineta(xml: &mut String, texto: &str, despues_twips: u32) {
     xml.push_str("<w:p><w:pPr>");
     xml.push_str("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>");
-    xml.push_str("<w:spacing w:after=\"40\" w:line=\"240\" w:lineRule=\"auto\"/>");
+    xml.push_str(&format!(
+        "<w:spacing w:after=\"{despues_twips}\" w:line=\"240\" w:lineRule=\"auto\"/>"
+    ));
     xml.push_str("<w:jc w:val=\"both\"/>");
     xml.push_str("</w:pPr><w:r><w:rPr>");
     xml.push_str("<w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/>");
@@ -286,22 +358,28 @@ fn construir_document_xml(
         xml.push_str(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#);
     }
 
+    let esp = if alto_membrete_emu.is_some() {
+        ESPACIADO_COMPACTO
+    } else {
+        ESPACIADO_NORMAL
+    };
+
     if !fecha_linea.is_empty() {
-        parrafo(&mut xml, &fecha_linea, "right", false, 240);
+        parrafo(&mut xml, &fecha_linea, "right", false, esp.fecha, esp.linea, Cierre::Ninguno);
     }
 
-    parrafo(&mut xml, "Instituto Mexicano del Seguro Social", "left", true, 0);
-    parrafo(&mut xml, &del_linea, "left", false, 0);
-    parrafo(&mut xml, &sub_linea, "left", false, 0);
-    parrafo(&mut xml, "Oficina de Corrección Patronal", "left", false, 280);
+    parrafo(&mut xml, "Instituto Mexicano del Seguro Social", "left", true, 0, esp.linea, Cierre::Ninguno);
+    parrafo(&mut xml, &del_linea, "left", false, 0, esp.linea, Cierre::Ninguno);
+    parrafo(&mut xml, &sub_linea, "left", false, 0, esp.linea, Cierre::Ninguno);
+    parrafo(&mut xml, "Oficina de Corrección Patronal", "left", false, esp.oficina, esp.linea, Cierre::Ninguno);
 
-    parrafo(&mut xml, &cuerpo_intro, "both", false, 180);
+    parrafo(&mut xml, &cuerpo_intro, "both", false, esp.intro, esp.linea, Cierre::Ninguno);
 
     for item in DOCUMENTOS_ENTREGADOS {
-        parrafo_vineta(&mut xml, item);
+        parrafo_vineta(&mut xml, item, esp.vineta);
     }
 
-    parrafo_vacio(&mut xml, 120);
+    parrafo_vacio(&mut xml, esp.tras_vinetas, Cierre::Ninguno);
     parrafo(
         &mut xml,
         "Esperando que dicha información y documentación sea suficiente para poder determinar nuestra \
@@ -309,7 +387,9 @@ fn construir_document_xml(
          entrega del oficio de la conclusión de dicha revisión.",
         "both",
         false,
-        160,
+        esp.finales,
+        esp.linea,
+        Cierre::Ninguno,
     );
     parrafo(
         &mut xml,
@@ -317,16 +397,26 @@ fn construir_document_xml(
          disposición para cualquier duda o detalle a este respecto.",
         "both",
         false,
-        160,
+        esp.finales,
+        esp.linea,
+        Cierre::Ninguno,
     );
-    parrafo(&mut xml, "Saludos.", "left", false, 480);
+    parrafo(&mut xml, "Saludos.", "left", false, esp.saludos, esp.linea, Cierre::Seguir);
 
     // Espacio para firma autógrafa.
-    parrafo_vacio(&mut xml, 240);
-    parrafo(&mut xml, "___________________________________", "center", true, 40);
-    parrafo(&mut xml, representante, "center", true, 0);
-    parrafo(&mut xml, "Apoderado legal de la empresa", "center", true, 0);
-    parrafo(&mut xml, razon, "center", true, 0);
+    parrafo_vacio(&mut xml, esp.firma_vacio, Cierre::Seguir);
+    parrafo(
+        &mut xml,
+        "___________________________________",
+        "center",
+        true,
+        esp.linea_firma,
+        esp.linea,
+        Cierre::Seguir,
+    );
+    parrafo(&mut xml, representante, "center", true, 0, esp.linea, Cierre::Seguir);
+    parrafo(&mut xml, "Apoderado legal de la empresa", "center", true, 0, esp.linea, Cierre::Seguir);
+    parrafo(&mut xml, razon, "center", true, 0, esp.linea, Cierre::Ultimo);
 
     // Hoja carta (8.5 x 11 in) con margen superior amplio para el membrete del cliente.
     if let Some(alto_emu) = alto_membrete_emu {
@@ -665,5 +755,194 @@ mod tests {
         };
         exportar(&salida.join("sin.docx"), &datos, &meta, None).unwrap();
         exportar(&salida.join("con.docx"), &datos, &meta, Some(&memb)).unwrap();
+    }
+
+    fn membrete_solido(ancho: u32, alto: u32, color: [u8; 4]) -> MembreteListo {
+        let img = image::RgbaImage::from_pixel(ancho, alto, image::Rgba(color));
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut png),
+            img.as_raw(),
+            ancho,
+            alto,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+        MembreteListo { png, ancho, alto, avisos: Vec::new() }
+    }
+
+    fn verificar_bloque_cierre_y_espaciado(xml: &str, esp: Espaciado) {
+        const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let orden_ppr = |nombre: &str| match nombre {
+            "keepNext" => 0,
+            "keepLines" => 1,
+            "numPr" => 2,
+            "spacing" => 3,
+            "jc" => 4,
+            _ => 99,
+        };
+
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let body = doc.descendants().find(|n| n.has_tag_name("body")).unwrap();
+        let parrafos: Vec<_> = body.children().filter(|n| n.has_tag_name("p")).collect();
+
+        // Orden OOXML en todos los w:pPr del documento.
+        for p in &parrafos {
+            if let Some(ppr) = p.children().find(|n| n.has_tag_name("pPr")) {
+                let rangos: Vec<u8> = ppr
+                    .children()
+                    .filter(|n| n.is_element())
+                    .map(|n| orden_ppr(n.tag_name().name()))
+                    .collect();
+                assert!(rangos.windows(2).all(|w| w[0] <= w[1]), "Orden OOXML inválido en pPr: {rangos:?}");
+            }
+        }
+
+        // Bloque de cierre: últimos 6 párrafos (Saludos., vacío, línea, representante, apoderado, razón).
+        assert!(parrafos.len() >= 6);
+        let cierre = &parrafos[parrafos.len() - 6..];
+        let texto_p = |p: &roxmltree::Node| -> String {
+            p.descendants().filter(|n| n.has_tag_name("t")).filter_map(|n| n.text()).collect()
+        };
+        assert_eq!(texto_p(&cierre[0]), "Saludos.");
+        assert_eq!(texto_p(&cierre[1]), "");
+        assert!(texto_p(&cierre[2]).contains("___"));
+        assert_eq!(texto_p(&cierre[4]), "Apoderado legal de la empresa");
+
+        for (i, p) in cierre.iter().enumerate() {
+            let ppr = p.children().find(|n| n.has_tag_name("pPr")).unwrap();
+            let tiene_next = ppr.children().any(|n| n.has_tag_name("keepNext"));
+            let tiene_lines = ppr.children().any(|n| n.has_tag_name("keepLines"));
+            assert!(tiene_lines, "Falta keepLines en párrafo de cierre #{i}");
+            if i < cierre.len() - 1 {
+                assert!(tiene_next, "Falta keepNext en párrafo de cierre #{i}");
+            } else {
+                assert!(!tiene_next, "El último párrafo de cierre no debe llevar keepNext");
+            }
+        }
+
+        // Verificar espaciados clave.
+        let spacing_de = |p: &roxmltree::Node| {
+            let sp = p
+                .children()
+                .find(|n| n.has_tag_name("pPr"))
+                .unwrap()
+                .children()
+                .find(|n| n.has_tag_name("spacing"))
+                .unwrap();
+            (
+                sp.attribute((W_NS, "after")).and_then(|v| v.parse::<u32>().ok()),
+                sp.attribute((W_NS, "line")).and_then(|v| v.parse::<u32>().ok()),
+            )
+        };
+        assert_eq!(spacing_de(&parrafos[0]), (Some(esp.fecha), Some(esp.linea)));
+        assert_eq!(spacing_de(&parrafos[4]), (Some(esp.oficina), Some(esp.linea)));
+        assert_eq!(spacing_de(&parrafos[5]), (Some(esp.intro), Some(esp.linea)));
+        assert_eq!(spacing_de(&cierre[0]), (Some(esp.saludos), Some(esp.linea)));
+        assert_eq!(spacing_de(&cierre[1]), (Some(esp.firma_vacio), None));
+        assert_eq!(spacing_de(&cierre[2]), (Some(esp.linea_firma), Some(esp.linea)));
+        assert_eq!(spacing_de(&cierre[5]), (Some(0), Some(esp.linea)));
+        // Los párrafos finales son los dos anteriores a «Saludos.».
+        let idx_saludos = parrafos.len() - 6;
+        assert_eq!(spacing_de(&parrafos[idx_saludos - 2]), (Some(esp.finales), Some(esp.linea)));
+        assert_eq!(spacing_de(&parrafos[idx_saludos - 1]), (Some(esp.finales), Some(esp.linea)));
+    }
+
+    #[test]
+    fn bloque_cierre_unido_y_espaciado_segun_membrete() {
+        let meta = ReporteFinalHeaderMeta {
+            delegacion: "COAHUILA".into(),
+            subdelegacion: "SALTILLO".into(),
+            cliente_nombre: "EMPRESA DEMO DEL NORTE SA DE CV".into(),
+            rp_registro: "A0000000101".into(),
+            rfc: "EDN010101AB1".into(),
+            periodo_obra: "01/01/2025 AL 31/03/2025".into(),
+            representante_legal: "JUAN PEREZ LOPEZ".into(),
+            revision_folio: "0000/CCE/2026/0001".into(),
+        };
+        let datos = DatosCorp02 {
+            fiscal: Domicilio {
+                calle: "CALLE DEMO".into(),
+                num_ext: "100".into(),
+                colonia: "CENTRO".into(),
+                municipio: "SALTILLO".into(),
+                entidad: "COAHUILA".into(),
+                cp: "25000".into(),
+                ..Default::default()
+            },
+            lugar: "SALTILLO, COAHUILA".into(),
+            fecha: NaiveDate::from_ymd_opt(2026, 12, 24),
+            ..Default::default()
+        };
+
+        let xml_sin = construir_document_xml(&datos, &meta, None);
+        verificar_bloque_cierre_y_espaciado(&xml_sin, ESPACIADO_NORMAL);
+
+        let (_, alto_emu) = membrete::medidas_emu(600, 600);
+        assert_eq!(alto_emu, membrete::ALTO_MAX_EMU);
+        let xml_con = construir_document_xml(&datos, &meta, Some(alto_emu));
+        verificar_bloque_cierre_y_espaciado(&xml_con, ESPACIADO_COMPACTO);
+        // Al menos 0.5 pulgadas (720 twips) entre «Saludos.» y la línea de firma (línea vacía ≈ 240 twips).
+        const { assert!(ESPACIADO_COMPACTO.saludos + 240 + ESPACIADO_COMPACTO.firma_vacio >= 720) };
+    }
+
+    /// Escribe 4 muestras en `CORP02_MUESTRAS` para inspección visual en Word/LibreOffice.
+    #[test]
+    #[ignore]
+    fn escribir_escritos_de_muestra() {
+        let carpeta = std::path::PathBuf::from(std::env::var("CORP02_MUESTRAS").expect("CORP02_MUESTRAS"));
+        std::fs::create_dir_all(&carpeta).unwrap();
+
+        let meta_base = ReporteFinalHeaderMeta {
+            delegacion: "COAHUILA".into(),
+            subdelegacion: "SALTILLO".into(),
+            cliente_nombre: "CONSTRUCTORA DEMO DEL NORTE SA DE CV".into(),
+            rp_registro: "B0000000202".into(),
+            rfc: "CDN020202CD2".into(),
+            periodo_obra: "01/03/2025 AL 30/06/2025".into(),
+            representante_legal: "CARLOS ALBERTO MENDEZ RUIZ".into(),
+            revision_folio: "0000/CCE/2026/0042".into(),
+        };
+        let datos_base = DatosCorp02 {
+            fiscal: Domicilio {
+                calle: "CALLE DE PRUEBA".into(),
+                num_ext: "245".into(),
+                colonia: "CENTRO".into(),
+                municipio: "SALTILLO".into(),
+                localidad: "SALTILLO".into(),
+                entidad: "COAHUILA".into(),
+                cp: "25000".into(),
+                ..Default::default()
+            },
+            lugar: "SALTILLO, COAHUILA".into(),
+            fecha: NaiveDate::from_ymd_opt(2026, 12, 24),
+            ..Default::default()
+        };
+
+        let memb_1200x220 = membrete_solido(1200, 220, [20, 60, 120, 255]);
+        let memb_600x600 = membrete_solido(600, 600, [30, 90, 70, 255]);
+
+        let meta_largo = ReporteFinalHeaderMeta {
+            cliente_nombre: "CONSTRUCTORA E INMOBILIARIA INDUSTRIAL DEL NORTE Y SERVICIOS INTEGRALES DE MEXICO SA DE CV".into(),
+            ..meta_base.clone()
+        };
+        let datos_largo = DatosCorp02 {
+            fiscal: Domicilio {
+                calle: "BOULEVARD PERIFERICO LUIS ECHEVERRIA ALVAREZ PONIENTE".into(),
+                num_ext: "1234".into(),
+                num_int: "502-B".into(),
+                colonia: "AMPLIACION RESIDENCIAL CUMBRES DEL MIRADOR".into(),
+                municipio: "SALTILLO".into(),
+                localidad: "SALTILLO".into(),
+                entidad: "COAHUILA DE ZARAGOZA".into(),
+                cp: "25000".into(),
+            },
+            ..datos_base.clone()
+        };
+
+        exportar(&carpeta.join("01_sin_membrete.docx"), &datos_base, &meta_base, None).unwrap();
+        exportar(&carpeta.join("02_membrete_1200x220.docx"), &datos_base, &meta_base, Some(&memb_1200x220)).unwrap();
+        exportar(&carpeta.join("03_membrete_alto_max.docx"), &datos_base, &meta_base, Some(&memb_600x600)).unwrap();
+        exportar(&carpeta.join("04_membrete_alto_max_largos.docx"), &datos_largo, &meta_largo, Some(&memb_600x600)).unwrap();
     }
 }

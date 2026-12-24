@@ -1054,7 +1054,7 @@ mod tests {
     fn regla_h_limites_no_ajusta_y_avisa() {
         let t = base_trab("01000000001", nom("MATA", "SOLIS", "RAUL"), rango(f(2026, 5, 1), f(2026, 5, 10)));
         // 20% de 350 = 70; diferencia = +80 → no ajusta
-        let res = calcular(&[t.clone()], dec("580.00"), true, &BTreeMap::new());
+        let res = calcular(std::slice::from_ref(&t), dec("580.00"), true, &BTreeMap::new());
         assert!(res.ajuste.is_none());
         assert_eq!(res.diferencia, dec("80.00"));
         assert!(res.avisos.iter().any(|a| a.contains("SDI necesario por persona")));
@@ -1089,7 +1089,7 @@ mod tests {
 
         let mut cambios = BTreeMap::new();
         cambios.insert("01000000001|DESC|2026-05-06".into(), false);
-        let res = calcular(&[t.clone()], dec("400.00"), false, &cambios);
+        let res = calcular(std::slice::from_ref(&t), dec("400.00"), false, &cambios);
         assert!(res.avisos.iter().any(|a| a.contains("sigue alto")));
         let desc = res.movimientos.iter().find(|m| m.clave == "01000000001|DESC|2026-05-06").unwrap();
         assert!(!desc.incluido);
@@ -1277,7 +1277,7 @@ mod tests {
         assert_eq!(cc.len(), 170);
         assert_eq!(cc, cc_esperado);
 
-        assert_eq!(archivo(Tipo::Desc, "A1234567890", "03405", &[t.clone()], &[m.clone()]).unwrap(), None);
+        assert_eq!(archivo(Tipo::Desc, "A1234567890", "03405", std::slice::from_ref(&t), std::slice::from_ref(&m)).unwrap(), None);
         let contenido = archivo(Tipo::Asc, "A1234567890", "03405", &[t], &[m]).unwrap().unwrap();
         assert_eq!(contenido.len(), 170 * 2);
         assert!(contenido.ends_with("\r\n"));

@@ -295,6 +295,10 @@ pub trait AlmacenObjetos: Send + Sync {
     fn borrar(&self, llave: &str) -> Resultado<()>;
     /// Llaves de todos los objetos del bucket.
     fn listar(&self) -> Resultado<Vec<String>>;
+    /// Llaves de todos los objetos del bucket junto con su fecha de última modificación (si el almacén la informa).
+    fn listar_con_fecha(&self) -> Resultado<Vec<(String, Option<String>)>> {
+        Ok(self.listar()?.into_iter().map(|llave| (llave, None)).collect())
+    }
 }
 
 /// RustFS por S3 (estilo de ruta, región us-east-1).
@@ -344,8 +348,19 @@ impl AlmacenObjetos for AlmacenS3 {
         if c == 404 { Ok(()) } else { ok_http(c, "borrar", llave) }
     }
     fn listar(&self) -> Resultado<Vec<String>> {
+        Ok(self.listar_con_fecha()?.into_iter().map(|(llave, _)| llave).collect())
+    }
+    fn listar_con_fecha(&self) -> Resultado<Vec<(String, Option<String>)>> {
         let paginas = self.bucket.list(String::new(), None).map_err(|e| Error::otro(format!("RustFS: {e}")))?;
-        Ok(paginas.into_iter().flat_map(|p| p.contents.into_iter().map(|o| o.key)).collect())
+        Ok(paginas
+            .into_iter()
+            .flat_map(|p| {
+                p.contents.into_iter().map(|o| {
+                    let fecha = (!o.last_modified.trim().is_empty()).then_some(o.last_modified);
+                    (o.key, fecha)
+                })
+            })
+            .collect())
     }
 }
 

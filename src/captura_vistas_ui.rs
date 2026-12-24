@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 36] = [
+const ESCENAS: [Escena; 37] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -107,6 +107,7 @@ const ESCENAS: [Escena; 36] = [
     Escena { nombre: "documentos_vacio", vista: 3, preparar: escena_documentos_vacio },
     Escena { nombre: "documentos_quitar", vista: 3, preparar: escena_documentos_quitar },
     Escena { nombre: "documentos_solo_lectura", vista: 3, preparar: escena_documentos_solo_lectura },
+    Escena { nombre: "clientes_preparando", vista: 1, preparar: escena_clientes_preparando },
 ];
 
 /// Empleados falsos de la asignación por empleado (25) y de las filas con discrepancia.
@@ -160,14 +161,7 @@ fn permiso(id: &str, revision: &str, estado: &str, tipo: &str) -> PermisoUi {
     }
 }
 
-fn llenar_datos(w: &MainWindow) {
-    let a = w.global::<AppData>();
-    a.set_selected_cliente_nombre("CONSTRUCTORA DEMO DEL NORTE SA DE CV".into());
-    a.set_selected_cliente_rfc("CDN150320AB7".into());
-    a.set_analista_actual_nombre("Anakaren Montserrat Beltran Sifuentes".into());
-    a.set_db_connected(true);
-    a.set_db_status_text("Datos en este equipo".into());
-
+fn clientes_falsos() -> ModelRc<ClienteCardData> {
     let clientes: Vec<ClienteCardData> = (0..8)
         .map(|i| ClienteCardData {
             id: format!("c{i}").into(),
@@ -184,7 +178,18 @@ fn llenar_datos(w: &MainWindow) {
             ..Default::default()
         })
         .collect();
-    a.set_clientes_list(ModelRc::new(VecModel::from(clientes)));
+    ModelRc::new(VecModel::from(clientes))
+}
+
+fn llenar_datos(w: &MainWindow) {
+    let a = w.global::<AppData>();
+    a.set_selected_cliente_nombre("CONSTRUCTORA DEMO DEL NORTE SA DE CV".into());
+    a.set_selected_cliente_rfc("CDN150320AB7".into());
+    a.set_analista_actual_nombre("Anakaren Montserrat Beltran Sifuentes".into());
+    a.set_db_connected(true);
+    a.set_db_preparando(false);
+    a.set_db_status_text("Datos en este equipo".into());
+    a.set_clientes_list(clientes_falsos());
 
     let rps: Vec<RegistroPatronalData> = (0..6)
         .map(|i| RegistroPatronalData {
@@ -497,6 +502,11 @@ fn llenar_resumen_nominas(a: &AppData) {
 /// Vuelve al estado de llenar_datos en lo que tocan las escenas, para que una no herede a la anterior.
 fn limpiar_escena(a: &AppData) {
     a.set_form_errors(ModelRc::default());
+    a.set_db_connected(true);
+    a.set_db_preparando(false);
+    a.set_db_status_text("Datos en este equipo".into());
+    a.set_db_status_detail("".into());
+    a.set_clientes_list(clientes_falsos());
     a.set_form_error_titulo("".into());
     a.set_form_error_general("".into());
     a.set_show_solicitar_permiso(false);
@@ -1035,6 +1045,16 @@ fn escena_documentos_solo_lectura(a: &AppData) {
     escena_documentos_revision(a);
     a.set_doc_solo_lectura(true);
     a.set_doc_dueno_nombre("Ana Patricia Ruiz Gómez".into());
+}
+
+fn escena_clientes_preparando(a: &AppData) {
+    a.set_db_connected(false);
+    a.set_db_preparando(true);
+    a.set_db_status_text("Preparando base…".into());
+    a.set_db_status_detail(
+        "Se están descargando los datos. Esto puede tardar unos minutos la primera vez.".into(),
+    );
+    a.set_clientes_list(ModelRc::default());
 }
 
 fn preparar_movimientos_base(a: &AppData) {
