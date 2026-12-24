@@ -57,6 +57,37 @@ pub struct Corp02RevisionGuardada {
     pub fecha: Option<NaiveDate>,
 }
 
+/// Datos propios de CORP-01 recordados por registro patronal (`corp01_registro:<id_registro_patronal>`).
+/// Solo se guarda lo que difiere del catálogo; vacío significa usar el catálogo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Corp01RegistroGuardado {
+    #[serde(default)]
+    pub subdelegacion_fiscal: String,
+    #[serde(default)]
+    pub actividad: String,
+    #[serde(default)]
+    pub clase: String,
+    #[serde(default)]
+    pub fraccion: String,
+    #[serde(default)]
+    pub prima: String,
+}
+
+/// Datos propios de CORP-01 recordados por revisión (`corp01_revision:<id_revision>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Corp01RevisionGuardada {
+    #[serde(default)]
+    pub folio: String,
+    /// Solo si la analista lo cambió; en 0 se vuelve a contar al abrir.
+    #[serde(default)]
+    pub trabajadores: u32,
+    /// Solo si la analista puso otra que la del día.
+    #[serde(default)]
+    pub fecha: Option<NaiveDate>,
+    #[serde(default)]
+    pub fecha_oficio: Option<NaiveDate>,
+}
+
 /// Parámetros recordados del papel de trabajo (`papel_sdi:<id_revision>`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PapelSdiGuardado {
@@ -111,6 +142,14 @@ fn clave_registro(id_rp: Uuid) -> String {
 
 fn clave_revision(id_rev: Uuid) -> String {
     format!("corp02_revision:{id_rev}")
+}
+
+fn clave_corp01_registro(id_rp: Uuid) -> String {
+    format!("corp01_registro:{id_rp}")
+}
+
+fn clave_corp01_revision(id_rev: Uuid) -> String {
+    format!("corp01_revision:{id_rev}")
 }
 
 fn clave_papel_sdi(id_rev: Uuid) -> String {
@@ -271,6 +310,67 @@ pub fn guardar_revision(
     datos: &Corp02RevisionGuardada,
 ) -> Result<(), String> {
     guardar_json(c, &clave_revision(id_rev), datos)
+}
+
+pub fn leer_corp01_registro(
+    c: &mut Client,
+    id_rp: Uuid,
+) -> Result<Option<Corp01RegistroGuardado>, String> {
+    leer_json(c, &clave_corp01_registro(id_rp))
+}
+
+pub fn guardar_corp01_registro(
+    c: &mut Client,
+    id_rp: Uuid,
+    datos: &Corp01RegistroGuardado,
+) -> Result<(), String> {
+    guardar_json(c, &clave_corp01_registro(id_rp), datos)
+}
+
+pub fn leer_corp01_revision(
+    c: &mut Client,
+    id_rev: Uuid,
+) -> Result<Option<Corp01RevisionGuardada>, String> {
+    leer_json(c, &clave_corp01_revision(id_rev))
+}
+
+pub fn guardar_corp01_revision(
+    c: &mut Client,
+    id_rev: Uuid,
+    datos: &Corp01RevisionGuardada,
+) -> Result<(), String> {
+    guardar_json(c, &clave_corp01_revision(id_rev), datos)
+}
+
+/// Actualiza los campos compartidos de `corp02_registro:<id_rp>` sin perder datos previos.
+pub fn guardar_registro_compartido_corp01(
+    c: &mut Client,
+    id_rp: Uuid,
+    fiscal: &Domicilio,
+    telefono: &str,
+    correo: &str,
+    lugar: &str,
+) -> Result<(), String> {
+    let mut actual = leer_registro(c, id_rp)?.unwrap_or_default();
+    actual.fiscal = fiscal.clone();
+    actual.telefono = telefono.trim().to_string();
+    actual.correo = correo.trim().to_string();
+    actual.lugar = lugar.trim().to_string();
+    guardar_registro(c, id_rp, &actual)
+}
+
+/// Actualiza solo `centro` y `espontanea` en `corp02_revision:<id_rev>`, conservando
+/// cuotas, trabajadores y fecha de la CORP-02.
+pub fn guardar_revision_compartida_corp01(
+    c: &mut Client,
+    id_rev: Uuid,
+    centro: &Domicilio,
+    espontanea: bool,
+) -> Result<(), String> {
+    let mut actual = leer_revision(c, id_rev)?.unwrap_or_default();
+    actual.centro = centro.clone();
+    actual.espontanea = espontanea;
+    guardar_revision(c, id_rev, &actual)
 }
 
 pub fn leer_papel_sdi(c: &mut Client, id_rev: Uuid) -> Result<Option<PapelSdiGuardado>, String> {
@@ -510,5 +610,91 @@ mod tests {
         assert_eq!(r2_post.telefono, "");
         assert_eq!(r2_post.correo, "");
         assert_eq!(r2_post.lugar, "MONTERREY");
+    }
+
+    #[test]
+    fn guardar_corp01_conserva_cuotas_trabajadores_y_fecha_de_corp02() {
+        let mut c = pruebas::conectar();
+        let id_rp = Uuid::now_v7();
+        let id_rev = Uuid::now_v7();
+
+        let cuota = CuotaMes {
+            anio: 2025,
+            mes: 4,
+            fecha_proceso: NaiveDate::from_ymd_opt(2026, 12, 1),
+            rfc: "ABC010101AB1".into(),
+            registro: "A0000000101".into(),
+            archivo: "abr.pdf".into(),
+            imss: Rama {
+                cuotas: Decimal::from_str("250.75").unwrap(),
+                actualizacion: Decimal::from_str("10.00").unwrap(),
+                recargos: Decimal::from_str("15.25").unwrap(),
+            },
+            ..Default::default()
+        };
+        let rev_corp02 = Corp02RevisionGuardada {
+            centro: Domicilio {
+                calle: "CALLE ANTERIOR".into(),
+                colonia: "CENTRO".into(),
+                ..Default::default()
+            },
+            trabajadores: 9,
+            espontanea: true,
+            cuotas: vec![cuota.clone()],
+            fecha: NaiveDate::from_ymd_opt(2026, 12, 3),
+        };
+        guardar_revision(&mut c, id_rev, &rev_corp02).unwrap();
+
+        let nuevo_centro = Domicilio {
+            calle: "CALLE NUEVA OBRA".into(),
+            num_ext: "55".into(),
+            colonia: "INDUSTRIAL".into(),
+            municipio: "SALTILLO".into(),
+            entidad: "COAHUILA".into(),
+            cp: "25200".into(),
+            ..Default::default()
+        };
+        guardar_revision_compartida_corp01(&mut c, id_rev, &nuevo_centro, false).unwrap();
+
+        let rev_post = leer_revision(&mut c, id_rev).unwrap().unwrap();
+        assert_eq!(rev_post.centro, nuevo_centro);
+        assert!(!rev_post.espontanea);
+        assert_eq!(rev_post.cuotas, vec![cuota]);
+        assert_eq!(rev_post.trabajadores, 9);
+        assert_eq!(rev_post.fecha, NaiveDate::from_ymd_opt(2026, 12, 3));
+
+        let reg_c01 = Corp01RegistroGuardado {
+            subdelegacion_fiscal: "MONTERREY".into(),
+            actividad: "EDIFICACIÓN".into(),
+            clase: "V".into(),
+            fraccion: "412".into(),
+            prima: "7.58875".into(),
+        };
+        guardar_corp01_registro(&mut c, id_rp, &reg_c01).unwrap();
+        assert_eq!(leer_corp01_registro(&mut c, id_rp).unwrap(), Some(reg_c01));
+
+        let rev_c01 = Corp01RevisionGuardada {
+            folio: "0501/CCE/2026/0099".into(),
+            trabajadores: 5,
+            fecha: NaiveDate::from_ymd_opt(2026, 12, 20),
+            fecha_oficio: NaiveDate::from_ymd_opt(2026, 12, 10),
+        };
+        guardar_corp01_revision(&mut c, id_rev, &rev_c01).unwrap();
+        assert_eq!(leer_corp01_revision(&mut c, id_rev).unwrap(), Some(rev_c01));
+
+        guardar_registro_compartido_corp01(
+            &mut c,
+            id_rp,
+            &nuevo_centro,
+            "8440001122",
+            "contacto@ejemplo.com",
+            "SALTILLO, COAHUILA",
+        )
+        .unwrap();
+        let reg_post = leer_registro(&mut c, id_rp).unwrap().unwrap();
+        assert_eq!(reg_post.fiscal, nuevo_centro);
+        assert_eq!(reg_post.telefono, "8440001122");
+        assert_eq!(reg_post.correo, "contacto@ejemplo.com");
+        assert_eq!(reg_post.lugar, "SALTILLO, COAHUILA");
     }
 }

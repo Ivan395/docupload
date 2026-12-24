@@ -109,13 +109,13 @@ fn nombre_mes_corto(mes: u32) -> &'static str {
     }
 }
 
-fn formatear_fecha_dmy(fecha: Option<NaiveDate>) -> String {
+pub(crate) fn formatear_fecha_dmy(fecha: Option<NaiveDate>) -> String {
     fecha
         .map(|f| format!("{:02}/{:02}/{:04}", f.day(), f.month(), f.year()))
         .unwrap_or_default()
 }
 
-fn parsear_fecha_dmy(texto: &str) -> Option<NaiveDate> {
+pub(crate) fn parsear_fecha_dmy(texto: &str) -> Option<NaiveDate> {
     let t = texto.trim();
     if t.is_empty() {
         return None;
@@ -125,7 +125,7 @@ fn parsear_fecha_dmy(texto: &str) -> Option<NaiveDate> {
         .or_else(|| NaiveDate::parse_from_str(t, "%Y-%m-%d").ok())
 }
 
-fn limpiar_folio_archivo(folio: &str) -> String {
+pub(crate) fn limpiar_folio_archivo(folio: &str) -> String {
     let limpio: String = folio
         .trim()
         .chars()
@@ -145,7 +145,7 @@ fn limpiar_folio_archivo(folio: &str) -> String {
     }
 }
 
-fn construir_subtitulo(meta: &ReporteFinalHeaderMeta) -> String {
+pub(crate) fn construir_subtitulo(meta: &ReporteFinalHeaderMeta) -> String {
     let mut partes = Vec::new();
     if !meta.cliente_nombre.trim().is_empty() {
         partes.push(meta.cliente_nombre.trim());
@@ -310,7 +310,7 @@ fn leer_datos_de_ui(win: &MainWindow, st: &Corp02SessionState) -> DatosCorp02 {
 }
 
 /// Forma mínima de un correo: algo antes de una sola «@» y un dominio con punto, sin espacios.
-fn correo_valido(texto: &str) -> bool {
+pub(crate) fn correo_valido(texto: &str) -> bool {
     let t = texto.trim();
     let Some((usuario, dominio)) = t.split_once('@') else { return false };
     !usuario.is_empty()
@@ -321,7 +321,7 @@ fn correo_valido(texto: &str) -> bool {
 }
 
 /// Código postal obligatorio y de cinco dígitos.
-fn exigir_cp(e: &mut ErroresFormulario, campo: &str, valor: &str, etiqueta: &str) {
+pub(crate) fn exigir_cp(e: &mut ErroresFormulario, campo: &str, valor: &str, etiqueta: &str) {
     let v = valor.trim();
     if e.requerido(campo, valor, etiqueta) && !(v.len() == 5 && v.bytes().all(|b| b.is_ascii_digit())) {
         e.agregar(campo, "El código postal lleva 5 dígitos.");

@@ -276,8 +276,12 @@ export struct RevisionData {
     pidio_prorroga: bool,
     // true si el dictamen IMSS está en CORP 02 o posterior (calculado en Rust)
     aprobada_imss: bool,
-    // true si la fecha máxima de entrega de la revisión ya pasó (calculado en Rust)
+    // true si la fecha máxima de entrega de la revisión ya pasó sin entregarse (calculado en Rust)
     entrega_revision_vencida: bool,
+    // true si la revisión se entregó en o antes del plazo máximo (calculado en Rust)
+    entrega_revision_en_tiempo: bool,
+    // Texto cuando la revisión ya fue entregada ("Entregada en plazo" / "Entregada fuera de plazo")
+    entrega_revision_estado_texto: string,
     obras_count: int,
     created_at_str: string,
     // Líneas de fases y transiciones disponibles (vacío = no se puede avanzar/regresar)
@@ -1930,6 +1934,58 @@ export global AppData {
     in-out property <string> corp02_lugar: "";
     in-out property <string> corp02_fecha: "";
 
+    // Modal «Solicitud CORP-01» (solo hoja 1 sobre el PDF oficial del IMSS)
+    in-out property <bool> corp01_mostrar: false;
+    in-out property <int> corp01_paso: 0;
+    in-out property <string> corp01_subtitulo: "";
+    in-out property <[string]> corp01_avisos: [];
+    in-out property <[string]> corp01_ajustados: [];
+    in-out property <bool> corp01_preview_cargando: false;
+    in-out property <string> corp01_preview_error: "";
+    in-out property <image> corp01_preview_imagen;
+    in-out property <int> corp01_preview_ancho: 0;
+    in-out property <int> corp01_preview_alto: 0;
+    in-out property <string> corp01_razon_social: "";
+    in-out property <string> corp01_folio: "";
+    in-out property <string> corp01_registro: "";
+    in-out property <string> corp01_rfc: "";
+    in-out property <string> corp01_curp: "";
+    in-out property <string> corp01_subdelegacion: "";
+    in-out property <string> corp01_periodo: "";
+    in-out property <string> corp01_representante: "";
+    in-out property <string> corp01_fiscal_calle: "";
+    in-out property <string> corp01_fiscal_num_ext: "";
+    in-out property <string> corp01_fiscal_num_int: "";
+    in-out property <string> corp01_fiscal_colonia: "";
+    in-out property <string> corp01_fiscal_municipio: "";
+    in-out property <string> corp01_fiscal_localidad: "";
+    in-out property <string> corp01_fiscal_entidad: "";
+    in-out property <string> corp01_fiscal_cp: "";
+    in-out property <string> corp01_telefono: "";
+    in-out property <string> corp01_correo: "";
+    in-out property <string> corp01_despacho_telefono: "";
+    in-out property <string> corp01_despacho_correo: "";
+    in-out property <string> corp01_subdelegacion_fiscal: "";
+    in-out property <bool> corp01_espontanea: true;
+    in-out property <string> corp01_fecha_oficio: "";
+    in-out property <string> corp01_trabajadores: "";
+    in-out property <[string]> corp01_obras_opciones: [];
+    in-out property <int> corp01_obra_idx: 0;
+    in-out property <string> corp01_centro_calle: "";
+    in-out property <string> corp01_centro_num_ext: "";
+    in-out property <string> corp01_centro_num_int: "";
+    in-out property <string> corp01_centro_colonia: "";
+    in-out property <string> corp01_centro_municipio: "";
+    in-out property <string> corp01_centro_localidad: "";
+    in-out property <string> corp01_centro_entidad: "";
+    in-out property <string> corp01_centro_cp: "";
+    in-out property <string> corp01_actividad: "";
+    in-out property <string> corp01_clase: "";
+    in-out property <string> corp01_fraccion: "";
+    in-out property <string> corp01_prima: "";
+    in-out property <string> corp01_lugar: "";
+    in-out property <string> corp01_fecha: "";
+
     // Modal «Movimientos ASC/DESC» (modificaciones de salario tipo 07)
     in-out property <bool> mov_mostrar: false;
     in-out property <string> mov_subtitulo: "";
@@ -2495,6 +2551,15 @@ callback recargar_cedulas_view();
     callback corp02_exportar_excel();
     callback corp02_exportar_word();
     callback corp02_usar_contacto_en_todos();
+
+    // Callbacks del modal «Solicitud CORP-01»
+    callback corp01_abrir(string);
+    callback corp01_cerrar();
+    callback corp01_seleccionar_obra(int);
+    callback corp01_usar_contacto_en_todos();
+    callback corp01_refrescar_avisos();
+    callback corp01_generar_vista_previa();
+    callback corp01_guardar_pdf();
 
     // Callbacks del modal «Movimientos ASC/DESC»
     callback movimientos_abrir();

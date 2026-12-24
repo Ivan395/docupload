@@ -2092,17 +2092,31 @@ export component NominasView inherits Rectangle {
             // bloquear clics al fondo
         }
 
-        Rectangle {
-            width: Math.min(700px, parent.width - 40px);
-            height: Math.min(670px, parent.height - 40px);
-            border-radius: 12px;
-            background: #ffffff;
-            border-width: 1px;
-            border-color: #cbd5e1;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            drop-shadow-color: #0f172a33;
-            drop-shadow-blur: 24px;
+        FocusScope {
+            width: 100%;
+            height: 100%;
+
+            init => { self.focus(); }
+
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    AppLogic.papel_trabajo_cerrar();
+                    return EventResult.accept;
+                }
+                EventResult.reject
+            }
+
+            Rectangle {
+                width: Math.min(700px, parent.width - 40px);
+                height: Math.min(670px, parent.height - 40px);
+                border-radius: 12px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #cbd5e1;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                drop-shadow-color: #0f172a33;
+                drop-shadow-blur: 24px;
 
             VerticalLayout {
                 padding: 20px;
@@ -2392,6 +2406,7 @@ export component NominasView inherits Rectangle {
                         }
                     }
                 }
+            }
             }
         }
     }
