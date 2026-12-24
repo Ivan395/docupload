@@ -69,6 +69,17 @@ export struct MovimientoSinPersona {
     detalle: string,
 }
 
+// Fila del modal «Documentos» (de la revisión o del cliente).
+export struct DocumentoUi {
+    clave: string,
+    nombre: string,
+    tipo_etiqueta: string,
+    tipo_idx: int,
+    tamano: string,
+    fecha: string,
+    local_present: bool,
+}
+
 // Revisión de discrepancias antes de cargar cédulas/nóminas (ver src/carga_revision_ui.rs)
 export struct CargaArchivoUi {
     nombre: string,
@@ -1046,6 +1057,12 @@ export global AppData {
     in-out property <string> edit_cliente_rfc_msg: "";
     in-out property <string> edit_cliente_curp_status: "";
     in-out property <string> edit_cliente_curp_msg: "";
+    in-out property <bool> edit_cliente_membrete_tiene: false;
+    in-out property <bool> edit_cliente_membrete_cargando: false;
+    in-out property <bool> edit_cliente_membrete_preparando: false;
+    in-out property <image> edit_cliente_membrete_imagen;
+    in-out property <[string]> edit_cliente_membrete_avisos: [];
+    in-out property <string> edit_cliente_membrete_error: "";
 
     // Modal: Eliminar Cliente
     in-out property <bool> show_delete_cliente_modal: false;
@@ -1933,6 +1950,8 @@ export global AppData {
     in-out property <string> corp02_centro_cp: "";
     in-out property <string> corp02_lugar: "";
     in-out property <string> corp02_fecha: "";
+    in-out property <bool> corp02_tiene_membrete: false;
+    in-out property <bool> corp02_usar_membrete: true;
 
     // Modal «Solicitud CORP-01» (solo hoja 1 sobre el PDF oficial del IMSS)
     in-out property <bool> corp01_mostrar: false;
@@ -1985,6 +2004,29 @@ export global AppData {
     in-out property <string> corp01_prima: "";
     in-out property <string> corp01_lugar: "";
     in-out property <string> corp01_fecha: "";
+
+    // Modal «Documentos» (por revisión y por cliente)
+    in-out property <bool> doc_mostrar: false;
+    in-out property <string> doc_subtitulo: "";
+    in-out property <int> doc_tab: 0; // 0 = De la revisión, 1 = Del cliente
+    in-out property <bool> doc_solo_lectura: false;
+    in-out property <string> doc_dueno_nombre: "";
+    in-out property <bool> doc_cargando: false;
+    in-out property <int> doc_count_revision: 0;
+    in-out property <int> doc_count_cliente: 0;
+    in-out property <[string]> doc_tipos_opciones: [];
+    in-out property <int> doc_tipo_seleccionado: 0;
+    in-out property <[DocumentoUi]> doc_lista: [];
+    in-out property <string> doc_aviso: "";
+    in-out property <string> doc_error: "";
+    in-out property <[string]> doc_resultados: [];
+    in-out property <string> doc_confirmar_quitar_clave: "";
+    in-out property <string> doc_confirmar_quitar_nombre: "";
+    in-out property <string> doc_cambiar_clave: "";
+    in-out property <string> doc_cambiar_nombre: "";
+    in-out property <int> doc_cambiar_tipo_idx: 0;
+    in-out property <bool> doc_confirmar_grande_visible: false;
+    in-out property <string> doc_confirmar_grande_texto: "";
 
     // Modal «Movimientos ASC/DESC» (modificaciones de salario tipo 07)
     in-out property <bool> mov_mostrar: false;
@@ -2227,6 +2269,8 @@ export global AppLogic {
     callback close_edit_cliente_dialog();
     callback change_tipo_persona(string);
     callback submit_edit_cliente(string, string, string, string, string, string, string, string);
+    callback edit_cliente_elegir_membrete();
+    callback edit_cliente_quitar_membrete();
     callback open_delete_cliente_dialog(string, string);
     callback close_delete_cliente_dialog();
     callback confirm_delete_cliente(string);
@@ -2560,6 +2604,23 @@ callback recargar_cedulas_view();
     callback corp01_refrescar_avisos();
     callback corp01_generar_vista_previa();
     callback corp01_guardar_pdf();
+
+    // Callbacks del modal «Documentos»
+    callback documentos_abrir(string);
+    callback documentos_cerrar();
+    callback documentos_cambiar_tab(int);
+    callback documentos_agregar();
+    callback documentos_confirmar_grandes();
+    callback documentos_cancelar_grandes();
+    callback documentos_abrir_archivo(string);
+    callback documentos_guardar_copia(string);
+    callback documentos_iniciar_cambiar_tipo(string, string, int);
+    callback documentos_confirmar_cambiar_tipo(string, int);
+    callback documentos_cancelar_cambiar_tipo();
+    callback documentos_pedir_quitar(string, string);
+    callback documentos_confirmar_quitar(string);
+    callback documentos_cancelar_quitar();
+    callback documentos_limpiar_resultados();
 
     // Callbacks del modal «Movimientos ASC/DESC»
     callback movimientos_abrir();

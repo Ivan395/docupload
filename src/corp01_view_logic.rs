@@ -59,6 +59,9 @@ struct Corp01SessionState {
     periodo: Option<(NaiveDate, NaiveDate)>,
     curp: String,
     catalogo: CatalogoCorp01,
+    fiscal_propuesto: Domicilio,
+    centro_propuesto: Domicilio,
+    lugar_propuesto: String,
     obras: Vec<ObraUbicacion>,
     trabajadores_auto: u32,
     despacho_contacto: DespachoContacto,
@@ -143,15 +146,12 @@ fn armar_datos_iniciales(
 ) -> DatosCorp01 {
     let fiscal = match c02_reg {
         Some(g) if !g.fiscal.calle.trim().is_empty() => g.fiscal.clone(),
-        _ => corp02::partir_domicilio(rp_domicilio, rp_cp, "", &catalogo.entidad_registro),
+        _ => crate::corp02_view_logic::propuesta_fiscal(rp_domicilio, rp_cp, &catalogo.entidad_registro),
     };
 
     let centro = match c02_rev {
         Some(g) if !g.centro.calle.trim().is_empty() => g.centro.clone(),
-        _ if !primera_obra_ubicacion.trim().is_empty() => {
-            corp02::partir_domicilio(primera_obra_ubicacion, "", "", "")
-        }
-        _ => Domicilio::default(),
+        _ => crate::corp02_view_logic::propuesta_centro(primera_obra_ubicacion),
     };
 
     let folio = c01_rev
@@ -441,21 +441,22 @@ fn publicar_datos_ui(
     d.set_corp01_fecha(formatear_fecha_dmy(datos.fecha).into());
 }
 
-fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp01SessionState, datos: &DatosCorp01) {
-    let Some(pool) = pool else { return };
-    let Ok(mut client) = pool.get() else {
-        log::warn!("CORP-01: sin conexión para recordar datos locales.");
-        return;
-    };
-
+fn recordar_en(
+    client: &mut crate::db::local::Client,
+    st: &Corp01SessionState,
+    datos: &DatosCorp01,
+    hoy: NaiveDate,
+) {
     if let Some(rp) = st.id_registro_patronal {
+        let fiscal = crate::corp02_view_logic::domicilio_si_difiere(&datos.fiscal, &st.fiscal_propuesto);
+        let lugar = solo_si_difiere(&datos.lugar, &st.lugar_propuesto);
         if let Err(e) = corp02_datos::guardar_registro_compartido_corp01(
-            &mut client,
+            client,
             rp,
-            &datos.fiscal,
+            &fiscal,
             &datos.telefono,
             &datos.correo,
-            &datos.lugar,
+            &lugar,
         ) {
             log::warn!("CORP-01: no se pudo recordar datos compartidos del registro: {e}");
         }
@@ -466,7 +467,7 @@ fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp01SessionState, datos: &DatosCo
             fraccion: solo_si_difiere(&datos.fraccion, &st.catalogo.fraccion),
             prima: solo_si_difiere(&datos.prima, &st.catalogo.prima),
         };
-        if let Err(e) = corp02_datos::guardar_corp01_registro(&mut client, rp, &reg_c01) {
+        if let Err(e) = corp02_datos::guardar_corp01_registro(client, rp, &reg_c01) {
             log::warn!("CORP-01: no se pudo recordar datos CORP-01 del registro: {e}");
         }
     }
@@ -476,24 +477,24 @@ fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp01SessionState, datos: &DatosCo
         correo: datos.correo.trim().to_string(),
     };
     if !capturado.esta_vacio() {
-        let actual = corp02_datos::leer_despacho_contacto(&mut client).ok().flatten();
+        let actual = corp02_datos::leer_despacho_contacto(client).ok().flatten();
         if actual.map(|c| c.esta_vacio()).unwrap_or(true) {
-            if let Err(e) = corp02_datos::guardar_despacho_contacto(&mut client, &capturado) {
+            if let Err(e) = corp02_datos::guardar_despacho_contacto(client, &capturado) {
                 log::warn!("CORP-01: no se pudo recordar el contacto del despacho: {e}");
             }
         }
     }
 
     if let Some(rev) = st.id_revision {
+        let centro = crate::corp02_view_logic::domicilio_si_difiere(&datos.centro, &st.centro_propuesto);
         if let Err(e) = corp02_datos::guardar_revision_compartida_corp01(
-            &mut client,
+            client,
             rev,
-            &datos.centro,
+            &centro,
             datos.espontanea,
         ) {
             log::warn!("CORP-01: no se pudo recordar datos compartidos de la revisión: {e}");
         }
-        let hoy = chrono::Local::now().date_naive();
         let rev_c01 = Corp01RevisionGuardada {
             folio: datos.folio.trim().to_string(),
             trabajadores: if datos.trabajadores == st.trabajadores_auto {
@@ -508,10 +509,19 @@ fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp01SessionState, datos: &DatosCo
                 datos.fecha_oficio
             },
         };
-        if let Err(e) = corp02_datos::guardar_corp01_revision(&mut client, rev, &rev_c01) {
+        if let Err(e) = corp02_datos::guardar_corp01_revision(client, rev, &rev_c01) {
             log::warn!("CORP-01: no se pudo recordar datos CORP-01 de la revisión: {e}");
         }
     }
+}
+
+fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp01SessionState, datos: &DatosCorp01) {
+    let Some(pool) = pool else { return };
+    let Ok(mut client) = pool.get() else {
+        log::warn!("CORP-01: sin conexión para recordar datos locales.");
+        return;
+    };
+    recordar_en(&mut client, st, datos, chrono::Local::now().date_naive());
 }
 
 fn catalogo_completo(win: &MainWindow, datos: &DatosCorp01) -> bool {
@@ -771,6 +781,17 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         .collect();
                     let subtitulo = construir_subtitulo(&datos_db.meta);
 
+                    let fiscal_prop = crate::corp02_view_logic::propuesta_fiscal(
+                        &datos_db.rp_domicilio,
+                        &datos_db.rp_cp,
+                        &datos_db.catalogo.entidad_registro,
+                    );
+                    let centro_prop = crate::corp02_view_logic::propuesta_centro(primera_ubi);
+                    let lugar_prop = lugar_por_defecto(
+                        &datos_db.catalogo.subdelegacion,
+                        &datos_db.catalogo.entidad_registro,
+                    );
+
                     let Ok(mut st) = sess.lock() else { return };
                     st.id_revision = Some(datos_db.id_revision);
                     st.id_registro_patronal = datos_db.id_registro_patronal;
@@ -779,6 +800,9 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     st.periodo = datos_db.periodo;
                     st.curp = datos_db.curp;
                     st.catalogo = datos_db.catalogo;
+                    st.fiscal_propuesto = fiscal_prop;
+                    st.centro_propuesto = centro_prop;
+                    st.lugar_propuesto = lugar_prop;
                     st.obras = datos_db.obras;
                     st.trabajadores_auto = datos_db.trabajadores_auto;
                     st.despacho_contacto = despacho_actual.clone();
@@ -1271,5 +1295,138 @@ mod tests {
             Some(&guardado_vacio),
         );
         assert_eq!(d_borrado.folio, "");
+    }
+
+    #[test]
+    fn recordar_solo_guarda_campos_distintos_del_catalogo_y_conserva_corp02() {
+        use crate::cuotas_diferencias::{CuotaMes, Rama};
+        use rust_decimal::Decimal;
+        use std::str::FromStr;
+
+        let mut c = crate::db::local::pruebas::conectar();
+        let id_rp = Uuid::now_v7();
+        let id_rev = Uuid::now_v7();
+        let hoy = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        let meta = ReporteFinalHeaderMeta {
+            delegacion: "COAHUILA".into(),
+            subdelegacion: "SALTILLO".into(),
+            cliente_nombre: "EMPRESA PRUEBA SA DE CV".into(),
+            rp_registro: "A0000000101".into(),
+            rfc: "ABC010101AB1".into(),
+            periodo_obra: "01/01/2026 AL 31/03/2026".into(),
+            representante_legal: "REPRESENTANTE PRUEBA".into(),
+            revision_folio: String::new(),
+        };
+        let cat = CatalogoCorp01 {
+            subdelegacion: "SALTILLO".into(),
+            actividad: "CONSTRUCCIÓN".into(),
+            clase: "V".into(),
+            fraccion: "412".into(),
+            prima: "7.58875".into(),
+            entidad_registro: "COAHUILA".into(),
+            prefijo_folio: "0501".into(),
+        };
+
+        // Preexistencia de cuotas, trabajadores y fecha en CORP-02.
+        let cuota = CuotaMes {
+            anio: 2026,
+            mes: 1,
+            imss: Rama {
+                cuotas: Decimal::from_str("123.45").unwrap(),
+                actualizacion: Decimal::ZERO,
+                recargos: Decimal::ZERO,
+            },
+            ..Default::default()
+        };
+        let rev_previa = Corp02RevisionGuardada {
+            centro: Domicilio::default(),
+            trabajadores: 8,
+            espontanea: true,
+            cuotas: vec![cuota.clone()],
+            fecha: NaiveDate::from_ymd_opt(2026, 12, 10),
+        };
+        corp02_datos::guardar_revision(&mut c, id_rev, &rev_previa).unwrap();
+
+        let st = Corp01SessionState {
+            id_revision: Some(id_rev),
+            id_registro_patronal: Some(id_rp),
+            meta: meta.clone(),
+            catalogo: cat.clone(),
+            fiscal_propuesto: crate::corp02_view_logic::propuesta_fiscal(
+                "AV. VIEJA 10 COL. CENTRO",
+                "25000",
+                "COAHUILA",
+            ),
+            centro_propuesto: crate::corp02_view_logic::propuesta_centro("CALLE OBRA 5 COL. SUR"),
+            lugar_propuesto: lugar_por_defecto(&cat.subdelegacion, &cat.entidad_registro),
+            trabajadores_auto: 2,
+            ..Default::default()
+        };
+
+        // 1) Sin editar: fiscal, centro y lugar se guardan vacíos/default.
+        let sin_editar = armar_datos_iniciales(
+            &meta,
+            None,
+            "",
+            "AV. VIEJA 10 COL. CENTRO",
+            "25000",
+            &cat,
+            "CALLE OBRA 5 COL. SUR",
+            2,
+            hoy,
+            None,
+            Some(&rev_previa),
+            None,
+            None,
+        );
+        recordar_en(&mut c, &st, &sin_editar, hoy);
+        let reg1 = corp02_datos::leer_registro(&mut c, id_rp).unwrap().unwrap();
+        let rev1 = corp02_datos::leer_revision(&mut c, id_rev).unwrap().unwrap();
+        assert_eq!(reg1.fiscal, Domicilio::default());
+        assert_eq!(reg1.lugar, "");
+        assert_eq!(rev1.centro, Domicilio::default());
+        // Datos de CORP-02 intactos.
+        assert_eq!(rev1.cuotas, vec![cuota.clone()]);
+        assert_eq!(rev1.trabajadores, 8);
+        assert_eq!(rev1.fecha, NaiveDate::from_ymd_opt(2026, 12, 10));
+
+        // Cambio posterior en catálogo sí se ve.
+        let cat_nuevo = CatalogoCorp01 {
+            subdelegacion: "TORREÓN".into(),
+            ..cat.clone()
+        };
+        let reabierto = armar_datos_iniciales(
+            &meta,
+            None,
+            "",
+            "AV. CORREGIDA 50 COL. NUEVA",
+            "27000",
+            &cat_nuevo,
+            "CALLE OBRA NUEVA 88 COL. NORTE",
+            2,
+            hoy,
+            Some(&reg1),
+            Some(&rev1),
+            None,
+            None,
+        );
+        assert_eq!(reabierto.fiscal.calle, "AV. CORREGIDA");
+        assert_eq!(reabierto.centro.calle, "CALLE OBRA NUEVA");
+        assert_eq!(reabierto.lugar, "TORREÓN, COAHUILA");
+
+        // 2) Editado manualmente: sí se conserva aunque cambie el catálogo.
+        let mut editado = sin_editar;
+        editado.fiscal.calle = "CALLE PROPIA".into();
+        editado.centro.calle = "OBRA PROPIA".into();
+        editado.lugar = "RAMOS ARIZPE, COAHUILA".into();
+        recordar_en(&mut c, &st, &editado, hoy);
+        let reg2 = corp02_datos::leer_registro(&mut c, id_rp).unwrap().unwrap();
+        let rev2 = corp02_datos::leer_revision(&mut c, id_rev).unwrap().unwrap();
+        assert_eq!(reg2.fiscal.calle, "CALLE PROPIA");
+        assert_eq!(reg2.lugar, "RAMOS ARIZPE, COAHUILA");
+        assert_eq!(rev2.centro.calle, "OBRA PROPIA");
+        assert_eq!(rev2.cuotas, vec![cuota]);
+        assert_eq!(rev2.trabajadores, 8);
+        assert_eq!(rev2.fecha, NaiveDate::from_ymd_opt(2026, 12, 10));
     }
 }
