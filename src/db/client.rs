@@ -270,6 +270,7 @@ pub fn create_pool(max_size: u32) -> Result<DbPool, String> {
 pub struct PostgresDiagnosis {
     pub is_connected: bool,
     pub is_installed: bool,
+    pub is_preparing: bool,
     pub status_text: String,
     pub detail_text: String,
 }
@@ -289,6 +290,7 @@ pub fn diagnose_postgres() -> PostgresDiagnosis {
         PostgresDiagnosis {
             is_connected: true,
             is_installed: true,
+            is_preparing: false,
             status_text: "Base local (sin servidor)".to_string(),
             detail_text: "Trabajando solo en este equipo. Cuando el servidor central esté disponible, se subirá lo \
                           hecho aquí y se descargarán sus datos."
@@ -298,6 +300,7 @@ pub fn diagnose_postgres() -> PostgresDiagnosis {
         PostgresDiagnosis {
             is_connected: true,
             is_installed: true,
+            is_preparing: false,
             status_text: "Base de datos local (cifrada)".to_string(),
             detail_text: format!("Datos en este equipo. Última sincronización con el servidor: {ultima}."),
         }
@@ -305,10 +308,9 @@ pub fn diagnose_postgres() -> PostgresDiagnosis {
         PostgresDiagnosis {
             is_connected: false,
             is_installed: configurado,
-            status_text: "Preparando base local".to_string(),
-            detail_text: "Creando la base de datos de este equipo. Si el servidor central no responde, se crea solo \
-                          con los datos de este equipo. Puede tardar unos minutos."
-                .to_string(),
+            is_preparing: true,
+            status_text: "Preparando base…".to_string(),
+            detail_text: "Se están descargando los datos. Esto puede tardar unos minutos la primera vez.".to_string(),
         }
     } else {
         let detalle = match ultimo_error_preparacion() {
@@ -318,6 +320,7 @@ pub fn diagnose_postgres() -> PostgresDiagnosis {
         PostgresDiagnosis {
             is_connected: false,
             is_installed: configurado,
+            is_preparing: false,
             status_text: "Base local no disponible".to_string(),
             detail_text: detalle,
         }

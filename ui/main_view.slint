@@ -193,14 +193,14 @@ export component MainWindow inherits Window {
         KeyBinding {
             keys: @keys(F8); enabled: root.atajos_activos;
             activated => {
-                if root.can_go_reporte { AppLogic.navigate_view(7); } else { AppLogic.show_navigation_warning("Seleccione un Registro Patronal con Cédulas para ver el Reporte."); }
+                if root.can_go_reporte { AppLogic.navigate_view(7); } else { AppLogic.show_navigation_warning(AppData.aviso_sin_liquidaciones()); }
             }
         }
         KeyBinding { keys: @keys(F9); enabled: root.atajos_activos; activated => { AppLogic.navigate_view(8); } }
         KeyBinding {
             keys: @keys(F10); enabled: root.atajos_activos;
             activated => {
-                if root.can_go_nominas { AppLogic.navigate_view(9); } else { AppLogic.show_navigation_warning("Seleccione una Revisión para ver el Reporte de Nóminas."); }
+                if root.can_go_nominas { AppLogic.navigate_view(9); } else { AppLogic.show_navigation_warning(AppData.aviso_sin_nominas()); }
             }
         }
         // Ctrl/Cmd+K: enfoca el buscador de Revisiones (es lo que anuncia su campo)

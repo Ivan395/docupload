@@ -117,10 +117,10 @@ export component ClientesView inherits Rectangle {
                 padding-bottom: 24px;
 
                 if !AppData.db_connected : Rectangle {
-                    background: #fef2f2;
+                    background: AppData.db_preparando ? #fffbeb : #fef2f2;
                     border-radius: 12px;
                     border-width: 1.5px;
-                    border-color: #fca5a5;
+                    border-color: AppData.db_preparando ? #fcd34d : #fca5a5;
 
                     VerticalLayout {
                         padding: 18px;
@@ -131,7 +131,7 @@ export component ClientesView inherits Rectangle {
                             alignment: start;
 
                             Text {
-                                text: "⚠️";
+                                text: AppData.db_preparando ? "⏳" : "⚠️";
                                 font-size: 24px;
                                 vertical-alignment: top;
                             }
@@ -141,20 +141,24 @@ export component ClientesView inherits Rectangle {
                                 horizontal-stretch: 1;
 
                                 Text {
-                                    text: AppData.db_status_text != "" ? AppData.db_status_text : "Base local no disponible";
+                                    text: AppData.db_preparando
+                                        ? "Preparando la base de este equipo"
+                                        : (AppData.db_status_text != "" ? AppData.db_status_text : "Base local no disponible");
                                     font-size: 15px;
                                     font-weight: 800;
-                                    color: #991b1b;
+                                    color: AppData.db_preparando ? #92400e : #991b1b;
                                 }
                                 Text {
-                                    text: AppData.db_status_detail != "" ? AppData.db_status_detail : "La base de datos de este equipo todavía no está lista. Pulsa Reintentar.";
+                                    text: AppData.db_preparando
+                                        ? (AppData.db_status_detail != "" ? AppData.db_status_detail : "Se están descargando los datos. Esto puede tardar unos minutos la primera vez.")
+                                        : (AppData.db_status_detail != "" ? AppData.db_status_detail : "La base de datos de este equipo todavía no está lista. Pulsa Reintentar.");
                                     font-size: 12.5px;
-                                    color: #7f1d1d;
+                                    color: AppData.db_preparando ? #78350f : #7f1d1d;
                                     wrap: word-wrap;
                                 }
                             }
 
-                            Rectangle {
+                            if !AppData.db_preparando : Rectangle {
                                 height: 36px;
                                 cross-axis-self-alignment: center;
                                 width: 160px;
@@ -197,14 +201,20 @@ export component ClientesView inherits Rectangle {
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: AppData.db_connected ? "No se encontraron clientes registrados" : "Base local no disponible";
+                            text: AppData.db_connected
+                                ? "No se encontraron clientes registrados"
+                                : (AppData.db_preparando ? "Preparando la base de este equipo" : "Base local no disponible");
                             font-size: 16px;
                             font-weight: 700;
                             color: #0f172a;
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: AppData.db_connected ? "Haz clic en '+ Nuevo Cliente' o procesa nóminas / cédulas para agregar empresas automáticamente." : "La base de datos de este equipo todavía no está lista. Pulsa Reintentar en el aviso de arriba.";
+                            text: AppData.db_connected
+                                ? "Haz clic en '+ Nuevo Cliente' o procesa nóminas / cédulas para agregar empresas automáticamente."
+                                : (AppData.db_preparando
+                                    ? "Se están descargando los datos. Esto puede tardar unos minutos la primera vez."
+                                    : "La base de datos de este equipo todavía no está lista. Pulsa Reintentar en el aviso de arriba.");
                             font-size: 12px;
                             color: #64748b;
                             horizontal-alignment: center;

@@ -515,7 +515,7 @@ export component Sidebar inherits Rectangle {
                             if root.can_go_reporte {
                                 AppLogic.navigate_view(7);
                             } else {
-                                AppLogic.show_navigation_warning("Seleccione un Registro Patronal con Cédulas para ver el Reporte.");
+                                AppLogic.show_navigation_warning(AppData.aviso_sin_liquidaciones());
                             }
                         }
                     }
@@ -624,7 +624,7 @@ export component Sidebar inherits Rectangle {
                             if root.can_go_nominas {
                                 AppLogic.navigate_view(9);
                             } else {
-                                AppLogic.show_navigation_warning("Seleccione una Revisión para ver el Reporte de Nóminas.");
+                                AppLogic.show_navigation_warning(AppData.aviso_sin_nominas());
                             }
                         }
                     }
@@ -731,15 +731,17 @@ export component Sidebar inherits Rectangle {
                         width: 7px;
                         height: 7px;
                         border-radius: 3.5px;
-                        background: AppData.db_connected ? #10b981 : #ef4444;
+                        background: AppData.db_connected ? #10b981 : (AppData.db_preparando ? #f59e0b : #ef4444);
                         y: (parent.height - self.height) / 2;
                     }
                     Text {
                         vertical-alignment: center;
-                        text: AppData.db_status_text != "" ? AppData.db_status_text : (AppData.db_connected ? "Base de Datos Local: Conectada" : "DB Local: Desconectada");
+                        text: AppData.db_preparando
+                            ? "Preparando base…"
+                            : (AppData.db_status_text != "" ? AppData.db_status_text : (AppData.db_connected ? "Base de Datos Local: Conectada" : "DB Local: Desconectada"));
                         font-size: 11px;
                         font-weight: 600;
-                        color: AppData.db_connected ? #15803d : #b91c1c;
+                        color: AppData.db_connected ? #15803d : (AppData.db_preparando ? #92400e : #b91c1c);
                     }
                 }
                 db_status_area := TouchArea {
