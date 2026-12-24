@@ -197,6 +197,8 @@ export component MovimientosModal inherits ModalOverlay {
                 vertical-stretch: 1;
 
                 VerticalLayout {
+                    // Con pocos movimientos sobra alto: que quede abajo y no estire bloques ni encabezados.
+                    alignment: start;
                     padding-right: 12px;
                     padding-bottom: 6px;
                     spacing: 8px;
@@ -400,6 +402,7 @@ export component MovimientosModal inherits ModalOverlay {
                         clip: true;
 
                         VerticalLayout {
+                            alignment: start;
                             // Encabezado
                             Rectangle {
                                 background: #0f172a;
@@ -667,6 +670,7 @@ export component MovimientosModal inherits ModalOverlay {
                         clip: true;
 
                         VerticalLayout {
+                            alignment: start;
                             Rectangle {
                                 background: #f1f5f9;
                                 HorizontalLayout {
