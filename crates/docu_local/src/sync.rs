@@ -547,7 +547,11 @@ async fn registrar_archivo_referido(
 /// Categoría según la ruta del objeto en RustFS (`<cliente>/<rp>/<revisión>/<categoría>/<archivo>`).
 fn categoria_de(llave: &str) -> &'static str {
     let l = llave.to_lowercase();
-    if l.contains("/nominas/") {
+    if l.starts_with("membretes/") {
+        crate::boveda::CATEGORIA_MEMBRETES
+    } else if l.starts_with("documentos/") || l.starts_with("documentos_cliente/") {
+        crate::boveda::CATEGORIA_DOCUMENTOS
+    } else if l.contains("/nominas/") {
         crate::boveda::CATEGORIA_NOMINAS
     } else if l.contains("entregable") || l.contains("/reportes/") {
         crate::boveda::CATEGORIA_ENTREGABLES
@@ -1484,5 +1488,37 @@ mod tests {
         assert_eq!(rp_de_cambio(&mut con, "liquidaciones", &Uuid::now_v7(), None).await.unwrap(), None);
         drop(con);
         base.cerrar().await;
+    }
+
+    #[test]
+    fn categoria_de_reconoce_membretes_y_documentos_primero() {
+        assert_eq!(
+            categoria_de("MEMBRETES/00000000-0000-0000-0000-000000000001/20261224000000_abcdef012345.png"),
+            crate::boveda::CATEGORIA_MEMBRETES
+        );
+        assert_eq!(
+            categoria_de("membretes/cliente/nominas/encabezado.png"),
+            crate::boveda::CATEGORIA_MEMBRETES
+        );
+        assert_eq!(
+            categoria_de("DOCUMENTOS/cliente/acta.pdf"),
+            crate::boveda::CATEGORIA_DOCUMENTOS
+        );
+        assert_eq!(
+            categoria_de("documentos_cliente/0001/entregable.pdf"),
+            crate::boveda::CATEGORIA_DOCUMENTOS
+        );
+        assert_eq!(
+            categoria_de("CLIENTE/RP/REV/Nominas/a.xml"),
+            crate::boveda::CATEGORIA_NOMINAS
+        );
+        assert_eq!(
+            categoria_de("CLIENTE/RP/REV/Reportes/r.xlsx"),
+            crate::boveda::CATEGORIA_ENTREGABLES
+        );
+        assert_eq!(
+            categoria_de("CLIENTE/RP/REV/Cedulas_de_cuotas/c.pdf"),
+            crate::boveda::CATEGORIA_CEDULAS
+        );
     }
 }

@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 29] = [
+const ESCENAS: [Escena; 36] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -92,6 +92,9 @@ const ESCENAS: [Escena; 29] = [
     Escena { nombre: "corp01_datos", vista: 3, preparar: escena_corp01_datos },
     Escena { nombre: "corp01_errores", vista: 3, preparar: escena_corp01_errores },
     Escena { nombre: "corp01_vista_previa", vista: 3, preparar: escena_corp01_vista_previa },
+    Escena { nombre: "cliente_editar_sin_membrete", vista: 1, preparar: escena_cliente_editar_sin_membrete },
+    Escena { nombre: "cliente_editar_con_membrete", vista: 1, preparar: escena_cliente_editar_con_membrete },
+    Escena { nombre: "corp02_membrete", vista: 9, preparar: escena_corp02_membrete },
     Escena { nombre: "movimientos", vista: 9, preparar: escena_movimientos },
     Escena { nombre: "movimientos_pocos", vista: 9, preparar: escena_movimientos_pocos },
     Escena { nombre: "movimientos_editar", vista: 9, preparar: escena_movimientos_editar },
@@ -100,6 +103,10 @@ const ESCENAS: [Escena; 29] = [
     Escena { nombre: "asig_obra", vista: 7, preparar: escena_asig_obra },
     Escena { nombre: "cedulas_detalle", vista: 6, preparar: escena_cedulas_detalle },
     Escena { nombre: "cedulas_omitidos", vista: 6, preparar: escena_cedulas_omitidos },
+    Escena { nombre: "documentos_revision", vista: 3, preparar: escena_documentos_revision },
+    Escena { nombre: "documentos_vacio", vista: 3, preparar: escena_documentos_vacio },
+    Escena { nombre: "documentos_quitar", vista: 3, preparar: escena_documentos_quitar },
+    Escena { nombre: "documentos_solo_lectura", vista: 3, preparar: escena_documentos_solo_lectura },
 ];
 
 /// Empleados falsos de la asignación por empleado (25) y de las filas con discrepancia.
@@ -498,7 +505,37 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_explorador_carpeta(false);
     a.set_papel_trabajo_mostrar(false);
     a.set_corp02_mostrar(false);
+    a.set_corp02_tiene_membrete(false);
+    a.set_corp02_usar_membrete(true);
     a.set_corp01_mostrar(false);
+    a.set_show_edit_cliente_modal(false);
+    a.set_edit_cliente_membrete_tiene(false);
+    a.set_edit_cliente_membrete_cargando(false);
+    a.set_edit_cliente_membrete_preparando(false);
+    a.set_edit_cliente_membrete_imagen(slint::Image::default());
+    a.set_edit_cliente_membrete_avisos(ModelRc::default());
+    a.set_edit_cliente_membrete_error("".into());
+    a.set_doc_mostrar(false);
+    a.set_doc_subtitulo("".into());
+    a.set_doc_tab(0);
+    a.set_doc_solo_lectura(false);
+    a.set_doc_dueno_nombre("".into());
+    a.set_doc_cargando(false);
+    a.set_doc_count_revision(0);
+    a.set_doc_count_cliente(0);
+    a.set_doc_tipos_opciones(ModelRc::default());
+    a.set_doc_tipo_seleccionado(0);
+    a.set_doc_lista(ModelRc::default());
+    a.set_doc_aviso("".into());
+    a.set_doc_error("".into());
+    a.set_doc_resultados(ModelRc::default());
+    a.set_doc_confirmar_quitar_clave("".into());
+    a.set_doc_confirmar_quitar_nombre("".into());
+    a.set_doc_cambiar_clave("".into());
+    a.set_doc_cambiar_nombre("".into());
+    a.set_doc_cambiar_tipo_idx(0);
+    a.set_doc_confirmar_grande_visible(false);
+    a.set_doc_confirmar_grande_texto("".into());
     a.set_mov_mostrar(false);
     a.set_mov_editar_abierto(false);
     a.set_mov_confirmar_guardar(false);
@@ -826,6 +863,176 @@ fn escena_corp01_vista_previa(a: &AppData) {
     )));
     a.set_corp01_paso(1);
     a.set_corp01_mostrar(true);
+}
+
+fn preparar_editar_cliente_base(a: &AppData) {
+    a.set_edit_cliente_id("00000000-0000-0000-0000-000000000001".into());
+    a.set_edit_cliente_nombre("CONSTRUCTORA DE PRUEBA".into());
+    a.set_edit_cliente_razon_social("CONSTRUCTORA DE PRUEBA SA DE CV".into());
+    a.set_edit_cliente_representante_legal("REPRESENTANTE DE PRUEBA".into());
+    a.set_edit_cliente_rfc("CPR010101AB1".into());
+    a.set_edit_cliente_curp("".into());
+    a.set_edit_cliente_tipo_persona_val("MORAL".into());
+    a.set_edit_cliente_regimen_enabled(true);
+    a.set_regimenes_fiscales_combo(lista(&[
+        "-- Seleccionar Régimen Fiscal --",
+        "601 - General de Ley Personas Morales",
+    ]));
+    a.set_edit_cliente_regimen_val("601 - General de Ley Personas Morales".into());
+    a.set_edit_cliente_rfc_status("valid".into());
+    a.set_edit_cliente_rfc_msg("RFC Moral válido (12 posiciones)".into());
+    a.set_edit_cliente_curp_status("".into());
+    a.set_edit_cliente_curp_msg("".into());
+    a.set_show_edit_cliente_modal(true);
+}
+
+fn escena_cliente_editar_sin_membrete(a: &AppData) {
+    preparar_editar_cliente_base(a);
+    a.set_edit_cliente_membrete_tiene(false);
+    a.set_edit_cliente_membrete_cargando(false);
+    a.set_edit_cliente_membrete_avisos(ModelRc::default());
+    a.set_edit_cliente_membrete_error("".into());
+}
+
+fn escena_cliente_editar_con_membrete(a: &AppData) {
+    preparar_editar_cliente_base(a);
+    // Genera un encabezado sintético en memoria (barra azul y franja gris) para la captura.
+    let (w, h) = (440u32, 96u32);
+    let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
+    for y in 16..80 {
+        for x in 18..82 {
+            img.put_pixel(x, y, image::Rgba([30, 58, 138, 255]));
+        }
+    }
+    for y in 28..42 {
+        for x in 102..410 {
+            img.put_pixel(x, y, image::Rgba([15, 23, 42, 255]));
+        }
+    }
+    for y in 52..62 {
+        for x in 102..300 {
+            img.put_pixel(x, y, image::Rgba([100, 116, 139, 255]));
+        }
+    }
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), w, h);
+    a.set_edit_cliente_membrete_imagen(slint::Image::from_rgba8(buf));
+    a.set_edit_cliente_membrete_tiene(true);
+    a.set_edit_cliente_membrete_cargando(false);
+    a.set_edit_cliente_membrete_avisos(lista(&[crate::membrete::AVISO_IMAGEN_CHICA]));
+    a.set_edit_cliente_membrete_error("".into());
+}
+
+fn escena_corp02_membrete(a: &AppData) {
+    escena_corp02_datos(a);
+    a.set_corp02_tiene_membrete(true);
+    a.set_corp02_usar_membrete(true);
+}
+
+fn preparar_documentos_base(a: &AppData) {
+    a.set_doc_subtitulo("CONSTRUCTORA DEMO DEL NORTE SA DE CV · 0503/CCE/2026/0220S".into());
+    a.set_doc_tab(0);
+    a.set_doc_cargando(false);
+    a.set_doc_tipos_opciones(lista(&[
+        "Solicitud",
+        "Aceptación",
+        "Movimientos",
+        "Prórroga",
+        "Entrega",
+        "Complementaria",
+        "Conclusión",
+        "Otros",
+    ]));
+    a.set_doc_tipo_seleccionado(0);
+    a.set_doc_count_cliente(2);
+    a.set_doc_mostrar(true);
+}
+
+fn docs_falsos_revision() -> Vec<DocumentoUi> {
+    vec![
+        DocumentoUi {
+            clave: "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Solicitud/11111111_solicitud_corp01.pdf".into(),
+            nombre: "solicitud_corp01.pdf".into(),
+            tipo_etiqueta: "Solicitud".into(),
+            tipo_idx: 0,
+            tamano: "248.3 KB".into(),
+            fecha: "10/12/2026 09:15".into(),
+            local_present: true,
+        },
+        DocumentoUi {
+            clave: "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Aceptacion/22222222_oficio_aceptacion.pdf".into(),
+            nombre: "oficio_aceptacion.pdf".into(),
+            tipo_etiqueta: "Aceptación".into(),
+            tipo_idx: 1,
+            tamano: "1.2 MB".into(),
+            fecha: "12/12/2026 11:40".into(),
+            local_present: true,
+        },
+        DocumentoUi {
+            clave: "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Movimientos/33333333_MOV_IMSS_ASC_2026".into(),
+            nombre: "MOV_IMSS_ASC_2026".into(),
+            tipo_etiqueta: "Movimientos".into(),
+            tipo_idx: 2,
+            tamano: "4.6 KB".into(),
+            fecha: "14/12/2026 16:05".into(),
+            local_present: true,
+        },
+        DocumentoUi {
+            clave: "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Prorroga/44444444_largo.pdf".into(),
+            nombre: "acuse_solicitud_prorroga_extraordinaria_construccion_etapa_dos_edificio_corporativo_norte_saltillo_coahuila.pdf".into(),
+            tipo_etiqueta: "Prórroga".into(),
+            tipo_idx: 3,
+            tamano: "512.0 KB".into(),
+            fecha: "16/12/2026 13:20".into(),
+            local_present: false,
+        },
+        DocumentoUi {
+            clave: "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Entrega/55555555_corp02_firmado.pdf".into(),
+            nombre: "corp02_firmado.pdf".into(),
+            tipo_etiqueta: "Entrega".into(),
+            tipo_idx: 4,
+            tamano: "3.4 MB".into(),
+            fecha: "20/12/2026 17:50".into(),
+            local_present: true,
+        },
+        DocumentoUi {
+            clave: "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Conclusion/66666666_oficio_conclusion.pdf".into(),
+            nombre: "oficio_conclusion.pdf".into(),
+            tipo_etiqueta: "Conclusión".into(),
+            tipo_idx: 6,
+            tamano: "890.1 KB".into(),
+            fecha: "23/12/2026 10:30".into(),
+            local_present: true,
+        },
+    ]
+}
+
+fn escena_documentos_revision(a: &AppData) {
+    preparar_documentos_base(a);
+    let docs = docs_falsos_revision();
+    a.set_doc_count_revision(docs.len() as i32);
+    a.set_doc_lista(ModelRc::new(VecModel::from(docs)));
+    a.set_doc_solo_lectura(false);
+}
+
+fn escena_documentos_vacio(a: &AppData) {
+    preparar_documentos_base(a);
+    a.set_doc_count_revision(0);
+    a.set_doc_lista(ModelRc::default());
+    a.set_doc_solo_lectura(false);
+}
+
+fn escena_documentos_quitar(a: &AppData) {
+    escena_documentos_revision(a);
+    a.set_doc_confirmar_quitar_clave(
+        "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Aceptacion/22222222_oficio_aceptacion.pdf".into(),
+    );
+    a.set_doc_confirmar_quitar_nombre("oficio_aceptacion.pdf".into());
+}
+
+fn escena_documentos_solo_lectura(a: &AppData) {
+    escena_documentos_revision(a);
+    a.set_doc_solo_lectura(true);
+    a.set_doc_dueno_nombre("Ana Patricia Ruiz Gómez".into());
 }
 
 fn preparar_movimientos_base(a: &AppData) {

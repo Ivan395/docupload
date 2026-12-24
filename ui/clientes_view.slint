@@ -791,21 +791,24 @@ export component ClientesView inherits Rectangle {
         }
 
         Rectangle {
-            width: Math.min(parent.width - 32px, 520px);
-            height: Math.min(parent.height - 32px, edit_cli_form.preferred-height);
+            width: Math.min(parent.width - 32px, 560px);
+            height: Math.min(
+                parent.height - 32px,
+                edit_cli_header.preferred-height + edit_cli_body.preferred-height + edit_cli_footer.preferred-height + 52px
+            );
             background: #ffffff;
             border-radius: 12px;
             border-width: 1px;
             border-color: #cbd5e1;
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
 
-            edit_cli_form := VerticalLayout {
+            VerticalLayout {
                 padding: 18px;
                 spacing: 8px;
-                alignment: start;
 
-                HorizontalLayout {
+                edit_cli_header := HorizontalLayout {
                     alignment: space-between;
                     Text {
                         vertical-alignment: center;
@@ -835,116 +838,270 @@ export component ClientesView inherits Rectangle {
                     }
                 }
 
-                LeyendaObligatorios { }
+                ScrollView {
+                    content-width: self.width;
+                    vertical-stretch: 1;
 
-                FormErrorBanner { }
+                    edit_cli_body := VerticalLayout {
+                        padding-right: 10px;
+                        spacing: 8px;
+                        alignment: start;
 
-                FormField {
-                    label: "Nombre de la Empresa / Comercial";
-                    campo: "nombre";
-                    required: true;
-                    LineEdit {
-                        height: 34px;
-                        text <=> AppData.edit_cliente_nombre;
-                        placeholder-text: "Ej. Gondesa o Constructora del Centro SA de CV";
-                        edited => { AppLogic.limpiar_error_campo("nombre"); }
-                    }
-                }
+                        LeyendaObligatorios { }
 
-                HorizontalLayout {
-                    spacing: 12px;
-                    FormField {
-                        horizontal-stretch: 1;
-                        label: "RFC SAT";
-                        campo: "rfc";
-                        required: true;
-                        error-vivo: AppData.edit_cliente_rfc_status == "invalid" ? AppData.edit_cliente_rfc_msg : "";
-                        ayuda: AppData.edit_cliente_rfc_status == "valid" ? AppData.edit_cliente_rfc_msg : "12 posiciones (moral) o 13 (física)";
-                        LineEdit {
-                            height: 34px;
-                            text <=> AppData.edit_cliente_rfc;
-                            placeholder-text: "RFC a 12 o 13 posiciones";
-                            edited => {
-                                AppLogic.limpiar_error_campo("rfc");
-                                AppLogic.validate_edit_cliente_input();
+                        FormErrorBanner { }
+
+                        FormField {
+                            label: "Nombre de la Empresa / Comercial";
+                            campo: "nombre";
+                            required: true;
+                            LineEdit {
+                                height: 34px;
+                                text <=> AppData.edit_cliente_nombre;
+                                placeholder-text: "Ej. Gondesa o Constructora del Centro SA de CV";
+                                edited => { AppLogic.limpiar_error_campo("nombre"); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            FormField {
+                                horizontal-stretch: 1;
+                                label: "RFC SAT";
+                                campo: "rfc";
+                                required: true;
+                                error-vivo: AppData.edit_cliente_rfc_status == "invalid" ? AppData.edit_cliente_rfc_msg : "";
+                                ayuda: AppData.edit_cliente_rfc_status == "valid" ? AppData.edit_cliente_rfc_msg : "12 posiciones (moral) o 13 (física)";
+                                LineEdit {
+                                    height: 34px;
+                                    text <=> AppData.edit_cliente_rfc;
+                                    placeholder-text: "RFC a 12 o 13 posiciones";
+                                    edited => {
+                                        AppLogic.limpiar_error_campo("rfc");
+                                        AppLogic.validate_edit_cliente_input();
+                                    }
+                                }
+                            }
+                            FormField {
+                                horizontal-stretch: 1;
+                                label: "CURP";
+                                campo: "curp";
+                                error-vivo: AppData.edit_cliente_curp_status == "invalid" ? AppData.edit_cliente_curp_msg : "";
+                                ayuda: AppData.edit_cliente_curp_status == "valid" ? AppData.edit_cliente_curp_msg : "Solo personas físicas (18 posiciones)";
+                                LineEdit {
+                                    height: 34px;
+                                    text <=> AppData.edit_cliente_curp;
+                                    placeholder-text: "CURP a 18 posiciones";
+                                    edited => {
+                                        AppLogic.limpiar_error_campo("curp");
+                                        AppLogic.validate_edit_cliente_input();
+                                    }
+                                }
+                            }
+                        }
+
+                        FormField {
+                            label: "Razón Social";
+                            campo: "razon_social";
+                            LineEdit {
+                                height: 34px;
+                                text <=> AppData.edit_cliente_razon_social;
+                                placeholder-text: "Razón Social oficial de la empresa";
+                            }
+                        }
+
+                        FormField {
+                            label: "Representante Legal (firma entregables IMSS)";
+                            campo: "representante_legal";
+                            LineEdit {
+                                height: 34px;
+                                text <=> AppData.edit_cliente_representante_legal;
+                                placeholder-text: "Nombre completo del representante legal";
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            FormField {
+                                horizontal-stretch: 1;
+                                label: "Tipo de Persona";
+                                campo: "tipo_persona";
+                                ComboBox {
+                                    height: 34px;
+                                    model: AppData.tipos_personas_combo;
+                                    current-value: AppData.edit_cliente_tipo_persona_val;
+                                    selected(val) => {
+                                        AppData.edit_cliente_tipo_persona_val = val;
+                                        AppLogic.limpiar_error_campo("tipo_persona");
+                                        AppLogic.limpiar_error_campo("rfc");
+                                        AppLogic.change_tipo_persona(val);
+                                    }
+                                }
+                            }
+                            FormField {
+                                horizontal-stretch: 1;
+                                label: "Régimen Fiscal SAT";
+                                campo: "regimen";
+                                ayuda: AppData.edit_cliente_regimen_enabled ? "" : "Elige primero el tipo de persona";
+                                ComboBox {
+                                    height: 34px;
+                                    enabled: AppData.edit_cliente_regimen_enabled;
+                                    model: AppData.regimenes_fiscales_combo;
+                                    current-value: AppData.edit_cliente_regimen_val;
+                                    selected(val) => {
+                                        AppData.edit_cliente_regimen_val = val;
+                                        AppLogic.limpiar_error_campo("regimen");
+                                    }
+                                }
+                            }
+                        }
+
+                        // Recuadro opcional de membrete del cliente
+                        Rectangle {
+                            background: #f8fafc;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #e2e8f0;
+
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+
+                                Text {
+                                    text: "Membrete (opcional)";
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    color: #1e293b;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: start;
+
+                                    Rectangle {
+                                        width: 220px;
+                                        height: 64px;
+                                        background: #ffffff;
+                                        border-radius: 6px;
+                                        border-width: 1px;
+                                        border-color: #cbd5e1;
+                                        clip: true;
+
+                                        if AppData.edit_cliente_membrete_preparando : Text {
+                                            text: "Preparando…";
+                                            font-size: 11px;
+                                            color: #64748b;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+
+                                        if !AppData.edit_cliente_membrete_preparando && AppData.edit_cliente_membrete_cargando : Text {
+                                            text: "Cargando…";
+                                            font-size: 11px;
+                                            color: #64748b;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+
+                                        if !AppData.edit_cliente_membrete_preparando && !AppData.edit_cliente_membrete_cargando && AppData.edit_cliente_membrete_tiene : Image {
+                                            x: 4px;
+                                            y: 4px;
+                                            width: parent.width - 8px;
+                                            height: parent.height - 8px;
+                                            source: AppData.edit_cliente_membrete_imagen;
+                                            image-fit: contain;
+                                        }
+
+                                        if !AppData.edit_cliente_membrete_preparando && !AppData.edit_cliente_membrete_cargando && !AppData.edit_cliente_membrete_tiene : Text {
+                                            text: "Sin membrete";
+                                            font-size: 11px;
+                                            color: #94a3b8;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 6px;
+                                        alignment: center;
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+
+                                            Button {
+                                                height: 30px;
+                                                enabled: !AppData.edit_cliente_membrete_preparando;
+                                                text: AppData.edit_cliente_membrete_tiene ? "Cambiar…" : "Elegir imagen…";
+                                                clicked => { AppLogic.edit_cliente_elegir_membrete(); }
+                                            }
+
+                                            if AppData.edit_cliente_membrete_tiene : Button {
+                                                height: 30px;
+                                                enabled: !AppData.edit_cliente_membrete_preparando;
+                                                text: "Quitar";
+                                                clicked => { AppLogic.edit_cliente_quitar_membrete(); }
+                                            }
+                                        }
+
+                                        Text {
+                                            text: "PNG, JPG o PDF, hasta 5 MB. Se usa en los escritos de Word.";
+                                            font-size: 10px;
+                                            color: #64748b;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                for aviso in AppData.edit_cliente_membrete_avisos : Rectangle {
+                                    background: #fef3c7;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: #fcd34d;
+
+                                    VerticalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        padding-top: 6px;
+                                        padding-bottom: 6px;
+
+                                        Text {
+                                            text: aviso;
+                                            font-size: 10.5px;
+                                            color: #92400e;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                if AppData.edit_cliente_membrete_error != "" : Rectangle {
+                                    background: #fef2f2;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: #fecaca;
+
+                                    VerticalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        padding-top: 6px;
+                                        padding-bottom: 6px;
+
+                                        Text {
+                                            text: AppData.edit_cliente_membrete_error;
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                            color: #b91c1c;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                    FormField {
-                        horizontal-stretch: 1;
-                        label: "CURP";
-                        campo: "curp";
-                        error-vivo: AppData.edit_cliente_curp_status == "invalid" ? AppData.edit_cliente_curp_msg : "";
-                        ayuda: AppData.edit_cliente_curp_status == "valid" ? AppData.edit_cliente_curp_msg : "Solo personas físicas (18 posiciones)";
-                        LineEdit {
-                            height: 34px;
-                            text <=> AppData.edit_cliente_curp;
-                            placeholder-text: "CURP a 18 posiciones";
-                            edited => {
-                                AppLogic.limpiar_error_campo("curp");
-                                AppLogic.validate_edit_cliente_input();
-                            }
-                        }
-                    }
                 }
 
-                FormField {
-                    label: "Razón Social";
-                    campo: "razon_social";
-                    LineEdit {
-                        height: 34px;
-                        text <=> AppData.edit_cliente_razon_social;
-                        placeholder-text: "Razón Social oficial de la empresa";
-                    }
-                }
-
-                FormField {
-                    label: "Representante Legal (firma entregables IMSS)";
-                    campo: "representante_legal";
-                    LineEdit {
-                        height: 34px;
-                        text <=> AppData.edit_cliente_representante_legal;
-                        placeholder-text: "Nombre completo del representante legal";
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 12px;
-                    FormField {
-                        horizontal-stretch: 1;
-                        label: "Tipo de Persona";
-                        campo: "tipo_persona";
-                        ComboBox {
-                            height: 34px;
-                            model: AppData.tipos_personas_combo;
-                            current-value: AppData.edit_cliente_tipo_persona_val;
-                            selected(val) => {
-                                AppData.edit_cliente_tipo_persona_val = val;
-                                AppLogic.limpiar_error_campo("tipo_persona");
-                                AppLogic.limpiar_error_campo("rfc");
-                                AppLogic.change_tipo_persona(val);
-                            }
-                        }
-                    }
-                    FormField {
-                        horizontal-stretch: 1;
-                        label: "Régimen Fiscal SAT";
-                        campo: "regimen";
-                        ayuda: AppData.edit_cliente_regimen_enabled ? "" : "Elige primero el tipo de persona";
-                        ComboBox {
-                            height: 34px;
-                            enabled: AppData.edit_cliente_regimen_enabled;
-                            model: AppData.regimenes_fiscales_combo;
-                            current-value: AppData.edit_cliente_regimen_val;
-                            selected(val) => {
-                                AppData.edit_cliente_regimen_val = val;
-                                AppLogic.limpiar_error_campo("regimen");
-                            }
-                        }
-                    }
-                }
-
-                HorizontalLayout {
+                edit_cli_footer := HorizontalLayout {
                     alignment: end;
                     spacing: 12px;
                     padding-top: 6px;

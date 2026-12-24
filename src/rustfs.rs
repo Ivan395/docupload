@@ -512,14 +512,14 @@ fn descartar_staging<C: GenericClient>(c: &mut C, b: &Boveda, prefijo: &str) -> 
 // Interfaz de la app (misma firma de siempre), con la base y la bóveda del perfil.
 // ---------------------------------------------------------------------------------------------------------------
 
-fn con_boveda<T>(f: impl FnOnce(&mut crate::db::local::PooledClient, &Boveda) -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn con_boveda<T>(f: impl FnOnce(&mut crate::db::local::PooledClient, &Boveda) -> Result<T, String>) -> Result<T, String> {
     let b = crate::db::client::boveda()?;
     let mut c = crate::db::client::create_client().map_err(|e| format!("No se pudo abrir la base local: {e}"))?;
     f(&mut c, &b.boveda)
 }
 
 /// Conexión a RustFS para bajar en el momento un archivo que aún no está en este equipo.
-fn almacen_remoto() -> Result<Box<dyn docu_local::remoto::AlmacenObjetos>, String> {
+pub(crate) fn almacen_remoto() -> Result<Box<dyn docu_local::remoto::AlmacenObjetos>, String> {
     let b = crate::db::client::boveda()?;
     let cfg = docu_local::config::leer_config_remota_perfil(&b.rutas, &b.dek)
         .map_err(|e| format!("No se pudo leer la conexión al servidor: {e}"))?;
