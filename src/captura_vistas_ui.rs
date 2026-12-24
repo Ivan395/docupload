@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 23] = [
+const ESCENAS: [Escena; 25] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -89,6 +89,8 @@ const ESCENAS: [Escena; 23] = [
     Escena { nombre: "corp02_vacio", vista: 9, preparar: escena_corp02_vacio },
     Escena { nombre: "corp02_datos", vista: 9, preparar: escena_corp02_datos },
     Escena { nombre: "corp02_errores", vista: 9, preparar: escena_corp02_errores },
+    Escena { nombre: "movimientos", vista: 9, preparar: escena_movimientos },
+    Escena { nombre: "movimientos_editar", vista: 9, preparar: escena_movimientos_editar },
     Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
     Escena { nombre: "asig_obra", vista: 7, preparar: escena_asig_obra },
@@ -492,6 +494,9 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_explorador_carpeta(false);
     a.set_papel_trabajo_mostrar(false);
     a.set_corp02_mostrar(false);
+    a.set_mov_mostrar(false);
+    a.set_mov_editar_abierto(false);
+    a.set_mov_confirmar_guardar(false);
     a.set_selected_revision_id("".into());
     a.set_show_asig_asistente(false);
     a.set_nominas_view_files(ModelRc::default());
@@ -680,6 +685,136 @@ fn escena_corp02_datos(a: &AppData) {
     preparar_corp02_base(a);
     a.set_corp02_paso(1);
     a.set_corp02_mostrar(true);
+}
+
+fn preparar_movimientos_base(a: &AppData) {
+    a.set_mov_subtitulo("EMPRESA DE PRUEBA SA DE CV · 0000/PRU/2026/0101 · 01/05/2026 AL 30/06/2026".into());
+    a.set_mov_sdi_input("350.00".into());
+    a.set_mov_guia_input("03405".into());
+    a.set_mov_ajustar(true);
+    a.set_mov_base_objetivo_str("$5,529.27".into());
+    a.set_mov_base_resultante_str("$5,529.27".into());
+    a.set_mov_diferencia_str("$0.00".into());
+    a.set_mov_cuadra(true);
+    a.set_mov_asc_count(4);
+    a.set_mov_desc_count(3);
+    a.set_mov_avisos(lista(&[
+        "HERNANDEZ LOPEZ SOFIA: el ascenso del 01/05/2026 coincide con un alta o reingreso; el salario puede ir en ese movimiento.",
+        "Revisa la separación del nombre de «DE LA CRUZ SOTO MATEO» (paterno: DE LA CRUZ, materno: SOTO, nombres: MATEO).",
+    ]));
+    a.set_mov_filas(ModelRc::new(VecModel::from(vec![
+        MovimientoFila {
+            clave: "10000000011|ASC|2026-05-01".into(),
+            nss: "10000000011".into(),
+            persona: "PEREZ GOMEZ LUIS".into(),
+            tipo: "ASC".into(),
+            fecha: "01/05/2026".into(),
+            sdi: "$350.00".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "10000000022|ASC|2026-05-01".into(),
+            nss: "10000000022".into(),
+            persona: "HERNANDEZ LOPEZ SOFIA".into(),
+            tipo: "ASC".into(),
+            fecha: "01/05/2026".into(),
+            sdi: "$350.00".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "10000000033|ASC|2026-05-04".into(),
+            nss: "10000000033".into(),
+            persona: "RAMIREZ TORRES DIEGO".into(),
+            tipo: "ASC".into(),
+            fecha: "04/05/2026".into(),
+            sdi: "$350.00".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "10000000044|ASC|2026-05-10".into(),
+            nss: "10000000044".into(),
+            persona: "DE LA CRUZ SOTO MATEO".into(),
+            tipo: "ASC".into(),
+            fecha: "10/05/2026".into(),
+            sdi: "$365.00".into(),
+            motivo: "Ajuste para cuadrar la base.".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "10000000011|DESC|2026-06-01".into(),
+            nss: "10000000011".into(),
+            persona: "PEREZ GOMEZ LUIS".into(),
+            tipo: "DESC".into(),
+            fecha: "01/06/2026".into(),
+            sdi: "$305.40".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "10000000022|DESC|2026-06-01".into(),
+            nss: "10000000022".into(),
+            persona: "HERNANDEZ LOPEZ SOFIA".into(),
+            tipo: "DESC".into(),
+            fecha: "01/06/2026".into(),
+            sdi: "$305.40".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "10000000033|DESC|2026-06-15".into(),
+            nss: "10000000033".into(),
+            persona: "RAMIREZ TORRES DIEGO".into(),
+            tipo: "DESC".into(),
+            fecha: "15/06/2026".into(),
+            sdi: "$305.40".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "10000000044|DESC|2026-06-16".into(),
+            nss: "10000000044".into(),
+            persona: "DE LA CRUZ SOTO MATEO".into(),
+            tipo: "DESC".into(),
+            fecha: "16/06/2026".into(),
+            sdi: "$305.40".into(),
+            motivo: "El 16/06/2026 empieza en obra C9000002 de la revisión 0000/PRU/2026/0102: ese movimiento sustituye al regreso.".into(),
+            incluido: false,
+        },
+    ])));
+    a.set_mov_sin_movimientos(ModelRc::new(VecModel::from(vec![
+        MovimientoSinPersona {
+            nss: "10000000055".into(),
+            persona: "MENDOZA RUIZ CLARA".into(),
+            sdi_propuesto: "$310.00".into(),
+            detalle: "SDI propuesto menor o igual al cotizado ($320.00).".into(),
+        },
+    ])));
+    a.set_mov_editar_abierto(false);
+    a.set_mov_confirmar_guardar(false);
+}
+
+fn escena_movimientos(a: &AppData) {
+    preparar_movimientos_base(a);
+    a.set_mov_mostrar(true);
+}
+
+fn escena_movimientos_editar(a: &AppData) {
+    preparar_movimientos_base(a);
+    a.set_mov_editar_nss("10000000044".into());
+    a.set_mov_editar_paterno("DE LA CRUZ".into());
+    a.set_mov_editar_materno("SOTO".into());
+    a.set_mov_editar_nombres("".into());
+    a.set_mov_editar_sdi_propio("365.00".into());
+    a.set_mov_editar_abierto(true);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar("mov_edit_nombres", "Los nombres son obligatorios.");
+    a.set_form_errors(crate::form_errors::modelo(&e));
+    a.set_form_error_titulo("Revisa los datos de la persona".into());
+    a.set_form_error_general(e.resumen().into());
+    a.set_mov_mostrar(true);
 }
 
 /// Pestaña "Asignación por obra" con una obra elegida: las columnas deben quedar bajo su encabezado.

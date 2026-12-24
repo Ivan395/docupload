@@ -368,6 +368,22 @@ struct MilestoneBadgeDef {
     _border: &'static str,
 }
 
+/// Etiqueta legible de una revisión para las celdas del calendario.
+/// Si el folio tiene 3 o más «/», devuelve el último segmento; si no, el folio completo;
+/// sin folio o con «S/F», devuelve el nombre completo.
+pub fn etiqueta_revision(folio: &str, nombre: &str) -> String {
+    let f = folio.trim();
+    if f.is_empty() || f.eq_ignore_ascii_case("S/F") {
+        return nombre.trim().to_string();
+    }
+    if f.matches('/').count() >= 3 {
+        if let Some(ultimo) = f.rsplit('/').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return ultimo.to_string();
+        }
+    }
+    f.to_string()
+}
+
 pub fn generate_month_cells(
     year: i32,
     month: u32,
@@ -514,11 +530,7 @@ pub fn generate_month_cells(
         } else {
             // All revisions: show badges for all milestones across revisions
             for r in revisions {
-                let fol = if r.folio.is_empty() || r.folio == "S/F" {
-                    r.nombre.chars().take(8).collect::<String>()
-                } else {
-                    r.folio.chars().take(8).collect::<String>()
-                };
+                let fol = etiqueta_revision(&r.folio, &r.nombre);
 
                 if r.fecha_entrega_imss == Some(cur_date) {
                     badges.push(MilestoneBadgeDef {
@@ -979,5 +991,17 @@ mod tests {
         // Cell for today (30/09/2026): cell index 1 + 29 = 30
         assert_eq!(cells[30].day_number, 30);
         assert!(cells[30].is_today);
+    }
+
+    #[test]
+    fn test_etiqueta_revision() {
+        assert_eq!(etiqueta_revision("0000/CCE/2026/0123S", "REVISION UNO"), "0123S");
+        assert_eq!(etiqueta_revision("0000/CCE/2026/0123S/", "REVISION UNO"), "0000/CCE/2026/0123S/");
+        assert_eq!(etiqueta_revision("FOLIO-2026/01", "REVISION DOS"), "FOLIO-2026/01");
+        assert_eq!(etiqueta_revision("0000/CCE/0123S", "REVISION DOS"), "0000/CCE/0123S");
+        assert_eq!(etiqueta_revision("", "Obra Norte 2026"), "Obra Norte 2026");
+        assert_eq!(etiqueta_revision("   ", "Obra Norte 2026"), "Obra Norte 2026");
+        assert_eq!(etiqueta_revision("S/F", "Obra Sur 2026"), "Obra Sur 2026");
+        assert_eq!(etiqueta_revision("s/f", "Obra Sur 2026"), "Obra Sur 2026");
     }
 }

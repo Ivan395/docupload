@@ -4,7 +4,7 @@
 //! elegida, recalcula en vivo al editar el SDI propuesto o el factor de integración y exporta
 //! el libro Excel con fórmulas vivas fuera del hilo de la interfaz.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -42,6 +42,7 @@ struct PapelTrabajoSessionState {
     percepciones_por_nomina: HashMap<Uuid, Vec<f64>>,
     sdi_input: String,
     factor_input: String,
+    sdi_por_persona: BTreeMap<String, String>,
 }
 
 /// Datos cargados desde la BD en el hilo de trabajo al abrir el modal.
@@ -57,18 +58,39 @@ struct DatosPapelTrabajoDb {
 }
 
 fn persistir_sdi_factor(pool: &DbPool, id_rev: Uuid, sdi: &str, factor: &str) {
-    let datos = PapelSdiGuardado {
-        sdi_input: sdi.trim().to_string(),
-        factor_input: factor.trim().to_string(),
-    };
     match pool.get() {
         Ok(mut client) => {
+            let mut datos = corp02_datos::leer_papel_sdi(&mut client, id_rev)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            datos.sdi_input = sdi.trim().to_string();
+            datos.factor_input = factor.trim().to_string();
             if let Err(e) = corp02_datos::guardar_papel_sdi(&mut client, id_rev, &datos) {
                 log::warn!("Papel de trabajo: no se pudo recordar SDI/factor: {e}");
             }
         }
         Err(e) => log::warn!("Papel de trabajo: sin conexión para recordar SDI/factor: {e}"),
     }
+}
+
+/// Interpreta el mapa guardado NSS → SDI usando [`parsear_sdi_propuesto`], ignorando vacíos, ceros o inválidos.
+pub fn parsear_sdi_por_persona(mapa: &BTreeMap<String, String>) -> HashMap<String, f64> {
+    mapa.iter()
+        .filter_map(|(nss, texto)| {
+            let v = parsear_sdi_propuesto(texto).ok()?;
+            if v <= 0.0 {
+                return None;
+            }
+            let digitos: String = nss.chars().filter(|c| c.is_ascii_digit()).collect();
+            let clave = if digitos.len() == 11 {
+                digitos
+            } else {
+                nss.trim().to_string()
+            };
+            (!clave.is_empty()).then_some((clave, v))
+        })
+        .collect()
 }
 
 /// Parsea el campo opcional de salario diario integrado propuesto.
@@ -129,6 +151,7 @@ fn construir_subtitulo(meta: &ReporteFinalHeaderMeta) -> String {
 
 fn calcular_en_vivo(st: &PapelTrabajoSessionState) -> PapelTrabajo {
     let sdi = parsear_sdi_propuesto(&st.sdi_input).unwrap_or(0.0);
+    let sdi_por_persona = parsear_sdi_por_persona(&st.sdi_por_persona);
     let factor = parsear_factor_integracion(&st.factor_input).unwrap_or(FACTOR_INTEGRACION_MINIMO);
     papel_trabajo::calcular(
         &st.liquidaciones,
@@ -136,6 +159,7 @@ fn calcular_en_vivo(st: &PapelTrabajoSessionState) -> PapelTrabajo {
         &st.percepcion_headers,
         &st.percepciones_por_nomina,
         sdi,
+        &sdi_por_persona,
         factor,
     )
 }
@@ -154,7 +178,7 @@ fn avisos_de_captura(sdi: &str, factor: &str) -> Vec<String> {
     avisos
 }
 
-fn publicar_resumen_ui(ui: &MainWindow, p: &PapelTrabajo) {
+fn publicar_resumen_ui(ui: &MainWindow, p: &PapelTrabajo, personas_sdi_propio: usize) {
     let d = ui.global::<AppData>();
     d.set_papel_trabajo_dias_cedula_str(p.dias_cedula.to_string().into());
     d.set_papel_trabajo_dias_nomina_str(fmt_dias(p.dias_nomina).into());
@@ -169,6 +193,13 @@ fn publicar_resumen_ui(ui: &MainWindow, p: &PapelTrabajo) {
         .unwrap_or_else(|| "-".to_string());
     d.set_papel_trabajo_sdi_necesario_str(sdi_nec.into());
     d.set_papel_trabajo_otras_percepciones_str(fmt_money(p.otras_percepciones).into());
+
+    let aviso_propio = match personas_sdi_propio {
+        0 => String::new(),
+        1 => "1 persona tiene un salario propuesto propio (se edita en Movimientos ASC/DESC).".to_string(),
+        n => format!("{n} personas tienen un salario propuesto propio (se edita en Movimientos ASC/DESC)."),
+    };
+    d.set_papel_trabajo_aviso_sdi_propio(aviso_propio.into());
 
     let captura = avisos_de_captura(&d.get_papel_trabajo_sdi_input(), &d.get_papel_trabajo_factor_input());
     let avisos: Vec<SharedString> = captura.into_iter().chain(p.avisos()).map(Into::into).collect();
@@ -253,13 +284,18 @@ pub fn wire_papel_trabajo_callbacks(
                         .as_ref()
                         .map(|g| g.sdi_input.clone())
                         .unwrap_or_default();
+                    let sdi_por_persona_init = datos
+                        .sdi_guardado
+                        .as_ref()
+                        .map(|g| g.sdi_por_persona.clone())
+                        .unwrap_or_default();
                     let factor_init = datos
                         .sdi_guardado
                         .as_ref()
                         .map(|g| g.factor_input.clone())
                         .filter(|f| !f.trim().is_empty())
                         .unwrap_or(factor_def);
-                    let (subtitulo, papel) = {
+                    let (subtitulo, papel, n_propios) = {
                         let Ok(mut st) = sess.lock() else { return };
                         st.id_revision = Some(datos.id_revision);
                         st.meta = datos.meta;
@@ -270,14 +306,16 @@ pub fn wire_papel_trabajo_callbacks(
                         st.percepciones_por_nomina = datos.percepciones_por_nomina;
                         st.sdi_input = sdi_init.clone();
                         st.factor_input = factor_init.clone();
-                        (construir_subtitulo(&st.meta), calcular_en_vivo(&st))
+                        st.sdi_por_persona = sdi_por_persona_init;
+                        let n_propios = parsear_sdi_por_persona(&st.sdi_por_persona).len();
+                        (construir_subtitulo(&st.meta), calcular_en_vivo(&st), n_propios)
                     };
                     form_errors::limpiar(win);
                     let d = win.global::<AppData>();
                     d.set_papel_trabajo_subtitulo(subtitulo.into());
                     d.set_papel_trabajo_sdi_input(sdi_init.into());
                     d.set_papel_trabajo_factor_input(factor_init.into());
-                    publicar_resumen_ui(win, &papel);
+                    publicar_resumen_ui(win, &papel, n_propios);
                     d.set_papel_trabajo_mostrar(true);
                 }
                 Err(e) => {
@@ -309,13 +347,13 @@ pub fn wire_papel_trabajo_callbacks(
     let sess_sdi = session.clone();
     app_logic.on_papel_trabajo_cambiar_sdi(move |txt| {
         let Some(win) = ui_weak_sdi.upgrade() else { return };
-        let papel = {
+        let (papel, n_propios) = {
             let Ok(mut st) = sess_sdi.lock() else { return };
             st.sdi_input = txt.to_string();
-            calcular_en_vivo(&st)
+            (calcular_en_vivo(&st), parsear_sdi_por_persona(&st.sdi_por_persona).len())
         };
         win.global::<AppData>().set_papel_trabajo_sdi_input(txt);
-        publicar_resumen_ui(&win, &papel);
+        publicar_resumen_ui(&win, &papel, n_propios);
     });
 
     // Cambio en factor de integración: recalcula al escribir
@@ -323,13 +361,13 @@ pub fn wire_papel_trabajo_callbacks(
     let sess_fac = session.clone();
     app_logic.on_papel_trabajo_cambiar_factor(move |txt| {
         let Some(win) = ui_weak_fac.upgrade() else { return };
-        let papel = {
+        let (papel, n_propios) = {
             let Ok(mut st) = sess_fac.lock() else { return };
             st.factor_input = txt.to_string();
-            calcular_en_vivo(&st)
+            (calcular_en_vivo(&st), parsear_sdi_por_persona(&st.sdi_por_persona).len())
         };
         win.global::<AppData>().set_papel_trabajo_factor_input(txt);
-        publicar_resumen_ui(&win, &papel);
+        publicar_resumen_ui(&win, &papel, n_propios);
     });
 
     // Exportar Excel: valida con form_errors, genera el archivo en segundo plano y guarda con guardar_como
@@ -362,12 +400,14 @@ pub fn wire_papel_trabajo_callbacks(
             }
             form_errors::limpiar(&win);
 
+            let sdi_por_persona = parsear_sdi_por_persona(&st.sdi_por_persona);
             let papel = papel_trabajo::calcular(
                 &st.liquidaciones,
                 &st.nominas,
                 &st.percepcion_headers,
                 &st.percepciones_por_nomina,
                 sdi,
+                &sdi_por_persona,
                 factor,
             );
             let output_dir = temporales::subdir("reportes");
