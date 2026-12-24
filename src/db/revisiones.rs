@@ -89,6 +89,96 @@ pub fn entrega_vencida(fecha_maxima: Option<NaiveDate>, hoy: NaiveDate) -> bool 
     fecha_maxima.is_some_and(|f| hoy > f)
 }
 
+/// Límite real de entrega de la revisión: si pidió prórroga, está aprobada y hay fecha con
+/// prórroga, devuelve la mayor entre `fecha_maxima` y `fecha_entrega_con_prorroga`; en otro
+/// caso devuelve `fecha_maxima`.
+pub fn limite_entrega_revision(
+    fecha_maxima: Option<NaiveDate>,
+    pidio_prorroga: bool,
+    fecha_aprobacion_prorroga: Option<NaiveDate>,
+    fecha_entrega_con_prorroga: Option<NaiveDate>,
+) -> Option<NaiveDate> {
+    if pidio_prorroga && fecha_aprobacion_prorroga.is_some() {
+        if let Some(con_prorroga) = fecha_entrega_con_prorroga {
+            return Some(match fecha_maxima {
+                Some(max) => max.max(con_prorroga),
+                None => con_prorroga,
+            });
+        }
+    }
+    fecha_maxima
+}
+
+/// Estado del cumplimiento del plazo máximo de entrega de la revisión.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EstadoEntregaRevision {
+    /// Sin entregar y todavía en plazo (o sin fecha máxima).
+    EnPlazo,
+    /// Sin entregar, ya pasó el plazo de 40 días y sigue dentro de la prórroga aprobada.
+    EnProrroga,
+    /// Sin entregar y la fecha límite (o prórroga aprobada) ya pasó.
+    Vencida,
+    /// Entregada en o antes de la fecha máxima (o sin fecha máxima registrada).
+    EntregadaEnPlazo,
+    /// Entregada después del plazo de 40 días pero dentro de la prórroga aprobada.
+    EntregadaConProrroga,
+    /// Entregada después de la fecha límite.
+    EntregadaFueraDePlazo,
+}
+
+impl EstadoEntregaRevision {
+    /// true solo cuando sigue sin entregar y ya pasó la fecha límite.
+    pub fn es_vencida(self) -> bool {
+        self == Self::Vencida
+    }
+
+    /// true cuando se entregó dentro del plazo máximo o dentro de la prórroga aprobada (verde #047857).
+    pub fn es_entregada_en_plazo(self) -> bool {
+        matches!(self, Self::EntregadaEnPlazo | Self::EntregadaConProrroga)
+    }
+
+    /// Subetiqueta para mostrar en la tarjeta; cadena vacía para conservar el texto por defecto sin entregar.
+    pub fn texto_entregada(self) -> &'static str {
+        match self {
+            Self::EntregadaEnPlazo => "Entregada en plazo",
+            Self::EntregadaConProrroga => "Entregada con prórroga",
+            Self::EntregadaFueraDePlazo => "Entregada fuera de plazo",
+            Self::EnProrroga => "En prórroga",
+            Self::EnPlazo | Self::Vencida => "",
+        }
+    }
+}
+
+/// Calcula el estado de entrega de la revisión comparando contra el plazo de 40 días
+/// (`fecha_maxima`) y el `limite` real devuelto por `limite_entrega_revision`.
+pub fn estado_entrega_revision(
+    fecha_maxima: Option<NaiveDate>,
+    limite: Option<NaiveDate>,
+    fecha_entrega: Option<NaiveDate>,
+    hoy: NaiveDate,
+) -> EstadoEntregaRevision {
+    let limite_efectivo = limite.or(fecha_maxima);
+    let hay_prorroga =
+        matches!((fecha_maxima, limite_efectivo), (Some(max), Some(lim)) if lim > max);
+    match fecha_entrega {
+        Some(entrega) => match (fecha_maxima, limite_efectivo) {
+            (Some(maxima), _) if entrega <= maxima => EstadoEntregaRevision::EntregadaEnPlazo,
+            (_, Some(lim)) if entrega > lim => EstadoEntregaRevision::EntregadaFueraDePlazo,
+            (Some(_), Some(_)) if hay_prorroga => EstadoEntregaRevision::EntregadaConProrroga,
+            _ => EstadoEntregaRevision::EntregadaEnPlazo,
+        },
+        None => {
+            if entrega_vencida(limite_efectivo, hoy) {
+                EstadoEntregaRevision::Vencida
+            } else if hay_prorroga && entrega_vencida(fecha_maxima, hoy) {
+                EstadoEntregaRevision::EnProrroga
+            } else {
+                EstadoEntregaRevision::EnPlazo
+            }
+        }
+    }
+}
+
 pub fn format_date_opt(d: Option<NaiveDate>) -> String {
     match d {
         Some(date) => date.format("%d/%m/%Y").to_string(),
@@ -1019,6 +1109,139 @@ mod tests {
         assert!(entrega_vencida(Some(f), f.succ_opt().unwrap()));
         assert!(!entrega_vencida(Some(f), f.pred_opt().unwrap()));
         assert!(!entrega_vencida(None, f));
+    }
+
+    #[test]
+    fn estado_entrega_revision_entregada_y_pendiente() {
+        let max = NaiveDate::from_ymd_opt(2026, 4, 18).unwrap();
+        let antes = max.pred_opt().unwrap();
+        let despues = max.succ_opt().unwrap();
+        let muy_despues = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+
+        // Entregada antes o el mismo día: en plazo y nunca vencida, aunque hoy sea posterior.
+        for entrega in [antes, max] {
+            let est = estado_entrega_revision(Some(max), Some(max), Some(entrega), muy_despues);
+            assert_eq!(est, EstadoEntregaRevision::EntregadaEnPlazo);
+            assert!(!est.es_vencida());
+            assert!(est.es_entregada_en_plazo());
+            assert_eq!(est.texto_entregada(), "Entregada en plazo");
+        }
+
+        // Entregada después del máximo: fuera de plazo, pero no marcada como vencida pendiente.
+        let fuera = estado_entrega_revision(Some(max), Some(max), Some(despues), muy_despues);
+        assert_eq!(fuera, EstadoEntregaRevision::EntregadaFueraDePlazo);
+        assert!(!fuera.es_vencida());
+        assert!(!fuera.es_entregada_en_plazo());
+        assert_eq!(fuera.texto_entregada(), "Entregada fuera de plazo");
+
+        // Entregada sin fecha máxima: se considera entregada en plazo.
+        let sin_max = estado_entrega_revision(None, None, Some(antes), muy_despues);
+        assert_eq!(sin_max, EstadoEntregaRevision::EntregadaEnPlazo);
+        assert!(sin_max.es_entregada_en_plazo());
+        assert!(!sin_max.es_vencida());
+
+        // Sin entregar: conserva el comportamiento de entrega_vencida.
+        assert_eq!(
+            estado_entrega_revision(Some(max), Some(max), None, max),
+            EstadoEntregaRevision::EnPlazo
+        );
+        assert_eq!(
+            estado_entrega_revision(Some(max), Some(max), None, despues),
+            EstadoEntregaRevision::Vencida
+        );
+        assert!(estado_entrega_revision(Some(max), Some(max), None, despues).es_vencida());
+        assert_eq!(
+            estado_entrega_revision(None, None, None, muy_despues),
+            EstadoEntregaRevision::EnPlazo
+        );
+        assert_eq!(
+            estado_entrega_revision(Some(max), Some(max), None, despues).texto_entregada(),
+            ""
+        );
+    }
+
+    #[test]
+    fn limite_y_estado_con_prorroga_aprobada_y_sin_aprobar() {
+        let max = NaiveDate::from_ymd_opt(2026, 4, 18).unwrap();
+        let aprob = NaiveDate::from_ymd_opt(2026, 4, 10).unwrap();
+        let con_prorroga = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
+        let dia_siguiente_max = max.succ_opt().unwrap();
+        let dia_siguiente_pror = con_prorroga.succ_opt().unwrap();
+        let muy_despues = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+
+        // Prórroga pedida pero NO aprobada: sigue contando el plazo de 40 días.
+        let lim_sin_aprobar = limite_entrega_revision(Some(max), true, None, Some(con_prorroga));
+        assert_eq!(lim_sin_aprobar, Some(max));
+        assert_eq!(
+            estado_entrega_revision(Some(max), lim_sin_aprobar, Some(dia_siguiente_max), muy_despues),
+            EstadoEntregaRevision::EntregadaFueraDePlazo
+        );
+        assert_eq!(
+            estado_entrega_revision(Some(max), lim_sin_aprobar, None, dia_siguiente_max),
+            EstadoEntregaRevision::Vencida
+        );
+
+        // Prórroga aprobada con fecha menor que max: conserva la mayor (max).
+        let menor = max.pred_opt().unwrap();
+        assert_eq!(
+            limite_entrega_revision(Some(max), true, Some(aprob), Some(menor)),
+            Some(max)
+        );
+
+        // No pidió prórroga aunque haya fechas: sigue contando max.
+        assert_eq!(
+            limite_entrega_revision(Some(max), false, Some(aprob), Some(con_prorroga)),
+            Some(max)
+        );
+
+        // Prórroga aprobada sin fecha con prórroga: sigue contando max.
+        assert_eq!(
+            limite_entrega_revision(Some(max), true, Some(aprob), None),
+            Some(max)
+        );
+
+        // Prórroga aprobada válida: el límite es fecha_entrega_con_prorroga.
+        let lim = limite_entrega_revision(Some(max), true, Some(aprob), Some(con_prorroga));
+        assert_eq!(lim, Some(con_prorroga));
+
+        // Entregada antes o el mismo día del plazo de 40 días: sigue siendo "Entregada en plazo".
+        let en_40 = estado_entrega_revision(Some(max), lim, Some(max), muy_despues);
+        assert_eq!(en_40, EstadoEntregaRevision::EntregadaEnPlazo);
+        assert!(en_40.es_entregada_en_plazo());
+        assert_eq!(en_40.texto_entregada(), "Entregada en plazo");
+
+        // Entregada después de 40 días y el mismo día del límite con prórroga: "Entregada con prórroga" (verde).
+        for ent in [dia_siguiente_max, con_prorroga] {
+            let e = estado_entrega_revision(Some(max), lim, Some(ent), muy_despues);
+            assert_eq!(e, EstadoEntregaRevision::EntregadaConProrroga);
+            assert!(!e.es_vencida());
+            assert!(e.es_entregada_en_plazo());
+            assert_eq!(e.texto_entregada(), "Entregada con prórroga");
+        }
+
+        // Entregada el día siguiente al límite con prórroga: "Entregada fuera de plazo".
+        let tarde = estado_entrega_revision(Some(max), lim, Some(dia_siguiente_pror), muy_despues);
+        assert_eq!(tarde, EstadoEntregaRevision::EntregadaFueraDePlazo);
+        assert!(!tarde.es_entregada_en_plazo());
+        assert_eq!(tarde.texto_entregada(), "Entregada fuera de plazo");
+
+        // Sin entregar: el mismo día del plazo de 40 días -> EnPlazo.
+        assert_eq!(
+            estado_entrega_revision(Some(max), lim, None, max),
+            EstadoEntregaRevision::EnPlazo
+        );
+        // Sin entregar: después de 40 días y hasta el mismo día del límite con prórroga -> EnProrroga.
+        for hoy in [dia_siguiente_max, con_prorroga] {
+            let e = estado_entrega_revision(Some(max), lim, None, hoy);
+            assert_eq!(e, EstadoEntregaRevision::EnProrroga);
+            assert!(!e.es_vencida());
+            assert!(!e.es_entregada_en_plazo());
+            assert_eq!(e.texto_entregada(), "En prórroga");
+        }
+        // Sin entregar: el día siguiente al límite con prórroga -> Vencida.
+        let venc = estado_entrega_revision(Some(max), lim, None, dia_siguiente_pror);
+        assert_eq!(venc, EstadoEntregaRevision::Vencida);
+        assert!(venc.es_vencida());
     }
 
     #[test]

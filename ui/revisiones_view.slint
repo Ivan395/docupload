@@ -3,6 +3,7 @@ import { AppData, AppLogic, RevisionData } from "models.slint";
 import { DatePickerField } from "date_picker.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { RevisionesLoteModal } from "revisiones_lote_modal.slint";
+import { Corp01Modal } from "corp01_modal.slint";
 import { LineaFases, ConfirmarCambioFaseModal, HistorialFasesModal } from "fases_revision.slint";
 import { Buscador } from "common.slint";
 
@@ -739,33 +740,66 @@ export component RevisionesView inherits Rectangle {
                                 }
                             }
 
-                            // Botón Historial de fases a la derecha
-                            Rectangle {
-                                height: 30px;
+                            // Acciones a la derecha: Solicitud CORP-01 e Historial de fases
+                            HorizontalLayout {
+                                spacing: 8px;
                                 cross-axis-self-alignment: center;
-                                border-radius: 6px;
-                                background: btn_hist_fases.has-hover ? #e0e7ff : #f8fafc;
-                                border-width: 1px;
-                                border-color: #cbd5e1;
 
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    spacing: 6px;
-                                    alignment: center;
-                                    Text { text: "🕒"; font-size: 12px; vertical-alignment: center; }
-                                    Text {
-                                        text: "Historial de fases";
-                                        font-size: 11.5px;
-                                        font-weight: 700;
-                                        color: #1e3a8a;
-                                        vertical-alignment: center;
+                                Rectangle {
+                                    height: 30px;
+                                    cross-axis-self-alignment: center;
+                                    border-radius: 6px;
+                                    background: btn_corp01.has-hover ? #e0e7ff : #f8fafc;
+                                    border-width: 1px;
+                                    border-color: #cbd5e1;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 6px;
+                                        alignment: center;
+                                        Text {
+                                            text: "Solicitud CORP-01";
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                            color: #1e3a8a;
+                                            cross-axis-self-alignment: center;
+                                        }
+                                    }
+
+                                    btn_corp01 := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { AppLogic.corp01_abrir(rev.id); }
                                     }
                                 }
 
-                                btn_hist_fases := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { AppLogic.ver_historial_fases(rev.id); }
+                                Rectangle {
+                                    height: 30px;
+                                    cross-axis-self-alignment: center;
+                                    border-radius: 6px;
+                                    background: btn_hist_fases.has-hover ? #e0e7ff : #f8fafc;
+                                    border-width: 1px;
+                                    border-color: #cbd5e1;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 6px;
+                                        alignment: center;
+                                        Text { text: "🕒"; font-size: 12px; vertical-alignment: center; }
+                                        Text {
+                                            text: "Historial de fases";
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                            color: #1e3a8a;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    btn_hist_fases := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { AppLogic.ver_historial_fases(rev.id); }
+                                    }
                                 }
                             }
                         }
@@ -837,13 +871,18 @@ export component RevisionesView inherits Rectangle {
                                 Text { text: "Realizada patrón"; font-size: 10px; color: #94a3b8; }
                             }
 
-                            // 2. F. Máx Entrega Rev. (si ya está aprobada por el IMSS se muestra en la última columna; siempre destacada en rojo)
+                            // 2. F. Máx Entrega Rev. (si ya está aprobada por el IMSS se muestra en la última columna)
                             if !rev.aprobada_imss : VerticalLayout {
                                 horizontal-stretch: 1;
                                 spacing: 2px;
-                                Text { text: "F. Máx Entrega Rev."; font-size: 11px; font-weight: 700; color: #b91c1c; }
-                                Text { text: rev.fecha_maxima_entrega_revision; font-size: 13px; font-weight: 800; color: #b91c1c; }
-                                Text { text: rev.entrega_revision_vencida ? "Vencida" : "En plazo"; font-size: 10px; font-weight: rev.entrega_revision_vencida ? 800 : 400; color: #b91c1c; }
+                                Text { text: "F. Máx Entrega Rev."; font-size: 11px; font-weight: 700; color: rev.entrega_revision_en_tiempo ? #047857 : #b91c1c; }
+                                Text { text: rev.fecha_maxima_entrega_revision; font-size: 13px; font-weight: 800; color: rev.entrega_revision_en_tiempo ? #047857 : #b91c1c; }
+                                Text {
+                                    text: rev.entrega_revision_estado_texto != "" ? rev.entrega_revision_estado_texto : (rev.entrega_revision_vencida ? "Vencida" : "En plazo");
+                                    font-size: 10px;
+                                    font-weight: rev.entrega_revision_vencida ? 800 : (rev.entrega_revision_estado_texto != "" ? 700 : 400);
+                                    color: rev.entrega_revision_en_tiempo ? #047857 : #b91c1c;
+                                }
                             }
 
                             // 3. F. Entrega IMSS
@@ -896,9 +935,14 @@ export component RevisionesView inherits Rectangle {
                             if rev.aprobada_imss : VerticalLayout {
                                 horizontal-stretch: 1;
                                 spacing: 2px;
-                                Text { text: "F. Máx Entrega Rev."; font-size: 11px; font-weight: 700; color: #b91c1c; }
-                                Text { text: rev.fecha_maxima_entrega_revision; font-size: 13px; font-weight: 800; color: #b91c1c; }
-                                Text { text: rev.entrega_revision_vencida ? "Vencida" : "Término legal"; font-size: 10px; font-weight: rev.entrega_revision_vencida ? 800 : 400; color: #b91c1c; }
+                                Text { text: "F. Máx Entrega Rev."; font-size: 11px; font-weight: 700; color: rev.entrega_revision_en_tiempo ? #047857 : #b91c1c; }
+                                Text { text: rev.fecha_maxima_entrega_revision; font-size: 13px; font-weight: 800; color: rev.entrega_revision_en_tiempo ? #047857 : #b91c1c; }
+                                Text {
+                                    text: rev.entrega_revision_estado_texto != "" ? rev.entrega_revision_estado_texto : (rev.entrega_revision_vencida ? "Vencida" : "Término legal");
+                                    font-size: 10px;
+                                    font-weight: rev.entrega_revision_vencida ? 800 : (rev.entrega_revision_estado_texto != "" ? 700 : 400);
+                                    color: rev.entrega_revision_en_tiempo ? #047857 : #b91c1c;
+                                }
                             }
                         }
 
@@ -2329,6 +2373,9 @@ export component RevisionesView inherits Rectangle {
 
     // Alta masiva de revisiones (ADD-03)
     if AppData.show_revisiones_lote_modal : RevisionesLoteModal { }
+
+    // Solicitud CORP-01 (solo hoja 1 sobre el PDF oficial del IMSS)
+    if AppData.corp01_mostrar : Corp01Modal { }
 
     // Modales de fases de la revisión (confirmación e historial)
     if AppData.show_confirmar_fase_modal : ConfirmarCambioFaseModal {

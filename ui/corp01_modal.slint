@@ -1,0 +1,992 @@
+// Modal de «Solicitud CORP-01» (solo hoja 1): pestaña 1 captura los datos sobre la
+// plantilla oficial del IMSS; pestaña 2 muestra la vista previa real del PDF generado.
+import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
+import { AppData, AppLogic } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+import { FormField, FormErrorBanner } from "form_field.slint";
+import { DatePickerField } from "date_picker.slint";
+
+component DatoSoloLectura inherits Rectangle {
+    min-width: 0px;
+    in property <string> etiqueta;
+    in property <string> valor;
+
+    background: #f1f5f9;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: #e2e8f0;
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 2px;
+
+        Text {
+            text: root.etiqueta;
+            font-size: 9.5px;
+            font-weight: 700;
+            color: #64748b;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.valor != "" ? root.valor : "—";
+            font-size: 11.5px;
+            font-weight: 600;
+            color: #0f172a;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component PasoBoton inherits Rectangle {
+    in property <string> texto;
+    in property <bool> activo: false;
+    callback clicked();
+
+    height: 34px;
+    border-radius: 6px;
+    background: root.activo ? #1e3a8a : (ta.has-hover ? #e2e8f0 : #f1f5f9);
+    border-width: 1px;
+    border-color: root.activo ? #1e3a8a : #cbd5e1;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+
+        Text {
+            text: root.texto;
+            font-size: 12px;
+            font-weight: 700;
+            color: root.activo ? #ffffff : #334155;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Corp01Modal inherits ModalOverlay {
+    ancho-max: 1080px;
+    alto-contenido: 1100px;
+    cerrar-con-fondo: false;
+
+    init => {
+        scope.focus();
+    }
+
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AppLogic.corp01_cerrar();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            // Encabezado
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Text {
+                        text: "Solicitud CORP-01";
+                        font-size: 17px;
+                        font-weight: 800;
+                        color: #0f172a;
+                        wrap: word-wrap;
+                    }
+                    if AppData.corp01_subtitulo != "" : Text {
+                        text: AppData.corp01_subtitulo;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #64748b;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: close_c01.has-hover ? #fee2e2 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+
+                    Text {
+                        text: "✕";
+                        font-size: 14px;
+                        font-weight: 800;
+                        color: #b91c1c;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close_c01 := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.corp01_cerrar(); }
+                    }
+                }
+            }
+
+            // Pestañas
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                PasoBoton {
+                    texto: "1. Datos";
+                    activo: AppData.corp01_paso == 0;
+                    clicked => { AppData.corp01_paso = 0; }
+                }
+                PasoBoton {
+                    texto: "2. Vista previa";
+                    activo: AppData.corp01_paso == 1;
+                    clicked => { AppLogic.corp01_generar_vista_previa(); }
+                }
+            }
+
+            FormErrorBanner { }
+
+            // ═══ PESTAÑA 1: Datos ═══
+            if AppData.corp01_paso == 0 : ScrollView {
+                content-width: self.width;
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    padding-right: 12px;
+                    padding-bottom: 8px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "Razón social, registro patronal, RFC, CURP, subdelegación, periodo y representante se corrigen en su catálogo.";
+                        font-size: 11.5px;
+                        color: #64748b;
+                        wrap: word-wrap;
+                    }
+
+                    // Avisos (no bloquean)
+                    if AppData.corp01_avisos.length > 0 : Rectangle {
+                        background: #fef3c7;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #fcd34d;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 4px;
+
+                            Text {
+                                text: "Avisos";
+                                font-size: 12px;
+                                font-weight: 800;
+                                color: #92400e;
+                                wrap: word-wrap;
+                            }
+                            for aviso in AppData.corp01_avisos : Text {
+                                text: "• " + aviso;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: #92400e;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Identificación de solo lectura
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            DatoSoloLectura { horizontal-stretch: 2; etiqueta: "Razón social"; valor: AppData.corp01_razon_social; }
+                            DatoSoloLectura { horizontal-stretch: 1; etiqueta: "Registro patronal"; valor: AppData.corp01_registro; }
+                            DatoSoloLectura { horizontal-stretch: 1; etiqueta: "Subdelegación"; valor: AppData.corp01_subdelegacion; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            DatoSoloLectura { horizontal-stretch: 1; etiqueta: "RFC"; valor: AppData.corp01_rfc; }
+                            DatoSoloLectura { horizontal-stretch: 1.2; etiqueta: "CURP"; valor: AppData.corp01_curp; }
+                            DatoSoloLectura { horizontal-stretch: 1.2; etiqueta: "Periodo"; valor: AppData.corp01_periodo; }
+                        }
+                        DatoSoloLectura { etiqueta: "Representante legal"; valor: AppData.corp01_representante; }
+                    }
+
+                    // Folio opcional
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            FormField {
+                                label: "Folio";
+                                campo: "corp01_folio";
+                                ayuda: "Déjalo vacío: lo asigna el IMSS después de recibir la solicitud";
+                                LineEdit {
+                                    height: 34px;
+                                    text: AppData.corp01_folio;
+                                    edited(v) => {
+                                        AppData.corp01_folio = v;
+                                        AppLogic.corp01_refrescar_avisos();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Domicilio fiscal, contacto y subdelegación fiscal
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            Text {
+                                text: "Domicilio fiscal y contacto";
+                                font-size: 12.5px;
+                                font-weight: 800;
+                                color: #0f172a;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Calle";
+                                    campo: "corp01_fiscal_calle";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_fiscal_calle;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_fiscal_calle"); AppData.corp01_fiscal_calle = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Colonia";
+                                    campo: "corp01_fiscal_colonia";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_fiscal_colonia;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_fiscal_colonia"); AppData.corp01_fiscal_colonia = v; }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Núm. ext.";
+                                    campo: "corp01_fiscal_num_ext";
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_fiscal_num_ext;
+                                        edited(v) => { AppData.corp01_fiscal_num_ext = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Núm. int.";
+                                    campo: "corp01_fiscal_num_int";
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_fiscal_num_int;
+                                        edited(v) => { AppData.corp01_fiscal_num_int = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "C.P.";
+                                    campo: "corp01_fiscal_cp";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_fiscal_cp;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_fiscal_cp"); AppData.corp01_fiscal_cp = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Municipio";
+                                    campo: "corp01_fiscal_municipio";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_fiscal_municipio;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_fiscal_municipio"); AppData.corp01_fiscal_municipio = v; }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Localidad";
+                                    campo: "corp01_fiscal_localidad";
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_fiscal_localidad;
+                                        edited(v) => { AppData.corp01_fiscal_localidad = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Entidad";
+                                    campo: "corp01_fiscal_entidad";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_fiscal_entidad;
+                                        edited(v) => {
+                                            AppLogic.limpiar_error_campo("corp01_fiscal_entidad");
+                                            AppData.corp01_fiscal_entidad = v;
+                                            AppLogic.corp01_refrescar_avisos();
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    cross-axis-self-alignment: start;
+                                    label: "Teléfono";
+                                    campo: "corp01_telefono";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_telefono;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_telefono"); AppData.corp01_telefono = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1.8;
+                                    cross-axis-self-alignment: start;
+                                    label: "Correo electrónico";
+                                    campo: "corp01_correo";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_correo;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_correo"); AppData.corp01_correo = v; }
+                                    }
+                                }
+                                if AppData.corp01_telefono != AppData.corp01_despacho_telefono || AppData.corp01_correo != AppData.corp01_despacho_correo : Rectangle {
+                                    height: 34px;
+                                    cross-axis-self-alignment: center;
+                                    border-radius: 6px;
+                                    background: btn_c01_todos.has-hover ? #eff6ff : transparent;
+                                    border-width: 1px;
+                                    border-color: btn_c01_todos.has-hover ? #bfdbfe : transparent;
+                                    min-width: self.preferred-width;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        alignment: center;
+                                        Text {
+                                            text: "Usar en todos los registros";
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                            color: #1d4ed8;
+                                            cross-axis-self-alignment: center;
+                                        }
+                                    }
+                                    btn_c01_todos := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { AppLogic.corp01_usar_contacto_en_todos(); }
+                                    }
+                                }
+                            }
+
+                            FormField {
+                                label: "Subdelegación del domicilio fiscal (casilla 10)";
+                                campo: "corp01_subdelegacion_fiscal";
+                                required: true;
+                                LineEdit {
+                                    height: 34px;
+                                    text: AppData.corp01_subdelegacion_fiscal;
+                                    edited(v) => {
+                                        AppLogic.limpiar_error_campo("corp01_subdelegacion_fiscal");
+                                        AppData.corp01_subdelegacion_fiscal = v;
+                                        AppLogic.corp01_refrescar_avisos();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Tipo de corrección, fecha del oficio, trabajadores, lugar y fecha
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            Text {
+                                text: "Tipo de corrección y presentación";
+                                font-size: 12.5px;
+                                font-weight: 800;
+                                color: #0f172a;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+
+                                FormField {
+                                    cross-axis-self-alignment: start;
+                                    label: "Tipo de corrección";
+                                    required: true;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        PasoBoton {
+                                            texto: "Espontánea";
+                                            activo: AppData.corp01_espontanea;
+                                            clicked => {
+                                                AppData.corp01_espontanea = true;
+                                                AppLogic.limpiar_error_campo("corp01_fecha_oficio");
+                                            }
+                                        }
+                                        PasoBoton {
+                                            texto: "Por invitación";
+                                            activo: !AppData.corp01_espontanea;
+                                            clicked => { AppData.corp01_espontanea = false; }
+                                        }
+                                    }
+                                }
+
+                                if !AppData.corp01_espontanea : FormField {
+                                    horizontal-stretch: 1.2;
+                                    cross-axis-self-alignment: start;
+                                    label: "Fecha de recepción del oficio";
+                                    campo: "corp01_fecha_oficio";
+                                    required: true;
+                                    DatePickerField {
+                                        date-val <=> AppData.corp01_fecha_oficio;
+                                        changed date-val => { AppLogic.limpiar_error_campo("corp01_fecha_oficio"); }
+                                        placeholder-text: "DD/MM/YYYY";
+                                        enabled: true;
+                                    }
+                                }
+
+                                FormField {
+                                    horizontal-stretch: 0.8;
+                                    cross-axis-self-alignment: start;
+                                    label: "Trabajadores";
+                                    campo: "corp01_trabajadores";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_trabajadores;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_trabajadores"); AppData.corp01_trabajadores = v; }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+
+                                FormField {
+                                    horizontal-stretch: 1.6;
+                                    cross-axis-self-alignment: start;
+                                    label: "Lugar";
+                                    campo: "corp01_lugar";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        placeholder-text: "Ej. SALTILLO, COAHUILA";
+                                        text: AppData.corp01_lugar;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_lugar"); AppData.corp01_lugar = v; }
+                                    }
+                                }
+
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    cross-axis-self-alignment: start;
+                                    label: "Fecha de la solicitud";
+                                    campo: "corp01_fecha";
+                                    required: true;
+                                    DatePickerField {
+                                        date-val <=> AppData.corp01_fecha;
+                                        changed date-val => {
+                                            AppLogic.limpiar_error_campo("corp01_fecha");
+                                            AppLogic.limpiar_error_campo("corp01_fecha_oficio");
+                                        }
+                                        placeholder-text: "DD/MM/YYYY";
+                                        enabled: true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Domicilio del centro de trabajo
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+
+                                Text {
+                                    text: "Centro de trabajo";
+                                    font-size: 12.5px;
+                                    font-weight: 800;
+                                    color: #0f172a;
+                                    cross-axis-self-alignment: center;
+                                    wrap: word-wrap;
+                                }
+
+                                if AppData.corp01_obras_opciones.length > 0 : HorizontalLayout {
+                                    spacing: 6px;
+                                    cross-axis-self-alignment: center;
+                                    Text {
+                                        text: "Obra:";
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: #475569;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    ComboBox {
+                                        width: 280px;
+                                        height: 30px;
+                                        cross-axis-self-alignment: center;
+                                        model: AppData.corp01_obras_opciones;
+                                        current-index <=> AppData.corp01_obra_idx;
+                                        selected(_) => { AppLogic.corp01_seleccionar_obra(self.current-index); }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Calle";
+                                    campo: "corp01_centro_calle";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_centro_calle;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_centro_calle"); AppData.corp01_centro_calle = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Colonia";
+                                    campo: "corp01_centro_colonia";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_centro_colonia;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_centro_colonia"); AppData.corp01_centro_colonia = v; }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Núm. ext.";
+                                    campo: "corp01_centro_num_ext";
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_centro_num_ext;
+                                        edited(v) => { AppData.corp01_centro_num_ext = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Núm. int.";
+                                    campo: "corp01_centro_num_int";
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_centro_num_int;
+                                        edited(v) => { AppData.corp01_centro_num_int = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "C.P.";
+                                    campo: "corp01_centro_cp";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_centro_cp;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_centro_cp"); AppData.corp01_centro_cp = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Municipio";
+                                    campo: "corp01_centro_municipio";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_centro_municipio;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_centro_municipio"); AppData.corp01_centro_municipio = v; }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Localidad";
+                                    campo: "corp01_centro_localidad";
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_centro_localidad;
+                                        edited(v) => { AppData.corp01_centro_localidad = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Entidad";
+                                    campo: "corp01_centro_entidad";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_centro_entidad;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_centro_entidad"); AppData.corp01_centro_entidad = v; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Clasificación de riesgo de trabajo
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            Text {
+                                text: "Clasificación en el Seguro de Riesgos de Trabajo";
+                                font-size: 12.5px;
+                                font-weight: 800;
+                                color: #0f172a;
+                                wrap: word-wrap;
+                            }
+
+                            FormField {
+                                label: "Actividad";
+                                campo: "corp01_actividad";
+                                required: true;
+                                LineEdit {
+                                    height: 34px;
+                                    text: AppData.corp01_actividad;
+                                    edited(v) => { AppLogic.limpiar_error_campo("corp01_actividad"); AppData.corp01_actividad = v; }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Clase";
+                                    campo: "corp01_clase";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_clase;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_clase"); AppData.corp01_clase = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Fracción";
+                                    campo: "corp01_fraccion";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_fraccion;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_fraccion"); AppData.corp01_fraccion = v; }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Prima";
+                                    campo: "corp01_prima";
+                                    required: true;
+                                    ayuda: "Se agregará «%» al final en el PDF si no lo trae.";
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp01_prima;
+                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_prima"); AppData.corp01_prima = v; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ═══ PESTAÑA 2: Vista previa ═══
+            if AppData.corp01_paso == 1 : VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+
+                if AppData.corp01_ajustados.length > 0 : Rectangle {
+                    background: #fef3c7;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #fcd34d;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 3px;
+
+                        Text {
+                            text: "No cabe a un tamaño legible:";
+                            font-size: 12px;
+                            font-weight: 800;
+                            color: #92400e;
+                            wrap: word-wrap;
+                        }
+                        for campo in AppData.corp01_ajustados : Text {
+                            text: "• " + campo;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: #92400e;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: #e2e8f0;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+                    clip: true;
+
+                    if AppData.corp01_preview_cargando : VerticalLayout {
+                        alignment: center;
+                        padding: 24px;
+                        Text {
+                            text: "Generando vista previa de la hoja CORP-01…";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: #334155;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if !AppData.corp01_preview_cargando && AppData.corp01_preview_error != "" : VerticalLayout {
+                        alignment: center;
+                        padding: 24px;
+                        Text {
+                            text: AppData.corp01_preview_error;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: #991b1b;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if !AppData.corp01_preview_cargando && AppData.corp01_preview_error == "" && AppData.corp01_preview_ancho > 0 : prev_scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.width;
+
+                        property <length> ancho_hoja: Math.min(900px, Math.max(200px, self.width - 32px));
+                        property <float> razon: AppData.corp01_preview_alto / Math.max(1, AppData.corp01_preview_ancho);
+
+                        VerticalLayout {
+                            padding: 16px;
+                            alignment: start;
+
+                            HorizontalLayout {
+                                alignment: center;
+
+                                Rectangle {
+                                    width: prev_scroll.ancho_hoja;
+                                    height: prev_scroll.ancho_hoja * prev_scroll.razon;
+                                    background: #ffffff;
+                                    border-width: 1px;
+                                    border-color: #94a3b8;
+                                    drop-shadow-blur: 10px;
+                                    drop-shadow-color: #00000026;
+                                    drop-shadow-offset-y: 2px;
+
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: AppData.corp01_preview_imagen;
+                                        image-fit: contain;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pie siempre visible
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: btn_c01_can.has-hover ? #f1f5f9 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Cancelar";
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: #475569;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_c01_can := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.corp01_cerrar(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: btn_c01_pdf.has-hover ? #15803d : #16a34a;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Guardar PDF…";
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_c01_pdf := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.corp01_guardar_pdf(); }
+                    }
+                }
+            }
+        }
+    }
+}

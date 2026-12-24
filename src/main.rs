@@ -84,6 +84,9 @@ pub mod corp02;
 pub mod corp02_excel;
 pub mod corp02_escrito;
 mod corp02_view_logic;
+pub mod corp01;
+pub mod corp01_pdf;
+mod corp01_view_logic;
 pub mod sat;
 pub mod sua_export;
 pub mod paths;
@@ -1067,7 +1070,19 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
                 eventos,
                 r.pidio_prorroga,
             );
-            let entrega_revision_vencida = entrega_vencida(r.fecha_maxima_entrega_revision, chrono::Local::now().date_naive());
+            let limite_entrega = limite_entrega_revision(
+                r.fecha_maxima_entrega_revision,
+                r.pidio_prorroga,
+                r.fecha_aprobacion_prorroga,
+                r.fecha_entrega_con_prorroga,
+            );
+            let estado_entrega = estado_entrega_revision(
+                r.fecha_maxima_entrega_revision,
+                limite_entrega,
+                r.fecha_entrega_revision,
+                chrono::Local::now().date_naive(),
+            );
+            let entrega_revision_vencida = estado_entrega.es_vencida();
             RevisionData {
                 id: r.id.into(),
                 id_registro_patronal: r.id_registro_patronal.into(),
@@ -1092,6 +1107,8 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
                 pidio_prorroga: r.pidio_prorroga,
                 aprobada_imss: fases_ui.aprobada_imss,
                 entrega_revision_vencida,
+                entrega_revision_en_tiempo: estado_entrega.es_entregada_en_plazo(),
+                entrega_revision_estado_texto: estado_entrega.texto_entregada().into(),
                 obras_count: r.obras_count,
                 created_at_str: r.created_at.into(),
                 fases_revision: fases_ui.fases_revision,
@@ -8576,6 +8593,8 @@ fn main() -> Result<(), slint::PlatformError> {
     papel_trabajo_view_logic::wire_papel_trabajo_callbacks(&main_window, db_pool.clone());
     // 57a2. Callbacks del modal de Cuotas y CORP-02
     corp02_view_logic::wire_corp02_callbacks(&main_window, db_pool.clone());
+    // 57a2b. Callbacks del modal de Solicitud CORP-01
+    corp01_view_logic::wire_corp01_callbacks(&main_window, db_pool.clone());
     // 57a3. Callbacks del modal de Movimientos ASC/DESC
     movimientos_view_logic::wire_movimientos_callbacks(&main_window, db_pool.clone());
 

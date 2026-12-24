@@ -463,7 +463,7 @@ pub fn generate_month_cells(
                 highlight_label = "Fecha Aprobación IMSS".to_string();
             }
 
-            // 4. Fecha Máxima Entrega Revisión (Púrpura #7c3aed)
+            // 4. Fecha Máxima Entrega Revisión (Púrpura #7c3aed): se conserva al resaltar una revisión para mostrar su cronograma completo.
             if rev.fecha_maxima_entrega_revision == Some(cur_date) {
                 badges.push(MilestoneBadgeDef {
                     label: "Máx. Entrega Rev. (40d)".to_string(),
@@ -556,7 +556,10 @@ pub fn generate_month_cells(
                         _border: "#10b981",
                     });
                 }
-                if r.fecha_maxima_entrega_revision == Some(cur_date) {
+                // Si ya se entregó la revisión, su plazo máximo no se muestra como pendiente en la cuadrícula general.
+                if r.fecha_entrega_revision.is_none()
+                    && r.fecha_maxima_entrega_revision == Some(cur_date)
+                {
                     badges.push(MilestoneBadgeDef {
                         label: format!("Rev: {}", fol),
                         fg: "#6d28d9",
@@ -746,7 +749,8 @@ pub fn get_milestones_for_date(
             });
         }
 
-        if r.fecha_maxima_entrega_revision == Some(date) {
+        // Si ya se entregó la revisión, su plazo máximo no se lista como pendiente.
+        if r.fecha_entrega_revision.is_none() && r.fecha_maxima_entrega_revision == Some(date) {
             details.push(DayMilestoneDetail {
                 rev_id: r.id.clone(),
                 folio: fol.clone(),
@@ -1003,5 +1007,63 @@ mod tests {
         assert_eq!(etiqueta_revision("   ", "Obra Norte 2026"), "Obra Norte 2026");
         assert_eq!(etiqueta_revision("S/F", "Obra Sur 2026"), "Obra Sur 2026");
         assert_eq!(etiqueta_revision("s/f", "Obra Sur 2026"), "Obra Sur 2026");
+    }
+
+    #[test]
+    fn plazo_maximo_entregado_no_sale_como_pendiente_en_cuadricula() {
+        let f_max = NaiveDate::from_ymd_opt(2026, 9, 15).unwrap();
+        let f_ent = NaiveDate::from_ymd_opt(2026, 9, 10).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 9, 1).unwrap();
+
+        let rev_pendiente = CalendarRevision {
+            id: "rev-pend".to_string(),
+            nombre: "Revisión Pendiente".to_string(),
+            folio: "0000/PRU/2026/0001S".to_string(),
+            fecha_maxima_entrega_revision: Some(f_max),
+            fecha_entrega_revision: None,
+            ..Default::default()
+        };
+        let rev_entregada = CalendarRevision {
+            id: "rev-ent".to_string(),
+            nombre: "Revisión Entregada".to_string(),
+            folio: "0000/PRU/2026/0002S".to_string(),
+            fecha_maxima_entrega_revision: Some(f_max),
+            fecha_entrega_revision: Some(f_ent),
+            ..Default::default()
+        };
+
+        let revisiones = vec![rev_pendiente, rev_entregada];
+
+        // Cuadrícula general: solo aparece la pendiente en f_max; la entregada no.
+        let cells = generate_month_cells(2026, 9, today, &[], &revisiones, None);
+        let celda_max = cells
+            .iter()
+            .find(|c| c.day_number == 15 && c.is_current_month)
+            .expect("debe existir el 15/09/2026");
+        assert_eq!(celda_max.milestone_count, 1);
+        assert_eq!(celda_max.badge1_label, "Rev: 0001S");
+
+        // La fecha real de entrega de la revisión entregada sí sigue apareciendo.
+        let celda_ent = cells
+            .iter()
+            .find(|c| c.day_number == 10 && c.is_current_month)
+            .expect("debe existir el 10/09/2026");
+        assert_eq!(celda_ent.milestone_count, 1);
+        assert_eq!(celda_ent.badge1_label, "Ent.Rev: 0002S");
+
+        // Detalle del día f_max: solo incluye la pendiente.
+        let detalles = get_milestones_for_date(f_max, &revisiones);
+        assert_eq!(detalles.len(), 1);
+        assert_eq!(detalles[0].rev_id, "rev-pend");
+
+        // Al resaltar la revisión entregada: sí muestra su cronograma completo (incluyendo f_max).
+        let cells_sel = generate_month_cells(2026, 9, today, &[], &revisiones, Some("rev-ent"));
+        let celda_max_sel = cells_sel
+            .iter()
+            .find(|c| c.day_number == 15 && c.is_current_month)
+            .expect("debe existir el 15/09/2026");
+        assert_eq!(celda_max_sel.milestone_count, 1);
+        assert_eq!(celda_max_sel.badge1_label, "Máx. Entrega Rev. (40d)");
+        assert!(celda_max_sel.is_highlighted);
     }
 }
