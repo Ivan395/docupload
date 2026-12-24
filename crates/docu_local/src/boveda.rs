@@ -28,6 +28,8 @@ const MAGIA: &[u8; 4] = b"DCV2";
 pub const CATEGORIA_CEDULAS: &str = "Cedulas_de_cuotas";
 pub const CATEGORIA_NOMINAS: &str = "Nominas";
 pub const CATEGORIA_ENTREGABLES: &str = "Entregables";
+pub const CATEGORIA_DOCUMENTOS: &str = "Documentos";
+pub const CATEGORIA_MEMBRETES: &str = "Membretes";
 
 #[derive(Clone, Debug)]
 pub struct Boveda {

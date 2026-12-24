@@ -4,6 +4,7 @@ import { DatePickerField } from "date_picker.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { RevisionesLoteModal } from "revisiones_lote_modal.slint";
 import { Corp01Modal } from "corp01_modal.slint";
+import { DocumentosModal } from "documentos_modal.slint";
 import { LineaFases, ConfirmarCambioFaseModal, HistorialFasesModal } from "fases_revision.slint";
 import { Buscador } from "common.slint";
 
@@ -740,10 +741,38 @@ export component RevisionesView inherits Rectangle {
                                 }
                             }
 
-                            // Acciones a la derecha: Solicitud CORP-01 e Historial de fases
+                            // Acciones a la derecha: Documentos, Solicitud CORP-01 e Historial de fases
                             HorizontalLayout {
                                 spacing: 8px;
                                 cross-axis-self-alignment: center;
+
+                                Rectangle {
+                                    height: 30px;
+                                    cross-axis-self-alignment: center;
+                                    border-radius: 6px;
+                                    background: btn_docs_rev.has-hover ? #e0e7ff : #f8fafc;
+                                    border-width: 1px;
+                                    border-color: #cbd5e1;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 6px;
+                                        alignment: center;
+                                        Text {
+                                            text: "Documentos";
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                            color: #1e3a8a;
+                                            cross-axis-self-alignment: center;
+                                        }
+                                    }
+
+                                    btn_docs_rev := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { AppLogic.documentos_abrir(rev.id); }
+                                    }
+                                }
 
                                 Rectangle {
                                     height: 30px;
@@ -2376,6 +2405,9 @@ export component RevisionesView inherits Rectangle {
 
     // Solicitud CORP-01 (solo hoja 1 sobre el PDF oficial del IMSS)
     if AppData.corp01_mostrar : Corp01Modal { }
+
+    // Archivo de documentos por revisión y por cliente
+    if AppData.doc_mostrar : DocumentosModal { }
 
     // Modales de fases de la revisión (confirmación e historial)
     if AppData.show_confirmar_fase_modal : ConfirmarCambioFaseModal {

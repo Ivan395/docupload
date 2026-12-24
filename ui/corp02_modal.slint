@@ -1,7 +1,7 @@
 // Modal de «Cuotas y CORP-02»: paso 1 lee los PDF «RESUMEN DE DIFERENCIAS» del SUA
 // y compara la base por Guarderías contra el papel de trabajo; paso 2 captura los datos
 // del formato oficial CORP-02 y permite exportar el Excel y el escrito en Word.
-import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
+import { ScrollView, LineEdit, ComboBox, CheckBox } from "std-widgets.slint";
 import { AppData, AppLogic, Corp02MesFila } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
@@ -954,6 +954,12 @@ export component Corp02Modal inherits ModalOverlay {
                         mouse-cursor: pointer;
                         clicked => { AppLogic.corp02_cerrar(); }
                     }
+                }
+
+                if AppData.corp02_tiene_membrete : CheckBox {
+                    text: "Usar membrete del cliente";
+                    checked <=> AppData.corp02_usar_membrete;
+                    cross-axis-self-alignment: center;
                 }
 
                 Rectangle {
