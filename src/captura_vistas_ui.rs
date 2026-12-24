@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 25] = [
+const ESCENAS: [Escena; 29] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -89,7 +89,11 @@ const ESCENAS: [Escena; 25] = [
     Escena { nombre: "corp02_vacio", vista: 9, preparar: escena_corp02_vacio },
     Escena { nombre: "corp02_datos", vista: 9, preparar: escena_corp02_datos },
     Escena { nombre: "corp02_errores", vista: 9, preparar: escena_corp02_errores },
+    Escena { nombre: "corp01_datos", vista: 3, preparar: escena_corp01_datos },
+    Escena { nombre: "corp01_errores", vista: 3, preparar: escena_corp01_errores },
+    Escena { nombre: "corp01_vista_previa", vista: 3, preparar: escena_corp01_vista_previa },
     Escena { nombre: "movimientos", vista: 9, preparar: escena_movimientos },
+    Escena { nombre: "movimientos_pocos", vista: 9, preparar: escena_movimientos_pocos },
     Escena { nombre: "movimientos_editar", vista: 9, preparar: escena_movimientos_editar },
     Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
@@ -494,6 +498,7 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_explorador_carpeta(false);
     a.set_papel_trabajo_mostrar(false);
     a.set_corp02_mostrar(false);
+    a.set_corp01_mostrar(false);
     a.set_mov_mostrar(false);
     a.set_mov_editar_abierto(false);
     a.set_mov_confirmar_guardar(false);
@@ -687,6 +692,142 @@ fn escena_corp02_datos(a: &AppData) {
     a.set_corp02_mostrar(true);
 }
 
+fn datos_corp01_largo() -> crate::corp01::DatosCorp01 {
+    crate::corp01::DatosCorp01 {
+        subdelegacion: "TORREÓN".into(),
+        razon_social: "CONSTRUCTORA E INMOBILIARIA DEL NORTE DE COAHUILA SA DE CV".into(),
+        folio: "".into(),
+        registro: "A0000000101".into(),
+        curp: "".into(),
+        rfc: "CIN010101AB1".into(),
+        fiscal: crate::corp02::Domicilio {
+            calle: "PROLONGACIÓN BOULEVARD DE LOS CONSTITUYENTES ORIENTE".into(),
+            num_ext: "1260".into(),
+            num_int: "PISO 3".into(),
+            colonia: "AMPLIACIÓN RESIDENCIAL LAS PALMAS".into(),
+            municipio: "TORREÓN".into(),
+            localidad: "TORREÓN".into(),
+            entidad: "NUEVO LEÓN".into(),
+            cp: "64000".into(),
+        },
+        telefono: "8710000000".into(),
+        correo: "contacto.fiscal@ejemplo-constructora.com".into(),
+        subdelegacion_fiscal: "TORREÓN".into(),
+        espontanea: false,
+        fecha_oficio: chrono::NaiveDate::from_ymd_opt(2026, 12, 10),
+        periodo_inicio: chrono::NaiveDate::from_ymd_opt(2025, 1, 5),
+        periodo_fin: chrono::NaiveDate::from_ymd_opt(2025, 11, 13),
+        trabajadores: 14,
+        centro: crate::corp02::Domicilio {
+            calle: "CARRETERA ANTIGUA A SAN PEDRO KM 4".into(),
+            num_ext: "S/N".into(),
+            num_int: "B".into(),
+            colonia: "PARQUE INDUSTRIAL LAGUNA NORTE".into(),
+            municipio: "RAMOS ARIZPE".into(),
+            localidad: "RAMOS ARIZPE".into(),
+            entidad: "COAHUILA".into(),
+            cp: "25900".into(),
+        },
+        actividad: "EDIFICACIÓN DE VIVIENDA, NAVES INDUSTRIALES Y OBRA CIVIL EN GENERAL".into(),
+        clase: "CLASE V".into(),
+        fraccion: "412".into(),
+        prima: "7.58875".into(),
+        representante: "MARÍA JOSÉ PEÑA GÜEMES".into(),
+        lugar: "TORREÓN, COAHUILA".into(),
+        fecha: chrono::NaiveDate::from_ymd_opt(2026, 12, 23),
+    }
+}
+
+fn preparar_corp01_base(a: &AppData) {
+    let d = datos_corp01_largo();
+    a.set_corp01_subtitulo("CONSTRUCTORA E INMOBILIARIA DEL NORTE DE COAHUILA SA DE CV · 05/01/2025 AL 13/11/2025".into());
+    a.set_corp01_avisos(ModelRc::new(VecModel::from(
+        d.avisos("COAHUILA", "0503")
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<SharedString>>(),
+    )));
+    a.set_corp01_ajustados(ModelRc::default());
+    a.set_corp01_preview_cargando(false);
+    a.set_corp01_preview_error("".into());
+    a.set_corp01_razon_social(d.razon_social.into());
+    a.set_corp01_folio(d.folio.into());
+    a.set_corp01_registro(d.registro.into());
+    a.set_corp01_rfc(d.rfc.into());
+    a.set_corp01_curp(d.curp.into());
+    a.set_corp01_subdelegacion(d.subdelegacion.into());
+    a.set_corp01_periodo("05/01/2025 AL 13/11/2025".into());
+    a.set_corp01_representante(d.representante.into());
+    a.set_corp01_fiscal_calle(d.fiscal.calle.into());
+    a.set_corp01_fiscal_num_ext(d.fiscal.num_ext.into());
+    a.set_corp01_fiscal_num_int(d.fiscal.num_int.into());
+    a.set_corp01_fiscal_colonia(d.fiscal.colonia.into());
+    a.set_corp01_fiscal_municipio(d.fiscal.municipio.into());
+    a.set_corp01_fiscal_localidad(d.fiscal.localidad.into());
+    a.set_corp01_fiscal_entidad(d.fiscal.entidad.into());
+    a.set_corp01_fiscal_cp(d.fiscal.cp.into());
+    a.set_corp01_telefono(d.telefono.clone().into());
+    a.set_corp01_correo(d.correo.into());
+    a.set_corp01_despacho_telefono(d.telefono.into());
+    a.set_corp01_despacho_correo("despacho@ejemplo.com".into());
+    a.set_corp01_subdelegacion_fiscal(d.subdelegacion_fiscal.into());
+    a.set_corp01_espontanea(d.espontanea);
+    a.set_corp01_fecha_oficio("10/12/2026".into());
+    a.set_corp01_trabajadores(d.trabajadores.to_string().into());
+    a.set_corp01_obras_opciones(lista(&["OBRA-001 · EDIFICACIÓN", "OBRA-002 · URBANIZACIÓN"]));
+    a.set_corp01_obra_idx(0);
+    a.set_corp01_centro_calle(d.centro.calle.into());
+    a.set_corp01_centro_num_ext(d.centro.num_ext.into());
+    a.set_corp01_centro_num_int(d.centro.num_int.into());
+    a.set_corp01_centro_colonia(d.centro.colonia.into());
+    a.set_corp01_centro_municipio(d.centro.municipio.into());
+    a.set_corp01_centro_localidad(d.centro.localidad.into());
+    a.set_corp01_centro_entidad(d.centro.entidad.into());
+    a.set_corp01_centro_cp(d.centro.cp.into());
+    a.set_corp01_actividad(d.actividad.into());
+    a.set_corp01_clase(d.clase.into());
+    a.set_corp01_fraccion(d.fraccion.into());
+    a.set_corp01_prima(d.prima.into());
+    a.set_corp01_lugar(d.lugar.into());
+    a.set_corp01_fecha("23/12/2026".into());
+}
+
+fn escena_corp01_datos(a: &AppData) {
+    preparar_corp01_base(a);
+    a.set_corp01_paso(0);
+    a.set_corp01_mostrar(true);
+}
+
+fn escena_corp01_errores(a: &AppData) {
+    escena_corp01_datos(a);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.requerido("corp01_fiscal_colonia", "", "La colonia del domicilio fiscal");
+    e.agregar(
+        "corp01_fecha_oficio",
+        "La fecha de recepción del oficio no puede ser posterior a la fecha de la solicitud.",
+    );
+    e.requerido("corp01_prima", "", "La prima");
+    a.set_form_errors(crate::form_errors::modelo(&e));
+    a.set_form_error_titulo("Revisa los datos del formulario".into());
+    a.set_form_error_general(e.resumen().into());
+}
+
+fn escena_corp01_vista_previa(a: &AppData) {
+    preparar_corp01_base(a);
+    let datos = datos_corp01_largo();
+    let pdf = crate::corp01_pdf::generar(&datos).expect("genera PDF CORP-01");
+    let (w, h, rgba) = crate::corp01_pdf::vista_previa(&pdf.bytes, 1.5).expect("renderiza vista previa CORP-01");
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h);
+    a.set_corp01_preview_imagen(slint::Image::from_rgba8(buf));
+    a.set_corp01_preview_ancho(w as i32);
+    a.set_corp01_preview_alto(h as i32);
+    a.set_corp01_ajustados(ModelRc::new(VecModel::from(
+        pdf.ajustados.into_iter().map(Into::into).collect::<Vec<SharedString>>(),
+    )));
+    a.set_corp01_paso(1);
+    a.set_corp01_mostrar(true);
+}
+
 fn preparar_movimientos_base(a: &AppData) {
     a.set_mov_subtitulo("EMPRESA DE PRUEBA SA DE CV · 0000/PRU/2026/0101 · 01/05/2026 AL 30/06/2026".into());
     a.set_mov_sdi_input("350.00".into());
@@ -798,6 +939,76 @@ fn preparar_movimientos_base(a: &AppData) {
 
 fn escena_movimientos(a: &AppData) {
     preparar_movimientos_base(a);
+    a.set_mov_mostrar(true);
+}
+
+fn escena_movimientos_pocos(a: &AppData) {
+    a.set_mov_subtitulo("CONSTRUCTORA DE PRUEBA NORTE SA DE CV · 0000/PRU/2026/0202 · 01/07/2026 AL 31/08/2026".into());
+    a.set_mov_sdi_input("340.00".into());
+    a.set_mov_guia_input("03405".into());
+    a.set_mov_ajustar(true);
+    a.set_mov_base_objetivo_str("$2,450.00".into());
+    a.set_mov_base_resultante_str("$2,450.00".into());
+    a.set_mov_diferencia_str("$0.00".into());
+    a.set_mov_cuadra(true);
+    a.set_mov_asc_count(3);
+    a.set_mov_desc_count(2);
+    a.set_mov_avisos(lista(&[]));
+    a.set_mov_filas(ModelRc::new(VecModel::from(vec![
+        MovimientoFila {
+            clave: "20000000011|ASC|2026-07-01".into(),
+            nss: "20000000011".into(),
+            persona: "ALVAREZ CAMPOS EMILIO".into(),
+            tipo: "ASC".into(),
+            fecha: "01/07/2026".into(),
+            sdi: "$340.00".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "20000000022|ASC|2026-07-01".into(),
+            nss: "20000000022".into(),
+            persona: "NAVARRO SOLIS ELENA".into(),
+            tipo: "ASC".into(),
+            fecha: "01/07/2026".into(),
+            sdi: "$340.00".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "20000000011|DESC|2026-07-20".into(),
+            nss: "20000000011".into(),
+            persona: "ALVAREZ CAMPOS EMILIO".into(),
+            tipo: "DESC".into(),
+            fecha: "20/07/2026".into(),
+            sdi: "$305.40".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "20000000011|ASC|2026-08-03".into(),
+            nss: "20000000011".into(),
+            persona: "ALVAREZ CAMPOS EMILIO".into(),
+            tipo: "ASC".into(),
+            fecha: "03/08/2026".into(),
+            sdi: "$345.00".into(),
+            motivo: "Ajuste para cuadrar la base.".into(),
+            incluido: true,
+        },
+        MovimientoFila {
+            clave: "20000000022|DESC|2026-08-18".into(),
+            nss: "20000000022".into(),
+            persona: "NAVARRO SOLIS ELENA".into(),
+            tipo: "DESC".into(),
+            fecha: "18/08/2026".into(),
+            sdi: "$305.40".into(),
+            motivo: "".into(),
+            incluido: true,
+        },
+    ])));
+    a.set_mov_sin_movimientos(ModelRc::new(VecModel::from(Vec::<MovimientoSinPersona>::new())));
+    a.set_mov_editar_abierto(false);
+    a.set_mov_confirmar_guardar(false);
     a.set_mov_mostrar(true);
 }
 
@@ -1066,6 +1277,22 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
 
     for (i, (nombre, folio, est, est_imss, prorroga, f_aprob, per_ini, evs)) in casos.into_iter().enumerate() {
         let fases_ui = construir_fases_revision_ui(est, est_imss, &evs, prorroga);
+        let f_ent_rev_str = if fases_ui.finalizada { "15/04/2026" } else { "-- / -- / ----" };
+        let f_max_rev = crate::db::revisiones::parse_date_opt("18/04/2026");
+        let f_aprob_pror_str = if prorroga { "10/04/2026" } else { "-- / -- / ----" };
+        let f_ent_pror_str = if prorroga { "04/05/2026" } else { "-- / -- / ----" };
+        let limite_entrega = crate::db::revisiones::limite_entrega_revision(
+            f_max_rev,
+            prorroga,
+            crate::db::revisiones::parse_date_opt(f_aprob_pror_str),
+            crate::db::revisiones::parse_date_opt(f_ent_pror_str),
+        );
+        let estado_entrega = crate::db::revisiones::estado_entrega_revision(
+            f_max_rev,
+            limite_entrega,
+            crate::db::revisiones::parse_date_opt(f_ent_rev_str),
+            chrono::NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+        );
         out.push(RevisionData {
             id: format!("rev{i}").into(),
             nombre: nombre.into(),
@@ -1078,14 +1305,16 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
             fecha_maxima_aprobacion_imss: "24/02/2026".into(),
             fecha_maxima_entrega_revision: "18/04/2026".into(),
             fecha_maxima_entrega_imss: "02/06/2026".into(),
-            fecha_entrega_revision: if fases_ui.finalizada { "15/04/2026".into() } else { "-- / -- / ----".into() },
+            fecha_entrega_revision: f_ent_rev_str.into(),
             fecha_aprobacion_prorroga: if prorroga { "10/04/2026".into() } else { "-- / -- / ----".into() },
             fecha_entrega_con_prorroga: if prorroga { "04/05/2026".into() } else { "-- / -- / ----".into() },
             periodo_inicio: per_ini.into(),
             periodo_fin: "31/12/2026".into(),
             pidio_prorroga: prorroga,
             aprobada_imss: fases_ui.aprobada_imss,
-            entrega_revision_vencida: i == 1,
+            entrega_revision_vencida: i == 1 && !fases_ui.finalizada,
+            entrega_revision_en_tiempo: estado_entrega.es_entregada_en_plazo(),
+            entrega_revision_estado_texto: estado_entrega.texto_entregada().into(),
             obras_count: 3,
             fases_revision: fases_ui.fases_revision,
             fases_imss: fases_ui.fases_imss,
