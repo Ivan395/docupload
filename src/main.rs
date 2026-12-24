@@ -251,24 +251,51 @@ fn mensaje_cambio_universo(c: &crate::db::obras_ops::CambioUniverso) -> String {
     }
 }
 
+const DETALLE_PREPARANDO_BASE: &str =
+    "Se están descargando los datos. Esto puede tardar unos minutos la primera vez.";
+
+static ABRIENDO_BASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Baja `ABRIENDO_BASE` al salir del hilo de preparación, también si falla o entra en pánico.
+struct GuardAbriendoBase;
+
+impl Drop for GuardAbriendoBase {
+    fn drop(&mut self) {
+        ABRIENDO_BASE.store(false, Ordering::SeqCst);
+    }
+}
+
+fn aplicar_estado_bd(app_data: &AppData, diag: &crate::db::client::PostgresDiagnosis) {
+    let preparando = !diag.is_connected && (diag.is_preparing || ABRIENDO_BASE.load(Ordering::SeqCst));
+    app_data.set_db_connected(diag.is_connected);
+    app_data.set_db_preparando(preparando);
+    if preparando {
+        app_data.set_db_status_text("Preparando base…".into());
+        app_data.set_db_status_detail(DETALLE_PREPARANDO_BASE.into());
+    } else {
+        app_data.set_db_status_text(diag.status_text.as_str().into());
+        app_data.set_db_status_detail(diag.detail_text.as_str().into());
+    }
+}
+
 /// Abre la base local en un hilo de trabajo (la prepara si falta) y actualiza la interfaz al terminar.
 fn abrir_base_en_segundo_plano(ui_weak: slint::Weak<MainWindow>, inhabiles: Arc<RwLock<HashSet<chrono::NaiveDate>>>) {
-    static ABRIENDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if ABRIENDO.swap(true, Ordering::SeqCst) {
+    if ABRIENDO_BASE.swap(true, Ordering::SeqCst) {
         if let Some(ui) = ui_weak.upgrade() {
             show_toast_message(&ui, "La base local ya se está preparando.");
         }
         return;
     }
+    let _guard = GuardAbriendoBase;
     if let Some(ui) = ui_weak.upgrade() {
         let diag = crate::db::diagnose_postgres();
         let app_data = ui.global::<AppData>();
-        app_data.set_db_connected(diag.is_connected);
-        app_data.set_db_status_text(diag.status_text.as_str().into());
-        app_data.set_db_status_detail(diag.detail_text.as_str().into());
+        aplicar_estado_bd(&app_data, &diag);
     }
+    let ui_weak_err = ui_weak.clone();
     let lanzado = std::thread::Builder::new().name("preparar-base-local".into()).spawn(move || {
-        let resultado = (|| -> Result<crate::db::client::BasePreparada, String> {
+        let _guard = _guard;
+        let resultado = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (pool, preparada) = crate::db::client::preparar_y_abrir_global_pool(8)?;
             if let Ok(mut client) = pool.get() {
                 if let Err(e) = ensure_schema(&mut client) {
@@ -287,15 +314,16 @@ fn abrir_base_en_segundo_plano(ui_weak: slint::Weak<MainWindow>, inhabiles: Arc<
                     }
                 }
             }
-            Ok(preparada)
-        })();
+            Ok::<_, String>(preparada)
+        }))
+        .unwrap_or_else(|_| Err("Ocurrió un error inesperado al preparar la base local.".to_string()));
+        // Apagar la bandera antes de refrescar la interfaz para que nunca quede atascada en «preparando».
+        drop(_guard);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             let diag = crate::db::diagnose_postgres();
             let app_data = ui.global::<AppData>();
-            app_data.set_db_connected(diag.is_connected);
-            app_data.set_db_status_text(diag.status_text.as_str().into());
-            app_data.set_db_status_detail(diag.detail_text.as_str().into());
+            aplicar_estado_bd(&app_data, &diag);
             match resultado {
                 Ok(preparada) => {
                     if let Some(pool) = crate::db::get_global_pool() {
@@ -324,11 +352,15 @@ fn abrir_base_en_segundo_plano(ui_weak: slint::Weak<MainWindow>, inhabiles: Arc<
                 }
             }
         });
-        ABRIENDO.store(false, Ordering::SeqCst);
     });
     if let Err(e) = lanzado {
-        ABRIENDO.store(false, Ordering::SeqCst);
+        ABRIENDO_BASE.store(false, Ordering::SeqCst);
         log::warn!("No se pudo lanzar la preparación de la base local: {e}");
+        if let Some(ui) = ui_weak_err.upgrade() {
+            let diag = crate::db::diagnose_postgres();
+            let app_data = ui.global::<AppData>();
+            aplicar_estado_bd(&app_data, &diag);
+        }
     }
 }
 
@@ -767,7 +799,7 @@ fn load_clientes_ui(ui: &MainWindow, pool: &DbPool) {
         })
         .map(|c| {
             let tiene_datos = c.tiene_nominas || c.tiene_cedulas;
-            let status_label = format!("• {}", crate::db::etiqueta_datos(c.tiene_nominas, c.tiene_cedulas)).into();
+            let status_label = crate::db::etiqueta_datos(c.tiene_nominas, c.tiene_cedulas).into();
             let reg_str = if !c.regimen_fiscal_clave.is_empty() {
                 format!("{} - {}", c.regimen_fiscal_clave, c.regimen_fiscal_nombre).into()
             } else {
@@ -4334,25 +4366,34 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Diagnóstico y Estado Inicial de Base de Datos PostgreSQL
     let diag = crate::db::diagnose_postgres();
+    let va_a_preparar = crate::db::get_global_pool().is_none();
     let app_data = main_window.global::<AppData>();
-    app_data.set_db_connected(diag.is_connected);
-    app_data.set_db_status_text(diag.status_text.as_str().into());
-    app_data.set_db_status_detail(diag.detail_text.as_str().into());
-
-    if diag.is_connected {
+    if !diag.is_connected && (diag.is_preparing || va_a_preparar) {
+        app_data.set_db_connected(false);
+        app_data.set_db_preparando(true);
+        app_data.set_db_status_text("Preparando base…".into());
+        app_data.set_db_status_detail(DETALLE_PREPARANDO_BASE.into());
         crate::app_logger::log_system_info(
             "Base de Datos",
-            &format!("Base local verificada: {}", diag.detail_text),
+            "Preparando la base local en segundo plano.",
         );
     } else {
-        crate::app_logger::log_db_simple_error(
-            "sistema",
-            "diagnostico_inicial",
-            &format!("Estado: {} | Detalle: {}", diag.status_text, diag.detail_text),
-        );
+        aplicar_estado_bd(&app_data, &diag);
+        if diag.is_connected {
+            crate::app_logger::log_system_info(
+                "Base de Datos",
+                &format!("Base local verificada: {}", diag.detail_text),
+            );
+        } else {
+            crate::app_logger::log_db_simple_error(
+                "sistema",
+                "diagnostico_inicial",
+                &format!("Estado: {} | Detalle: {}", diag.status_text, diag.detail_text),
+            );
+        }
     }
 
-    if crate::db::get_global_pool().is_none() {
+    if va_a_preparar {
         abrir_base_en_segundo_plano(main_window.as_weak(), imss_inhabiles.clone());
     }
 
@@ -4399,10 +4440,13 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_weak.upgrade() {
                 let diag = crate::db::diagnose_postgres();
                 let app_data = ui.global::<AppData>();
-                app_data.set_db_connected(diag.is_connected);
-                app_data.set_db_status_text(diag.status_text.as_str().into());
-                app_data.set_db_status_detail(diag.detail_text.as_str().into());
-                show_toast_message(&ui, &format!("Estado de BD: {}", diag.detail_text));
+                aplicar_estado_bd(&app_data, &diag);
+                let detalle = if app_data.get_db_preparando() {
+                    app_data.get_db_status_detail().to_string()
+                } else {
+                    diag.detail_text
+                };
+                show_toast_message(&ui, &format!("Estado de BD: {detalle}"));
             }
         });
     }
@@ -4416,9 +4460,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Some(ui) = ui_weak.upgrade() {
                     let diag = crate::db::diagnose_postgres();
                     let app_data = ui.global::<AppData>();
-                    app_data.set_db_connected(diag.is_connected);
-                    app_data.set_db_status_text(diag.status_text.as_str().into());
-                    app_data.set_db_status_detail(diag.detail_text.as_str().into());
+                    aplicar_estado_bd(&app_data, &diag);
                 }
                 let ui_weak_hilo = ui_weak.clone();
                 let lanzado = std::thread::Builder::new().name("reintento-sincronizacion".into()).spawn(move || {
@@ -4430,9 +4472,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         if let Some(ui) = ui_weak_hilo.upgrade() {
                             let diag = crate::db::diagnose_postgres();
                             let app_data = ui.global::<AppData>();
-                            app_data.set_db_connected(diag.is_connected);
-                            app_data.set_db_status_text(diag.status_text.as_str().into());
-                            app_data.set_db_status_detail(diag.detail_text.as_str().into());
+                            aplicar_estado_bd(&app_data, &diag);
                             show_toast_message(&ui, &mensaje);
                         }
                     });

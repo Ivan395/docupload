@@ -1000,9 +1000,11 @@ mod tests {
 
     #[test]
     fn preparar_archivos_separa_errores_de_campo_y_generales() {
-        let mut st = MovimientosSessionState::default();
-        st.guia = "123".into();
-        st.sdi_input = "350.00".into();
+        let mut st = MovimientosSessionState {
+            guia: "123".into(),
+            sdi_input: "350.00".into(),
+            ..Default::default()
+        };
         match preparar_archivos(&st) {
             Err(ErrorPreparacion::Campos(errs)) => assert!(errs.tiene("mov_guia")),
             otro => panic!("esperaba error de campo, obtuve {otro:?}"),
