@@ -269,13 +269,13 @@ export component RegistrosPatronalesView inherits Rectangle {
                         }
 
                         for rp in AppData.registros_patronales_list : Rectangle {
-                            min-height: 64px;
+                            min-height: max(64px, fila.min-height);
                             border-radius: 8px;
                             background: #ffffff;
                             border-width: 1px;
                             border-color: #f1f5f9;
 
-                            HorizontalLayout {
+                            fila := HorizontalLayout {
                                 padding-left: 16px;
                                 padding-right: 16px;
                                 padding-top: 8px;
@@ -337,7 +337,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                             }
                                         }
                                         HorizontalLayout {
-                                            spacing: 6px;
+                                            alignment: start;
                                             Rectangle {
                                                 height: 18px;
                                                 cross-axis-self-alignment: center;
@@ -349,7 +349,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                                     padding-left: 5px;
                                                     padding-right: 5px;
                                                     Text {
-                                                        text: rp.has_ingested_data ? "✓ Sincronizado" : "Pendiente";
+                                                        text: rp.estado_label;
                                                         font-size: 10px;
                                                         font-weight: 700;
                                                         color: rp.has_ingested_data ? #065f46 : #92400e;
@@ -357,12 +357,12 @@ export component RegistrosPatronalesView inherits Rectangle {
                                                     }
                                                 }
                                             }
-                                            if rp.subdelegacion != "" : Text {
-                                                text: rp.subdelegacion;
-                                                font-size: 11px;
-                                                color: #64748b;
-                                                vertical-alignment: center;
-                                            }
+                                        }
+                                        if rp.subdelegacion != "" : Text {
+                                            text: rp.subdelegacion;
+                                            font-size: 11px;
+                                            color: #64748b;
+                                            overflow: elide;
                                         }
                                     }
                                 }
@@ -398,10 +398,10 @@ export component RegistrosPatronalesView inherits Rectangle {
                                             color: #0f172a;
                                         }
                                         Text {
-                                            text: rp.prima_riesgo != "" ? (rp.prima_riesgo + "%") : "0.00000%";
+                                            text: rp.prima_riesgo != "" ? (rp.prima_riesgo + "%") : "Sin prima";
                                             font-size: 12px;
                                             font-weight: 700;
-                                            color: #1d4ed8;
+                                            color: rp.prima_riesgo != "" ? #1d4ed8 : #94a3b8;
                                         }
                                     }
                                     Text {
@@ -795,7 +795,7 @@ export component RegistrosPatronalesView inherits Rectangle {
                                 FormField {
                                     label: "Prima de Riesgo RT (% Anual)";
                                     campo: "prima";
-                                    ayuda: "Número entre 0.5 y 15";
+                                    ayuda: "Mayor a 0 y hasta 15. Déjala vacía si no la tienes";
                                     LineEdit {
                                         text <=> AppData.rp_form_prima_riesgo;
                                         placeholder-text: "Ej. 5.43550";
