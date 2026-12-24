@@ -18,7 +18,7 @@ use crate::corp02::{self, DatosCorp02, Domicilio};
 use crate::corp02_escrito;
 use crate::corp02_excel;
 use crate::cuotas_diferencias::{self, CuotaMes};
-use crate::db::corp02_datos::{self, Corp02RegistroGuardado, Corp02RevisionGuardada};
+use crate::db::corp02_datos::{self, Corp02RegistroGuardado, Corp02RevisionGuardada, DespachoContacto};
 use crate::db::entregables::{fetch_reporte_header_y_periodo, formatear_periodo};
 use crate::db::nominas_reporte::{
     fetch_nominas_reporte, fetch_percepciones_por_nomina, sync_reportes_nominas_revision,
@@ -32,7 +32,9 @@ use crate::form_errors::{self, ErroresFormulario};
 use crate::nominas_view_logic::fmt_money;
 use crate::operacion_ui::ejecutar_con_avance;
 use crate::papel_trabajo::{self, FACTOR_INTEGRACION_MINIMO};
-use crate::papel_trabajo_view_logic::{parsear_factor_integracion, parsear_sdi_propuesto};
+use crate::papel_trabajo_view_logic::{
+    parsear_factor_integracion, parsear_sdi_por_persona, parsear_sdi_propuesto,
+};
 use crate::temporales;
 use crate::{AppData, AppLogic, Corp02MesFila, MainWindow};
 
@@ -63,6 +65,7 @@ struct Corp02SessionState {
     trabajadores_auto: u32,
     base_omitida: Option<f64>,
     sdi_nota: String,
+    despacho_contacto: DespachoContacto,
 }
 
 struct DatosAperturaDb {
@@ -80,6 +83,8 @@ struct DatosAperturaDb {
     sdi_nota: String,
     reg_guardado: Option<Corp02RegistroGuardado>,
     rev_guardado: Option<Corp02RevisionGuardada>,
+    despacho_guardado: Option<DespachoContacto>,
+    otros_registros: Vec<Corp02RegistroGuardado>,
 }
 
 fn fmt_dec(v: Decimal) -> String {
@@ -465,6 +470,19 @@ fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp02SessionState, datos: &DatosCo
             log::warn!("CORP-02: no se pudo recordar datos del registro patronal: {e}");
         }
     }
+    // Si aún no hay contacto del despacho guardado, se recuerda el primero que se capture.
+    let capturado = DespachoContacto {
+        telefono: datos.telefono.trim().to_string(),
+        correo: datos.correo.trim().to_string(),
+    };
+    if !capturado.esta_vacio() {
+        let actual = corp02_datos::leer_despacho_contacto(&mut client).ok().flatten();
+        if actual.map(|c| c.esta_vacio()).unwrap_or(true) {
+            if let Err(e) = corp02_datos::guardar_despacho_contacto(&mut client, &capturado) {
+                log::warn!("CORP-02: no se pudo recordar el contacto del despacho: {e}");
+            }
+        }
+    }
     if let Some(rev) = st.id_revision {
         let hoy = chrono::Local::now().date_naive();
         let guardado = Corp02RevisionGuardada {
@@ -637,19 +655,22 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     .len() as u32;
 
                 let sdi_guardado = corp02_datos::leer_papel_sdi(&mut client, id_rev).ok().flatten();
-                let (sdi_val, factor_val, sdi_nota) = match &sdi_guardado {
+                let (sdi_val, sdi_por_persona, factor_val, sdi_nota) = match &sdi_guardado {
                     Some(g) => {
                         let sdi = parsear_sdi_propuesto(&g.sdi_input).unwrap_or(0.0);
+                        let propios = parsear_sdi_por_persona(&g.sdi_por_persona);
                         let fac = parsear_factor_integracion(&g.factor_input)
                             .unwrap_or(FACTOR_INTEGRACION_MINIMO);
                         let nota = if sdi > 0.0 {
                             format!("Con SDI recordado: {}", fmt_money(sdi))
+                        } else if !propios.is_empty() {
+                            "Con SDI propuesto por persona".to_string()
                         } else {
                             "Sin aumento de SDI propuesto".to_string()
                         };
-                        (sdi, fac, nota)
+                        (sdi, propios, fac, nota)
                     }
-                    None => (0.0, FACTOR_INTEGRACION_MINIMO, NOTA_SIN_SDI.to_string()),
+                    None => (0.0, HashMap::new(), FACTOR_INTEGRACION_MINIMO, NOTA_SIN_SDI.to_string()),
                 };
 
                 // Sin papel de trabajo capturado la base saldría casi en cero y parecería un resultado válido.
@@ -666,6 +687,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         &headers,
                         &montos,
                         sdi_val,
+                        &sdi_por_persona,
                         factor_val,
                     );
                     Some(p.base_omitida)
@@ -674,6 +696,14 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 let reg_guardado = id_registro_patronal
                     .and_then(|rp| corp02_datos::leer_registro(&mut client, rp).ok().flatten());
                 let rev_guardado = corp02_datos::leer_revision(&mut client, id_rev).ok().flatten();
+                let despacho_guardado = corp02_datos::leer_despacho_contacto(&mut client).ok().flatten();
+                let clave_actual = id_registro_patronal.map(|rp| format!("corp02_registro:{rp}"));
+                let otros_registros: Vec<Corp02RegistroGuardado> = corp02_datos::leer_todos_los_registros(&mut client)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(clave, _)| clave_actual.as_deref() != Some(clave.as_str()))
+                    .map(|(_, reg)| reg)
+                    .collect();
 
                 Ok(DatosAperturaDb {
                     id_revision: id_rev,
@@ -690,6 +720,8 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     sdi_nota,
                     reg_guardado,
                     rev_guardado,
+                    despacho_guardado,
+                    otros_registros,
                 })
             },
             move |win, resultado| match resultado {
@@ -700,7 +732,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         .first()
                         .map(|o| o.ubicacion.as_str())
                         .unwrap_or("");
-                    let datos_init = armar_datos_iniciales(
+                    let mut datos_init = armar_datos_iniciales(
                         &datos_db.meta,
                         datos_db.periodo,
                         &datos_db.curp,
@@ -713,6 +745,17 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         datos_db.reg_guardado.as_ref(),
                         datos_db.rev_guardado.as_ref(),
                     );
+                    let contacto = corp02_datos::resolver_contacto(
+                        datos_db.reg_guardado.as_ref(),
+                        datos_db.despacho_guardado.as_ref(),
+                        &datos_db.otros_registros,
+                    );
+                    datos_init.telefono = contacto.telefono;
+                    datos_init.correo = contacto.correo;
+                    let despacho_actual = datos_db
+                        .despacho_guardado
+                        .unwrap_or_default()
+                        .recortado();
                     let cuotas_init = datos_db
                         .rev_guardado
                         .as_ref()
@@ -737,6 +780,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     st.trabajadores_auto = datos_db.trabajadores_auto;
                     st.base_omitida = datos_db.base_omitida;
                     st.sdi_nota = datos_db.sdi_nota;
+                    st.despacho_contacto = despacho_actual.clone();
 
                     form_errors::limpiar(win);
                     let d = win.global::<AppData>();
@@ -744,6 +788,8 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     d.set_corp02_paso(0);
                     d.set_corp02_obras_opciones(ModelRc::new(VecModel::from(obras_opciones)));
                     d.set_corp02_obra_idx(0);
+                    d.set_corp02_despacho_telefono(despacho_actual.telefono.into());
+                    d.set_corp02_despacho_correo(despacho_actual.correo.into());
                     publicar_paso1_ui(win, &st, true);
                     publicar_datos_ui(win, &datos_init, &st.meta, st.periodo);
                     d.set_corp02_mostrar(true);
@@ -751,6 +797,83 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 Err(e) => {
                     log::error!("CORP-02: error al abrir: {e}");
                     crate::show_toast_message(win, &format!("No se pudo abrir Cuotas y CORP-02: {e}"));
+                }
+            },
+        );
+    });
+
+    // Usar teléfono y correo actuales como contacto predeterminado del despacho en todos los registros.
+    let ui_weak_ct = main_window.as_weak();
+    let pool_ct = db_pool.clone();
+    let sess_ct = session.clone();
+    app_logic.on_corp02_usar_contacto_en_todos(move || {
+        let Some(win) = ui_weak_ct.upgrade() else { return };
+        let d = win.global::<AppData>();
+        let contacto = DespachoContacto {
+            telefono: d.get_corp02_telefono().trim().to_string(),
+            correo: d.get_corp02_correo().trim().to_string(),
+        };
+        let mut errores = ErroresFormulario::new();
+        errores.requerido("corp02_telefono", &contacto.telefono, "El teléfono");
+        if errores.requerido("corp02_correo", &contacto.correo, "El correo electrónico")
+            && !correo_valido(&contacto.correo)
+        {
+            errores.agregar(
+                "corp02_correo",
+                "Escribe un correo válido, por ejemplo nombre@empresa.com.",
+            );
+        }
+        if !errores.is_empty() {
+            form_errors::mostrar_errores(&win, &errores);
+            return;
+        }
+        form_errors::limpiar(&win);
+
+        let Some(pool) = pool_ct.clone() else {
+            crate::show_toast_message(&win, "Sin conexión con la base de datos.");
+            return;
+        };
+        let sess_w = sess_ct.clone();
+        ejecutar_con_avance(
+            &win,
+            "Guardando contacto del despacho",
+            "Actualizando el teléfono y correo predeterminados…",
+            move || -> Result<usize, String> {
+                let mut client = pool
+                    .get()
+                    .map_err(|e| format!("Error de conexión a la base de datos: {e}"))?;
+                corp02_datos::aplicar_contacto_despacho_en_todos(&mut client, &contacto)
+            },
+            move |win, resultado| match resultado {
+                Ok(limpiados) => {
+                    let d = win.global::<AppData>();
+                    let tel = d.get_corp02_telefono().trim().to_string();
+                    let cor = d.get_corp02_correo().trim().to_string();
+                    if let Ok(mut st) = sess_w.lock() {
+                        st.despacho_contacto = DespachoContacto {
+                            telefono: tel.clone(),
+                            correo: cor.clone(),
+                        };
+                    }
+                    d.set_corp02_telefono(tel.clone().into());
+                    d.set_corp02_correo(cor.clone().into());
+                    d.set_corp02_despacho_telefono(tel.into());
+                    d.set_corp02_despacho_correo(cor.into());
+                    let msg = if limpiados == 0 {
+                        "Contacto del despacho guardado para todos los registros.".to_string()
+                    } else {
+                        format!(
+                            "Contacto del despacho actualizado (se quitó el valor propio en {limpiados} registro(s))."
+                        )
+                    };
+                    crate::show_toast_message(win, &msg);
+                }
+                Err(e) => {
+                    form_errors::mostrar_error_general(
+                        win,
+                        "No se pudo actualizar el contacto del despacho",
+                        &e,
+                    );
                 }
             },
         );

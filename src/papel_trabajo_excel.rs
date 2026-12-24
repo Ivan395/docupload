@@ -1128,10 +1128,16 @@ fn escribir_hoja_nominas(
         ws.write_number_with_format(fila, 11, n.otras, &curr_r)
             .map_err(|e| e.to_string())?;
 
-        // SDI propuesto apunta siempre a la celda única $M$12
-        escribir_formula_num(ws, fila, 12, "$M$12", p.sdi_propuesto, &curr_r)?;
-        let dif = if p.sdi_propuesto > 0.0 && n.sdi > 0.0 {
-            p.sdi_propuesto - n.sdi
+        // Si el renglón tiene un SDI distinto del general se escribe con formato de captura; si no, apunta a $M$12.
+        let sdi_renglon = n.sdi_propuesto;
+        if (sdi_renglon - p.sdi_propuesto).abs() > 1e-6 {
+            ws.write_number_with_format(fila, 12, sdi_renglon, &input_curr)
+                .map_err(|e| e.to_string())?;
+        } else {
+            escribir_formula_num(ws, fila, 12, "$M$12", p.sdi_propuesto, &curr_r)?;
+        }
+        let dif = if sdi_renglon > 0.0 && n.sdi > 0.0 {
+            sdi_renglon - n.sdi
         } else {
             0.0
         };
@@ -2426,6 +2432,7 @@ mod tests {
             nss: "01234567890".to_string(),
             salario_diario: 280.0,
             sdi: 300.0,
+            sdi_propuesto: 330.0,
             dias_pagados: 30.0,
             dias_obra: 30.0,
             sueldo: 7200.0,
@@ -2441,6 +2448,7 @@ mod tests {
             nss: "01234567890".to_string(),
             salario_diario: 280.0,
             sdi: 300.0,
+            sdi_propuesto: 330.0,
             dias_pagados: 31.0,
             dias_obra: 15.0,
             sueldo: 4200.0,
