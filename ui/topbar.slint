@@ -409,9 +409,9 @@ export component TopBar inherits Rectangle {
             Rectangle {
                 height: 30px;
                 border-radius: 15px;
-                background: AppData.db_connected ? #ecfdf5 : #fef2f2;
+                background: AppData.db_connected ? #ecfdf5 : (AppData.db_preparando ? #fffbeb : #fef2f2);
                 border-width: 1px;
-                border-color: AppData.db_connected ? #a7f3d0 : #fecaca;
+                border-color: AppData.db_connected ? #a7f3d0 : (AppData.db_preparando ? #fcd34d : #fecaca);
 
                 HorizontalLayout {
                     cross-axis-alignment: center;
@@ -424,13 +424,13 @@ export component TopBar inherits Rectangle {
                         width: 7px;
                         height: 7px;
                         border-radius: 3.5px;
-                        background: AppData.db_connected ? #059669 : #dc2626;
+                        background: AppData.db_connected ? #059669 : (AppData.db_preparando ? #d97706 : #dc2626);
                     }
                     Text {
-                        text: root.ancho_barra < 1500px ? "BD" : AppData.db_status_text;
+                        text: root.ancho_barra < 1500px ? "BD" : (AppData.db_preparando ? "Preparando base…" : AppData.db_status_text);
                         font-size: 12px;
                         font-weight: 700;
-                        color: AppData.db_connected ? #065f46 : #991b1b;
+                        color: AppData.db_connected ? #065f46 : (AppData.db_preparando ? #92400e : #991b1b);
                         vertical-alignment: center;
                         // "BD" nunca se recorta a "…"; el estado largo sí
                         overflow: root.ancho_barra < 1500px ? TextOverflow.clip : TextOverflow.elide;

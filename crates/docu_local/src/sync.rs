@@ -544,6 +544,25 @@ async fn registrar_archivo_referido(
 // Archivos (bóveda ↔ RustFS)
 // ---------------------------------------------------------------------------
 
+/// Formato UTC de fechas en la base local (`strftime('%Y-%m-%dT%H:%M:%fZ','now')`).
+const FORMATO_FECHA_BD: &str = "%Y-%m-%dT%H:%M:%S%.3fZ";
+
+/// Normaliza una fecha RFC 3339 del almacén a UTC con milisegundos (formato de la base).
+/// Si falta o no se puede leer, devuelve `None`.
+fn normalizar_fecha_remota(cruda: Option<&str>) -> Option<String> {
+    let texto = cruda?.trim();
+    if texto.is_empty() {
+        return None;
+    }
+    let fecha = chrono::DateTime::parse_from_rfc3339(texto).ok()?;
+    Some(fecha.with_timezone(&chrono::Utc).format(FORMATO_FECHA_BD).to_string())
+}
+
+/// Prefijos de llaves cuya fecha `inserted_at` debe reflejar la fecha de subida en RustFS.
+fn es_documento_o_membrete(llave: &str) -> bool {
+    llave.starts_with("DOCUMENTOS/") || llave.starts_with("DOCUMENTOS_CLIENTE/") || llave.starts_with("MEMBRETES/")
+}
+
 /// Categoría según la ruta del objeto en RustFS (`<cliente>/<rp>/<revisión>/<categoría>/<archivo>`).
 fn categoria_de(llave: &str) -> &'static str {
     let l = llave.to_lowercase();
@@ -657,7 +676,7 @@ pub async fn sincronizar_archivos(
 
     // 2. Todo lo que hay en RustFS y aún no está registrado en este equipo queda pendiente de bajar.
     let a = almacen.clone();
-    let remotos_crudos = tokio::task::spawn_blocking(move || a.listar()).await.map_err(|e| Error::otro(e.to_string()))??;
+    let remotos_crudos = tokio::task::spawn_blocking(move || a.listar_con_fecha()).await.map_err(|e| Error::otro(e.to_string()))??;
     let filas_locales: Vec<(String, Option<String>, String)> =
         sqlx::query_as("SELECT s3_key, trash_s3_key, sync_state FROM vault_objects")
             .fetch_all(&base.lectura)
@@ -683,8 +702,8 @@ pub async fn sincronizar_archivos(
             }
         }
     }
-    let mut remotos_map: BTreeMap<String, String> = BTreeMap::new();
-    for cruda in remotos_crudos {
+    let mut remotos_map: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    for (cruda, fecha_cruda) in remotos_crudos {
         if crate::boveda::llave_ignorada(&cruda) {
             continue;
         }
@@ -692,12 +711,63 @@ pub async fn sincronizar_archivos(
         if norm.is_empty() || crate::boveda::llave_ignorada(&norm) {
             continue;
         }
-        remotos_map.entry(norm).or_insert(cruda);
+        let fecha_norm = normalizar_fecha_remota(fecha_cruda.as_deref());
+        remotos_map
+            .entry(norm)
+            .and_modify(|(_, f)| {
+                if f.is_none() {
+                    *f = fecha_norm.clone();
+                }
+            })
+            .or_insert((cruda, fecha_norm));
     }
     let remotos: BTreeSet<String> = remotos_map.keys().cloned().collect();
     for llave in remotos.iter().filter(|k| !conocidos.contains(*k) && !en_retiro.contains(*k)) {
         let nombre = llave.rsplit('/').next().unwrap_or(llave).to_string();
         crate::boveda::registrar_pendiente_bajada(&base.escritura, llave, categoria_de(llave), None, &nombre).await?;
+        if let Some(fecha) = remotos_map.get(llave).and_then(|(_, f)| f.as_deref()) {
+            sqlx::query("UPDATE vault_objects SET inserted_at = ? WHERE s3_key = ? AND sync_state = 'PENDIENTE_BAJADA'")
+                .bind(fecha)
+                .bind(llave)
+                .execute(&base.escritura)
+                .await?;
+        }
+    }
+
+    // 2a. Reparar `inserted_at` de documentos y membretes ya bajados cuya fecha local es posterior a la subida
+    //     en RustFS. En el equipo que subió el archivo `inserted_at` es anterior a la subida y no cambia.
+    let candidatos_fecha: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, s3_key, inserted_at FROM vault_objects WHERE estado = 'ACTIVO' AND sync_state = 'SINCRONIZADO'",
+    )
+    .fetch_all(&base.lectura)
+    .await?;
+    let mut fechas_a_corregir: Vec<(Uuid, String)> = Vec::new();
+    for (id, llave, inserted_at) in candidatos_fecha {
+        let llave_norm = normalizar_clave_remota(&llave);
+        if !es_documento_o_membrete(&llave_norm) {
+            continue;
+        }
+        let Some(fecha_remota) = remotos_map.get(&llave_norm).and_then(|(_, f)| f.as_deref()) else {
+            continue;
+        };
+        let Some(inserted_norm) = normalizar_fecha_remota(Some(&inserted_at)) else {
+            continue;
+        };
+        if inserted_norm.as_str() > fecha_remota {
+            fechas_a_corregir.push((id, fecha_remota.to_string()));
+        }
+    }
+    if !fechas_a_corregir.is_empty() {
+        let mut con = base.escritura.acquire().await?;
+        let mut tx = con.begin().await?;
+        for (id, fecha_remota) in fechas_a_corregir {
+            sqlx::query("UPDATE vault_objects SET inserted_at = ? WHERE id = ?")
+                .bind(fecha_remota)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
     }
 
     // 2b. Lo que ya estaba sincronizado y desapareció de RustFS lo retiró el otro equipo: pasa a la papelera local
@@ -746,7 +816,7 @@ pub async fn sincronizar_archivos(
     for f in por_bajar {
         let (id, llave, sha): (Uuid, String, String) = (f.try_get(0)?, f.try_get(1)?, f.try_get(2)?);
         let llave_norm = normalizar_clave_remota(&llave);
-        let llave_cruda_remota = remotos_map.get(&llave_norm).cloned();
+        let llave_cruda_remota = remotos_map.get(&llave_norm).map(|(cruda, _)| cruda.clone());
         let a = almacen.clone();
         let l2 = llave_norm.clone();
         let datos = match tokio::task::spawn_blocking(move || {
@@ -1520,5 +1590,246 @@ mod tests {
             categoria_de("CLIENTE/RP/REV/Cedulas_de_cuotas/c.pdf"),
             crate::boveda::CATEGORIA_CEDULAS
         );
+    }
+
+    /// Contenido y `last_modified` de un objeto de prueba.
+    type ObjetoConFecha = (Vec<u8>, Option<String>);
+
+    /// Almacén en memoria que devuelve `last_modified` por clave (para probar fechas de bajada y reparación).
+    #[derive(Default)]
+    struct AlmacenConFechas {
+        datos: std::sync::Mutex<BTreeMap<String, ObjetoConFecha>>,
+    }
+
+    impl AlmacenConFechas {
+        fn insertar(&self, llave: &str, bytes: &[u8], fecha: Option<&str>) {
+            self.datos.lock().unwrap().insert(llave.into(), (bytes.to_vec(), fecha.map(str::to_string)));
+        }
+    }
+
+    impl AlmacenObjetos for AlmacenConFechas {
+        fn subir(&self, llave: &str, datos: &[u8]) -> Resultado<()> {
+            self.datos
+                .lock()
+                .unwrap()
+                .entry(llave.into())
+                .and_modify(|(b, _)| *b = datos.to_vec())
+                .or_insert((datos.to_vec(), None));
+            Ok(())
+        }
+        fn bajar(&self, llave: &str) -> Resultado<Vec<u8>> {
+            self.datos.lock().unwrap().get(llave).map(|(b, _)| b.clone()).ok_or_else(|| Error::otro(format!("no existe '{llave}'")))
+        }
+        fn mover(&self, de: &str, a: &str) -> Resultado<()> {
+            let mut m = self.datos.lock().unwrap();
+            let v = m.remove(de).ok_or_else(|| Error::otro(format!("no existe '{de}'")))?;
+            m.insert(a.into(), v);
+            Ok(())
+        }
+        fn borrar(&self, llave: &str) -> Resultado<()> {
+            self.datos.lock().unwrap().remove(llave);
+            Ok(())
+        }
+        fn listar(&self) -> Resultado<Vec<String>> {
+            Ok(self.datos.lock().unwrap().keys().cloned().collect())
+        }
+        fn listar_con_fecha(&self) -> Resultado<Vec<(String, Option<String>)>> {
+            Ok(self.datos.lock().unwrap().iter().map(|(k, (_, f))| (k.clone(), f.clone())).collect())
+        }
+    }
+
+    async fn insertar_sincronizado(
+        base: &BaseLocal,
+        boveda: &Boveda,
+        llave: &str,
+        categoria: &str,
+        inserted_at: &str,
+        updated_at: &str,
+    ) {
+        let nombre = llave.rsplit('/').next().unwrap_or(llave);
+        let g = crate::boveda::registrar_nuevo(base, boveda, llave, categoria, nombre, &b"demo"[..]).await.unwrap();
+        sqlx::query("UPDATE vault_objects SET sync_state = 'SINCRONIZADO', inserted_at = ?, updated_at = ? WHERE id = ?")
+            .bind(inserted_at)
+            .bind(updated_at)
+            .bind(g.id)
+            .execute(&base.escritura)
+            .await
+            .unwrap();
+    }
+
+    async fn fechas_archivo(base: &BaseLocal, llave: &str) -> (String, String) {
+        sqlx::query_as("SELECT inserted_at, updated_at FROM vault_objects WHERE s3_key = ?")
+            .bind(llave)
+            .fetch_one(&base.lectura)
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn normalizar_fecha_remota_convierte_a_utc_con_milisegundos() {
+        assert_eq!(normalizar_fecha_remota(Some("2025-12-24T21:43:53.123Z")).as_deref(), Some("2025-12-24T21:43:53.123Z"));
+        assert_eq!(normalizar_fecha_remota(Some("2025-12-24T21:43:53Z")).as_deref(), Some("2025-12-24T21:43:53.000Z"));
+        assert_eq!(normalizar_fecha_remota(Some("2025-12-24T15:43:53.45-06:00")).as_deref(), Some("2025-12-24T21:43:53.450Z"));
+        assert_eq!(normalizar_fecha_remota(Some("2025-12-24T21:43:53.123987Z")).as_deref(), Some("2025-12-24T21:43:53.123Z"));
+        assert_eq!(normalizar_fecha_remota(Some("")), None);
+        assert_eq!(normalizar_fecha_remota(Some("no-es-fecha")), None);
+        assert_eq!(normalizar_fecha_remota(None), None);
+    }
+
+    /// Fechas de documentos y membretes recibidos del almacén remoto:
+    /// bajada nueva con fecha, reparación de lo ya bajado, equipo que subió sin cambios,
+    /// fecha ilegible o `None`, y nóminas sin tocar.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fechas_de_documentos_en_bajada_y_reparacion() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, bov) = base_con_esquema(&d.path().join("eq")).await;
+        let mem = Arc::new(AlmacenConFechas::default());
+        let almacen: Arc<dyn AlmacenObjetos> = mem.clone();
+
+        // 1. Bajada nueva con fecha RFC 3339 (con zona horaria y sin milisegundos).
+        let k_nuevo_doc = "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Solicitud/aaaa1111_solicitud.pdf";
+        mem.insertar(k_nuevo_doc, b"pdf-nuevo", Some("2025-03-10T09:15:30.45-06:00"));
+        let k_nuevo_mem = "MEMBRETES/00000000-0000-0000-0000-000000000002/20250401120000_bbbb2222cccc.png";
+        mem.insertar(k_nuevo_mem, b"png-nuevo", Some("2025-04-01T12:00:00Z"));
+        let k_nuevo_invalido = "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Otros/cccc3333_invalido.pdf";
+        mem.insertar(k_nuevo_invalido, b"pdf-inv", Some("fecha-invalida"));
+
+        // 2. Reparación de documentos y membretes ya bajados (inserted_at posterior a last_modified).
+        let k_reparar_doc = "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Aceptacion/dddd4444_oficio.pdf";
+        insertar_sincronizado(
+            &base,
+            &bov,
+            k_reparar_doc,
+            crate::boveda::CATEGORIA_DOCUMENTOS,
+            "2026-06-01T18:00:00.000Z",
+            "2026-06-01T18:05:00.000Z",
+        )
+        .await;
+        mem.insertar(k_reparar_doc, b"demo", Some("2026-01-15T10:20:30.123Z"));
+
+        // Variante con `\` y NFD en el almacén para verificar el cruce por clave normalizada.
+        let k_reparar_cli = "DOCUMENTOS_CLIENTE/00000000-0000-0000-0000-000000000003/Poder/eeee5555_Cédula.pdf";
+        let k_reparar_cli_nfd = "DOCUMENTOS_CLIENTE\\00000000-0000-0000-0000-000000000003\\Poder\\eeee5555_Ce\u{0301}dula.pdf";
+        insertar_sincronizado(
+            &base,
+            &bov,
+            k_reparar_cli,
+            crate::boveda::CATEGORIA_DOCUMENTOS,
+            "2026-06-02T10:00:00.000Z",
+            "2026-06-02T10:05:00.000Z",
+        )
+        .await;
+        mem.insertar(k_reparar_cli_nfd, b"demo", Some("2026-02-20T08:00:00.500Z"));
+
+        let k_reparar_mem = "MEMBRETES/00000000-0000-0000-0000-000000000002/20260301073000_ffff6666aaaa.png";
+        insertar_sincronizado(
+            &base,
+            &bov,
+            k_reparar_mem,
+            crate::boveda::CATEGORIA_MEMBRETES,
+            "2026-06-03T10:00:00.000Z",
+            "2026-06-03T10:05:00.000Z",
+        )
+        .await;
+        mem.insertar(k_reparar_mem, b"demo", Some("2026-03-01T07:30:00.000Z"));
+
+        // 3. Equipo que subió el archivo: inserted_at anterior a last_modified -> no cambia.
+        let k_subido = "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Entrega/11112222_subido.pdf";
+        insertar_sincronizado(
+            &base,
+            &bov,
+            k_subido,
+            crate::boveda::CATEGORIA_DOCUMENTOS,
+            "2025-01-01T08:00:00.000Z",
+            "2025-01-01T08:01:00.000Z",
+        )
+        .await;
+        mem.insertar(k_subido, b"demo", Some("2025-01-01T08:02:00.000Z"));
+
+        // 4. Fecha ilegible o None en el almacén -> se conserva la actual.
+        let k_ilegible = "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Prorroga/33334444_ilegible.pdf";
+        insertar_sincronizado(
+            &base,
+            &bov,
+            k_ilegible,
+            crate::boveda::CATEGORIA_DOCUMENTOS,
+            "2026-06-04T10:00:00.000Z",
+            "2026-06-04T10:05:00.000Z",
+        )
+        .await;
+        mem.insertar(k_ilegible, b"demo", Some("no-es-una-fecha"));
+
+        let k_sin_fecha = "DOCUMENTOS/00000000-0000-0000-0000-000000000001/Conclusion/55556666_sin_fecha.pdf";
+        insertar_sincronizado(
+            &base,
+            &bov,
+            k_sin_fecha,
+            crate::boveda::CATEGORIA_DOCUMENTOS,
+            "2026-06-05T10:00:00.000Z",
+            "2026-06-05T10:05:00.000Z",
+        )
+        .await;
+        mem.insertar(k_sin_fecha, b"demo", None);
+
+        // 5. Clave de nóminas: nunca se toca aunque su fecha local sea posterior.
+        let k_nomina = "CLIENTE_DEMO/RP00000000/REV1/Nominas/demo.xml";
+        insertar_sincronizado(
+            &base,
+            &bov,
+            k_nomina,
+            crate::boveda::CATEGORIA_NOMINAS,
+            "2026-06-06T10:00:00.000Z",
+            "2026-06-06T10:05:00.000Z",
+        )
+        .await;
+        mem.insertar(k_nomina, b"demo", Some("2024-01-01T00:00:00.000Z"));
+
+        let mut r = ResumenSync::default();
+        sincronizar_archivos(&base, almacen, &bov, &mut r).await.unwrap();
+        assert_eq!((r.archivos_bajados, r.archivos_con_error), (3, 0));
+
+        // Verificar bajadas nuevas.
+        assert_eq!(fechas_archivo(&base, k_nuevo_doc).await.0, "2025-03-10T15:15:30.450Z");
+        assert_eq!(fechas_archivo(&base, k_nuevo_mem).await.0, "2025-04-01T12:00:00.000Z");
+        let fecha_inv_local = fechas_archivo(&base, k_nuevo_invalido).await.0;
+        assert!(chrono::DateTime::parse_from_rfc3339(&fecha_inv_local).is_ok());
+
+        // Verificar reparaciones (updated_at intacto).
+        assert_eq!(
+            fechas_archivo(&base, k_reparar_doc).await,
+            ("2026-01-15T10:20:30.123Z".into(), "2026-06-01T18:05:00.000Z".into())
+        );
+        assert_eq!(
+            fechas_archivo(&base, k_reparar_cli).await,
+            ("2026-02-20T08:00:00.500Z".into(), "2026-06-02T10:05:00.000Z".into())
+        );
+        assert_eq!(
+            fechas_archivo(&base, k_reparar_mem).await,
+            ("2026-03-01T07:30:00.000Z".into(), "2026-06-03T10:05:00.000Z".into())
+        );
+
+        // Verificar equipo que subió (no cambia).
+        assert_eq!(
+            fechas_archivo(&base, k_subido).await,
+            ("2025-01-01T08:00:00.000Z".into(), "2025-01-01T08:01:00.000Z".into())
+        );
+
+        // Verificar fecha ilegible y None (se conserva la actual).
+        assert_eq!(
+            fechas_archivo(&base, k_ilegible).await,
+            ("2026-06-04T10:00:00.000Z".into(), "2026-06-04T10:05:00.000Z".into())
+        );
+        assert_eq!(
+            fechas_archivo(&base, k_sin_fecha).await,
+            ("2026-06-05T10:00:00.000Z".into(), "2026-06-05T10:05:00.000Z".into())
+        );
+
+        // Verificar nóminas (no se toca).
+        assert_eq!(
+            fechas_archivo(&base, k_nomina).await,
+            ("2026-06-06T10:00:00.000Z".into(), "2026-06-06T10:05:00.000Z".into())
+        );
+
+        base.cerrar().await;
     }
 }

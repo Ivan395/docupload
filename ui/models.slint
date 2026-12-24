@@ -1014,6 +1014,7 @@ export global AppData {
 
     // Estado y Diagnóstico de Base de Datos PostgreSQL
     in-out property <bool> db_connected: false;
+    in-out property <bool> db_preparando: false;
     in-out property <string> db_status_text: "Sincronización DB: Verificando...";
     in-out property <string> db_status_detail: "";
 
@@ -1130,6 +1131,13 @@ export global AppData {
     in-out property <bool> selected_rp_is_valid_structure: true;
     in-out property <string> selected_rp_delegacion: "";
     in-out property <string> selected_rp_subdelegacion: "";
+    // Motivo por el que no se puede abrir el Reporte de Nóminas o el de Liquidaciones: falta elegir revisión o faltan datos.
+    pure public function aviso_sin_nominas() -> string {
+        return root.selected_revision_id == "" ? "Seleccione una Revisión para ver el Reporte de Nóminas." : "Esta revisión aún no tiene nóminas. Cárguelas para ver el Reporte de Nóminas.";
+    }
+    pure public function aviso_sin_liquidaciones() -> string {
+        return root.selected_revision_id == "" ? "Seleccione una Revisión para ver el Reporte de Liquidaciones." : "Esta revisión aún no tiene cédulas. Cárguelas para ver el Reporte de Liquidaciones.";
+    }
     in-out property <string> selected_revision_id: "";
     in-out property <string> selected_revision_nombre: "";
     in-out property <string> selected_revision_folio: "";
