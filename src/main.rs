@@ -77,6 +77,8 @@ mod operacion_ui;
 mod papel_trabajo;
 mod papel_trabajo_excel;
 mod papel_trabajo_view_logic;
+pub mod movimientos_salario;
+mod movimientos_view_logic;
 pub mod cuotas_diferencias;
 pub mod corp02;
 pub mod corp02_excel;
@@ -8574,6 +8576,8 @@ fn main() -> Result<(), slint::PlatformError> {
     papel_trabajo_view_logic::wire_papel_trabajo_callbacks(&main_window, db_pool.clone());
     // 57a2. Callbacks del modal de Cuotas y CORP-02
     corp02_view_logic::wire_corp02_callbacks(&main_window, db_pool.clone());
+    // 57a3. Callbacks del modal de Movimientos ASC/DESC
+    movimientos_view_logic::wire_movimientos_callbacks(&main_window, db_pool.clone());
 
     // 57b. Callbacks de la vista de Carga de Nóminas (máquina de estados)
     crate::nominas_upload_view_logic::wire_nominas_upload_callbacks(

@@ -61,6 +61,8 @@ pub struct LineaNomina {
     pub salario_diario: f64,
     /// Salario diario integrado de la cédula en el mes del recibo.
     pub sdi: f64,
+    /// Salario diario integrado propuesto usado en este renglón (0 si ninguno).
+    pub sdi_propuesto: f64,
     pub dias_pagados: f64,
     pub dias_obra: f64,
     pub sueldo: f64,
@@ -92,6 +94,17 @@ fn factor_de(l: &ReporteLiquidacionRowDb) -> Decimal {
     factor_prorrateo(true, i32::from(l.dias_cedula), i32::from(l.dias_obra), l.lic, l.inc, l.aus)
 }
 
+/// Devuelve el SDI propuesto aplicable al NSS: el propio si existe y es > 0; si no, el general.
+fn sdi_propuesto_de(nss: &str, general: f64, por_persona: &HashMap<String, f64>) -> f64 {
+    let propio = por_persona.get(nss.trim()).copied().or_else(|| {
+        let digitos: String = nss.chars().filter(|c| c.is_ascii_digit()).collect();
+        (digitos.len() == 11)
+            .then_some(digitos)
+            .and_then(|d| por_persona.get(&d).copied())
+    });
+    propio.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(general)
+}
+
 /// Calcula el papel de trabajo. `encabezados` y `montos` son las percepciones por nómina, alineadas.
 pub fn calcular(
     liquidaciones: &[ReporteLiquidacionRowDb],
@@ -99,6 +112,7 @@ pub fn calcular(
     encabezados: &[String],
     montos: &HashMap<Uuid, Vec<f64>>,
     sdi_propuesto: f64,
+    sdi_por_persona: &HashMap<String, f64>,
     factor_integracion: f64,
 ) -> PapelTrabajo {
     let mut p = PapelTrabajo { sdi_propuesto, factor_integracion, ..Default::default() };
@@ -162,11 +176,13 @@ pub fn calcular(
             .or_else(|| sdi_mes.range((n.id_empleado, 0, 0)..=(n.id_empleado, i32::MAX, 12)).next_back().map(|(_, s)| s))
             .copied()
             .unwrap_or(0.0);
+        let sdi_renglon = sdi_propuesto_de(&n.nss, sdi_propuesto, sdi_por_persona);
+        let sdi_renglon = if sdi_renglon > 0.0 { sdi_renglon } else { 0.0 };
         p.dias_nomina += dias_obra;
         p.nomina_obra += sueldo + septimo_dia;
         p.otras_percepciones += otras;
-        if sdi_propuesto > 0.0 && sdi > 0.0 {
-            p.diferencia_salario += dias_obra * (sdi_propuesto - sdi);
+        if sdi_renglon > 0.0 && sdi > 0.0 {
+            p.diferencia_salario += dias_obra * (sdi_renglon - sdi);
         }
         p.nominas.push(LineaNomina {
             archivo: n.nombre_archivo.clone(),
@@ -177,6 +193,7 @@ pub fn calcular(
             nss: n.nss.clone(),
             salario_diario,
             sdi,
+            sdi_propuesto: sdi_renglon,
             dias_pagados: n.num_dias_pagados,
             dias_obra,
             sueldo,
@@ -305,7 +322,15 @@ mod tests {
             }
         }
         aplicar_calendario(&mut nominas, &cal, Some(rev));
-        calcular(&liquidaciones, &nominas, &encabezados, &montos, c.sdi_propuesto, FACTOR_INTEGRACION_MINIMO)
+        calcular(
+            &liquidaciones,
+            &nominas,
+            &encabezados,
+            &montos,
+            c.sdi_propuesto,
+            &HashMap::new(),
+            FACTOR_INTEGRACION_MINIMO,
+        )
     }
 
     fn cerca(a: f64, b: f64) {
@@ -419,5 +444,116 @@ mod tests {
         assert_eq!(p.dias_nomina, 7.0);
         assert!(p.avisos().iter().any(|a| a.contains("7 días") && a.contains("15")));
         assert_eq!(p.diferencia_salario, 0.0);
+    }
+
+    #[test]
+    fn usa_sdi_por_persona_aunque_el_general_sea_cero() {
+        let rev = Uuid::from_u128(910);
+        let obra = Uuid::from_u128(911);
+        let (e1, e2) = (Uuid::from_u128(101), Uuid::from_u128(102));
+        let (nss1, nss2) = ("01000000001", "01000000002");
+
+        let asignaciones = vec![
+            AsignacionObraMes {
+                id_empleado: e1,
+                id_revision: rev,
+                revision: "R".into(),
+                obra: "OBRA".into(),
+                anio: 2026,
+                mes: 5,
+                dias: 10,
+                inicio: Some(f(2026, 5, 1)),
+                fin: Some(f(2026, 5, 10)),
+                movimientos: Vec::new(),
+            },
+            AsignacionObraMes {
+                id_empleado: e2,
+                id_revision: rev,
+                revision: "R".into(),
+                obra: "OBRA".into(),
+                anio: 2026,
+                mes: 5,
+                dias: 10,
+                inicio: Some(f(2026, 5, 1)),
+                fin: Some(f(2026, 5, 10)),
+                movimientos: Vec::new(),
+            },
+        ];
+        let liquidaciones = vec![
+            ReporteLiquidacionRowDb {
+                id_empleado: e1,
+                nss: nss1.into(),
+                id_registro_obra: Some(obra),
+                anio_periodo: 2026,
+                mes_periodo_int: 5,
+                dias_cedula: 31,
+                dias_obra: 10,
+                sdi: 300.0,
+                gps_orig: 93.0,
+                ..Default::default()
+            },
+            ReporteLiquidacionRowDb {
+                id_empleado: e2,
+                nss: nss2.into(),
+                id_registro_obra: Some(obra),
+                anio_periodo: 2026,
+                mes_periodo_int: 5,
+                dias_cedula: 31,
+                dias_obra: 10,
+                sdi: 300.0,
+                gps_orig: 93.0,
+                ..Default::default()
+            },
+        ];
+        let cal = CalendarioObra::colocar(&asignaciones);
+        let encabezados = vec!["Sueldo".to_string()];
+        let (id1, id2) = (Uuid::from_u128(201), Uuid::from_u128(202));
+        let mut montos = HashMap::new();
+        montos.insert(id1, vec![2800.0]);
+        montos.insert(id2, vec![2800.0]);
+        let mut nominas = vec![
+            NominaReporteRowDb {
+                id_nomina: id1,
+                id_empleado: e1,
+                nss: nss1.into(),
+                anio_periodo: 2026,
+                mes_periodo: month_name_es(5).to_string(),
+                fecha_inicial_pago: Some(f(2026, 5, 1)),
+                fecha_final_pago: Some(f(2026, 5, 10)),
+                num_dias_pagados: 10.0,
+                ..Default::default()
+            },
+            NominaReporteRowDb {
+                id_nomina: id2,
+                id_empleado: e2,
+                nss: nss2.into(),
+                anio_periodo: 2026,
+                mes_periodo: month_name_es(5).to_string(),
+                fecha_inicial_pago: Some(f(2026, 5, 1)),
+                fecha_final_pago: Some(f(2026, 5, 10)),
+                num_dias_pagados: 10.0,
+                ..Default::default()
+            },
+        ];
+        aplicar_calendario(&mut nominas, &cal, Some(rev));
+
+        // Con SDI general en 0 y solo e1 con SDI propio 340.0
+        let propios = HashMap::from([(nss1.to_string(), 340.0)]);
+        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, 0.0, &propios, FACTOR_INTEGRACION_MINIMO);
+        assert_eq!(p.sdi_propuesto, 0.0);
+        cerca(p.diferencia_salario, 10.0 * (340.0 - 300.0));
+        let l1 = p.nominas.iter().find(|n| n.nss == nss1).unwrap();
+        let l2 = p.nominas.iter().find(|n| n.nss == nss2).unwrap();
+        assert_eq!(l1.sdi_propuesto, 340.0);
+        assert_eq!(l2.sdi_propuesto, 0.0);
+
+        // Con SDI general 320.0, e1 usa 340.0 y e2 usa 320.0
+        let p2 = calcular(&liquidaciones, &nominas, &encabezados, &montos, 320.0, &propios, FACTOR_INTEGRACION_MINIMO);
+        assert_eq!(p2.sdi_propuesto, 320.0);
+        cerca(p2.diferencia_salario, 10.0 * (340.0 - 300.0) + 10.0 * (320.0 - 300.0));
+        let l1 = p2.nominas.iter().find(|n| n.nss == nss1).unwrap();
+        let l2 = p2.nominas.iter().find(|n| n.nss == nss2).unwrap();
+        assert_eq!(l1.sdi_propuesto, 340.0);
+        assert_eq!(l2.sdi_propuesto, 320.0);
     }
 }

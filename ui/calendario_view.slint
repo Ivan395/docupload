@@ -578,7 +578,7 @@ export component CalendarioView inherits Rectangle {
 
                                     // Si hay resumen compacto (cuando hay muchos eventos)
                                     if cell.summary_label != "" : Rectangle {
-                                        height: 18px;
+                                        min-height: 18px;
                                         border-radius: 3px;
                                         background: #eff6ff;
                                         border-width: 1px;
@@ -586,6 +586,8 @@ export component CalendarioView inherits Rectangle {
                                         clip: true;
 
                                         HorizontalLayout {
+                                            padding-top: 2px;
+                                            padding-bottom: 2px;
                                             padding-left: 4px;
                                             padding-right: 4px;
                                             alignment: center;
@@ -595,6 +597,8 @@ export component CalendarioView inherits Rectangle {
                                                 font-weight: 800;
                                                 color: #1e40af;
                                                 wrap: word-wrap;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -608,6 +612,8 @@ export component CalendarioView inherits Rectangle {
                                         clip: true;
 
                                         HorizontalLayout {
+                                            padding-top: 2px;
+                                            padding-bottom: 2px;
                                             padding-left: 4px;
                                             padding-right: 4px;
                                             spacing: 3px;
@@ -616,7 +622,7 @@ export component CalendarioView inherits Rectangle {
                                                 height: 4px;
                                                 border-radius: 2px;
                                                 background: cell.badge1_color_fg;
-                                                y: (parent.height - self.height) / 2;
+                                                cross-axis-self-alignment: center;
                                             }
                                             Text {
                                                 text: cell.badge1_label;
@@ -1078,6 +1084,8 @@ export component CalendarioView inherits Rectangle {
                                                 font-size: 13px;
                                                 font-weight: 800;
                                                 color: #1e3a8a;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
                                                 wrap: word-wrap;
                                             }
 

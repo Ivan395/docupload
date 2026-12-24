@@ -2,6 +2,7 @@ import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic, NominaRow, NominaPercepcionItem, NominaMesTotalItem, NominaEmpleadoDiaItem, NominaRegistroPatronalTotalItem, NominaEditableConceptoItem, NominaTemplateOptionItem, NominaFaltanteItem } from "models.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
 import { Corp02Modal } from "corp02_modal.slint";
+import { MovimientosModal } from "movimientos_modal.slint";
 
 // Tarjeta de KPI del encabezado.
 component KpiCard inherits Rectangle {
@@ -248,8 +249,7 @@ export component NominasView inherits Rectangle {
                 alignment: end;
                 cross-axis-alignment: center;
                 horizontal-stretch: 0;
-                // Con una revisión abierta son cuatro botones: si no caben junto al título bajan los cuatro a un renglón
-                min-width: AppData.selected_revision_id != "" ? 680px : 0px;
+                min-width: 0px;
 
                 // Botón Detector de Nóminas Faltantes (el ancho sale del texto: antes era fijo y el de Excel no cabía)
                 Rectangle {
@@ -329,6 +329,32 @@ export component NominasView inherits Rectangle {
                     btn_corp02 := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { AppLogic.corp02_abrir(); }
+                    }
+                }
+
+                if AppData.selected_revision_id != "" : Rectangle {
+                    height: 38px;
+                    min-width: self.preferred-width;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_mov.has-hover ? #4338ca : #4f46e5;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Movimientos ASC/DESC";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+
+                    btn_mov := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.movimientos_abrir(); }
                     }
                 }
 
@@ -2195,6 +2221,29 @@ export component NominasView inherits Rectangle {
                         padding-right: 12px;
                         spacing: 12px;
 
+                        if AppData.papel_trabajo_aviso_sdi_propio != "" : Rectangle {
+                            background: #eff6ff;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #bfdbfe;
+
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+
+                                Text {
+                                    text: AppData.papel_trabajo_aviso_sdi_propio;
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: #1e3a8a;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: center;
+                                }
+                            }
+                        }
+
                         if AppData.papel_trabajo_avisos.length > 0 : Rectangle {
                             background: #fef3c7;
                             border-radius: 8px;
@@ -2349,4 +2398,7 @@ export component NominasView inherits Rectangle {
 
     // ─── 10. Modal de Cuotas y CORP-02 ───────────────────────────────────
     if AppData.corp02_mostrar : Corp02Modal { }
+
+    // ─── 11. Modal de Movimientos ASC/DESC ───────────────────────────────
+    if AppData.mov_mostrar : MovimientosModal { }
 }

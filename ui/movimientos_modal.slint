@@ -1,0 +1,1133 @@
+// Modal de «Movimientos ASC/DESC»: revisa los movimientos de modificación de salario tipo 07,
+// permite editar nombres y SDI por persona, incluir o quitar movimientos y guardar los archivos ASCII.
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { AppData, AppLogic, MovimientoFila, MovimientoSinPersona } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+import { FormField, FormErrorBanner } from "form_field.slint";
+
+component ResumenMovCard inherits Rectangle {
+    min-width: 0px;
+    preferred-width: 0px;
+    in property <string> etiqueta;
+    in property <string> valor;
+    in property <color> acento: #1e3a8a;
+
+    background: #ffffff;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: #e2e8f0;
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 1px;
+
+        Text {
+            text: root.etiqueta;
+            font-size: 10.5px;
+            font-weight: 700;
+            color: #475569;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.valor;
+            font-size: 14px;
+            font-weight: 800;
+            color: root.acento;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component CampoPaternoEd inherits FormField {
+    label: "Apellido paterno";
+    campo: "mov_edit_paterno";
+    required: true;
+    LineEdit {
+        height: 34px;
+        text: AppData.mov_editar_paterno;
+        edited(v) => {
+            AppLogic.limpiar_error_campo("mov_edit_paterno");
+            AppData.mov_editar_paterno = v;
+        }
+    }
+}
+
+component CampoMaternoEd inherits FormField {
+    label: "Apellido materno";
+    campo: "mov_edit_materno";
+    required: false;
+    LineEdit {
+        height: 34px;
+        text: AppData.mov_editar_materno;
+        edited(v) => {
+            AppLogic.limpiar_error_campo("mov_edit_materno");
+            AppData.mov_editar_materno = v;
+        }
+    }
+}
+
+component CampoNombresEd inherits FormField {
+    label: "Nombres";
+    campo: "mov_edit_nombres";
+    required: true;
+    LineEdit {
+        height: 34px;
+        text: AppData.mov_editar_nombres;
+        edited(v) => {
+            AppLogic.limpiar_error_campo("mov_edit_nombres");
+            AppData.mov_editar_nombres = v;
+        }
+    }
+}
+
+component CampoSdiPropioEd inherits FormField {
+    label: "SDI propio (vacío = el general)";
+    campo: "mov_edit_sdi_propio";
+    required: false;
+    ayuda: "Déjalo vacío para usar el salario diario integrado general.";
+    LineEdit {
+        height: 34px;
+        placeholder-text: "Ej. 365.00";
+        text: AppData.mov_editar_sdi_propio;
+        edited(v) => {
+            AppLogic.limpiar_error_campo("mov_edit_sdi_propio");
+            AppData.mov_editar_sdi_propio = v;
+        }
+    }
+}
+
+export component MovimientosModal inherits ModalOverlay {
+    ancho-max: 1120px;
+    alto-contenido: 780px;
+    cerrar-con-fondo: false;
+
+    // Anchos compartidos entre encabezado, filas y «Sin movimientos».
+    property <length> col_inc: 54px;
+    property <length> col_nss: 108px;
+    property <length> col_tipo: 64px;
+    property <length> col_fecha: 92px;
+    property <length> col_sdi: 88px;
+    property <length> col_accion: 72px;
+    property <bool> avisos_expandidos: false;
+
+    init => {
+        scope.focus();
+    }
+
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if AppData.mov_confirmar_guardar {
+                    AppLogic.movimientos_confirmar_guardar_no();
+                } else if AppData.mov_editar_abierto {
+                    AppLogic.movimientos_editar_cerrar();
+                } else {
+                    AppLogic.movimientos_cerrar();
+                }
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            // Encabezado
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Text {
+                        text: "Movimientos ASC/DESC";
+                        font-size: 17px;
+                        font-weight: 800;
+                        color: #0f172a;
+                        wrap: word-wrap;
+                    }
+                    if AppData.mov_subtitulo != "" : Text {
+                        text: AppData.mov_subtitulo;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #64748b;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: close_mov.has-hover ? #fee2e2 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+
+                    Text {
+                        text: "✕";
+                        font-size: 14px;
+                        font-weight: 800;
+                        color: #b91c1c;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close_mov := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.movimientos_cerrar(); }
+                    }
+                }
+            }
+
+            if !AppData.mov_editar_abierto : FormErrorBanner { }
+
+            // Cuerpo desplazable: cabe completo en 1366×540 dejando siempre visible el pie.
+            ScrollView {
+                content-width: self.width;
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    padding-right: 12px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+
+                    // Parámetros
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        FlexboxLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            spacing: 10px;
+                            cross-axis-alignment: center;
+
+                            FormField {
+                                min-width: 240px;
+                                horizontal-stretch: 1;
+                                label: "Salario diario integrado propuesto";
+                                campo: "mov_sdi_propuesto";
+                                required: false;
+                                ayuda: "Es el mismo dato que en Papel de trabajo.";
+
+                                LineEdit {
+                                    height: 30px;
+                                    placeholder-text: "Ej. 350.00";
+                                    text: AppData.mov_sdi_input;
+                                    edited(val) => {
+                                        AppLogic.limpiar_error_campo("mov_sdi_propuesto");
+                                        AppLogic.movimientos_cambiar_sdi(val);
+                                    }
+                                }
+                            }
+
+                            FormField {
+                                min-width: 300px;
+                                horizontal-stretch: 1;
+                                label: "Guía";
+                                campo: "mov_guia";
+                                required: true;
+                                ayuda: "Dos dígitos de la subdelegación y 405, corrección espontánea";
+
+                                LineEdit {
+                                    height: 30px;
+                                    placeholder-text: "Ej. 03405";
+                                    text: AppData.mov_guia_input;
+                                    edited(val) => {
+                                        AppLogic.limpiar_error_campo("mov_guia");
+                                        AppLogic.movimientos_cambiar_guia(val);
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                min-height: 30px;
+                                cross-axis-self-alignment: center;
+                                border-radius: 6px;
+                                background: AppData.mov_ajustar ? #eff6ff : #ffffff;
+                                border-width: 1px;
+                                border-color: AppData.mov_ajustar ? #93c5fd : #cbd5e1;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 12px;
+                                    padding-top: 4px;
+                                    padding-bottom: 4px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: AppData.mov_ajustar ? "☑" : "☐";
+                                        font-size: 14px;
+                                        color: AppData.mov_ajustar ? #1d4ed8 : #64748b;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    Text {
+                                        text: "Cuadrar la base en el último día";
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        color: #1e293b;
+                                        wrap: word-wrap;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                }
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { AppLogic.movimientos_toggle_ajustar(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Resumen
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        ResumenMovCard {
+                            horizontal-stretch: 1;
+                            etiqueta: "Base omitida";
+                            valor: AppData.mov_base_objetivo_str;
+                            acento: #1e3a8a;
+                        }
+                        ResumenMovCard {
+                            horizontal-stretch: 1;
+                            etiqueta: "Base que resulta";
+                            valor: AppData.mov_base_resultante_str;
+                            acento: #0f766e;
+                        }
+                        ResumenMovCard {
+                            horizontal-stretch: 1;
+                            etiqueta: "Diferencia";
+                            valor: AppData.mov_diferencia_str;
+                            acento: AppData.mov_cuadra ? #15803d : #b91c1c;
+                        }
+                        ResumenMovCard {
+                            horizontal-stretch: 1;
+                            etiqueta: "Movimientos marcados";
+                            valor: AppData.mov_asc_count + " ASC · " + AppData.mov_desc_count + " DESC";
+                            acento: #334155;
+                        }
+                    }
+
+                    // Avisos (mismo estilo amarillo que Papel de trabajo; colapsables si hay más de 3)
+                    if AppData.mov_avisos.length > 0 : Rectangle {
+                        background: #fef3c7;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #fcd34d;
+
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 3px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    text: "Avisos antes de guardar los archivos";
+                                    font-size: 11.5px;
+                                    font-weight: 800;
+                                    color: #92400e;
+                                    wrap: word-wrap;
+                                    cross-axis-self-alignment: center;
+                                }
+
+                                if AppData.mov_avisos.length > 3 : Rectangle {
+                                    cross-axis-self-alignment: center;
+                                    background: transparent;
+
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 2px;
+                                        Text {
+                                            text: root.avisos_expandidos
+                                                ? "Ocultar avisos"
+                                                : "Ver los " + AppData.mov_avisos.length + " avisos";
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            color: ta_avisos.has-hover ? #78350f : #b45309;
+                                            cross-axis-self-alignment: center;
+                                        }
+                                    }
+                                    ta_avisos := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.avisos_expandidos = !root.avisos_expandidos; }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 0px;
+                                for aviso[i] in AppData.mov_avisos : VerticalLayout {
+                                    if root.avisos_expandidos || i < 3 : VerticalLayout {
+                                        padding-top: 2px;
+                                        Text {
+                                            text: "• " + aviso;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: #92400e;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Tabla de movimientos
+                    Rectangle {
+                        background: #ffffff;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #cbd5e1;
+                        clip: true;
+
+                        VerticalLayout {
+                            // Encabezado
+                            Rectangle {
+                                background: #0f172a;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        width: root.col_inc;
+                                        text: "Incluir";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: center;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 3;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        Text {
+                                            text: "Persona";
+                                            font-size: 10.5px;
+                                            font-weight: 700;
+                                            color: #ffffff;
+                                            horizontal-alignment: left;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    Text {
+                                        width: root.col_nss;
+                                        text: "NSS";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: left;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    Text {
+                                        width: root.col_tipo;
+                                        text: "Tipo";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: center;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    Text {
+                                        width: root.col_fecha;
+                                        text: "Fecha";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: center;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    Text {
+                                        width: root.col_sdi;
+                                        text: "SDI";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: right;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 4;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        Text {
+                                            text: "Motivo";
+                                            font-size: 10.5px;
+                                            font-weight: 700;
+                                            color: #ffffff;
+                                            horizontal-alignment: left;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    Text {
+                                        width: root.col_accion;
+                                        text: "Acción";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: center;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                }
+                            }
+
+                            if AppData.mov_filas.length == 0 : Rectangle {
+                                min-height: 54px;
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    alignment: center;
+                                    Text {
+                                        text: "No hay movimientos generados con el salario propuesto actual.";
+                                        font-size: 12px;
+                                        color: #64748b;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                }
+                            }
+
+                            for fila[idx] in AppData.mov_filas : Rectangle {
+                                background: fila.incluido
+                                    ? (Math.mod(idx, 2) == 0 ? #ffffff : #f8fafc)
+                                    : #f1f5f9;
+                                border-width: 1px;
+                                border-color: #e2e8f0;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    spacing: 8px;
+
+                                    // Casilla incluir
+                                    Rectangle {
+                                        width: root.col_inc;
+                                        height: 26px;
+                                        cross-axis-self-alignment: center;
+                                        border-radius: 4px;
+                                        background: chk_inc.has-hover ? #e2e8f0 : transparent;
+
+                                        Text {
+                                            text: fila.incluido ? "☑" : "☐";
+                                            font-size: 15px;
+                                            color: fila.incluido ? #1d4ed8 : #64748b;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        chk_inc := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { AppLogic.movimientos_toggle_incluir(fila.clave); }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 3;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        Text {
+                                            text: fila.persona;
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            color: fila.incluido ? #0f172a : #64748b;
+                                            horizontal-alignment: left;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    Text {
+                                        width: root.col_nss;
+                                        text: fila.nss;
+                                        font-size: 11px;
+                                        font-family: "Noto Sans Mono";
+                                        color: fila.incluido ? #334155 : #64748b;
+                                        horizontal-alignment: left;
+                                        cross-axis-self-alignment: center;
+                                    }
+
+                                    // Etiqueta tipo ASC verde / DESC naranja
+                                    Rectangle {
+                                        width: root.col_tipo;
+                                        height: 22px;
+                                        cross-axis-self-alignment: center;
+                                        border-radius: 5px;
+                                        background: fila.tipo == "ASC"
+                                            ? (fila.incluido ? #dcfce7 : #e2e8f0)
+                                            : (fila.incluido ? #ffedd5 : #e2e8f0);
+                                        border-width: 1px;
+                                        border-color: fila.tipo == "ASC"
+                                            ? (fila.incluido ? #86efac : #cbd5e1)
+                                            : (fila.incluido ? #fdba74 : #cbd5e1);
+
+                                        Text {
+                                            text: fila.tipo;
+                                            font-size: 10px;
+                                            font-weight: 800;
+                                            color: fila.tipo == "ASC"
+                                                ? (fila.incluido ? #166534 : #64748b)
+                                                : (fila.incluido ? #c2410c : #64748b);
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    Text {
+                                        width: root.col_fecha;
+                                        text: fila.fecha;
+                                        font-size: 11px;
+                                        color: fila.incluido ? #1e293b : #64748b;
+                                        horizontal-alignment: center;
+                                        cross-axis-self-alignment: center;
+                                    }
+
+                                    Text {
+                                        width: root.col_sdi;
+                                        text: fila.sdi;
+                                        font-size: 11.5px;
+                                        font-weight: 700;
+                                        color: fila.incluido ? #0f172a : #64748b;
+                                        horizontal-alignment: right;
+                                        cross-axis-self-alignment: center;
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 4;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        Text {
+                                            text: fila.motivo;
+                                            font-size: 11px;
+                                            color: fila.incluido ? #475569 : #64748b;
+                                            horizontal-alignment: left;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        width: root.col_accion;
+                                        height: 26px;
+                                        cross-axis-self-alignment: center;
+                                        border-radius: 5px;
+                                        background: btn_ed.has-hover ? #dbeafe : #eff6ff;
+                                        border-width: 1px;
+                                        border-color: #93c5fd;
+
+                                        Text {
+                                            text: "Editar";
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            color: #1d4ed8;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        btn_ed := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { AppLogic.movimientos_editar_abrir(fila.nss); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Personas de la revisión sin movimientos
+                    if AppData.mov_sin_movimientos.length > 0 : Rectangle {
+                        background: #ffffff;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #cbd5e1;
+                        clip: true;
+
+                        VerticalLayout {
+                            Rectangle {
+                                background: #f1f5f9;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    Text {
+                                        text: "Sin movimientos (" + AppData.mov_sin_movimientos.length + ")";
+                                        font-size: 11.5px;
+                                        font-weight: 800;
+                                        color: #334155;
+                                        wrap: word-wrap;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                }
+                            }
+
+                            for per[idx] in AppData.mov_sin_movimientos : Rectangle {
+                                background: Math.mod(idx, 2) == 0 ? #ffffff : #f8fafc;
+                                border-width: 1px;
+                                border-color: #e2e8f0;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    spacing: 8px;
+
+                                    Rectangle { width: root.col_inc; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 3;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        Text {
+                                            text: per.persona;
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            color: #334155;
+                                            horizontal-alignment: left;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    Text {
+                                        width: root.col_nss;
+                                        text: per.nss;
+                                        font-size: 11px;
+                                        font-family: "Noto Sans Mono";
+                                        color: #475569;
+                                        horizontal-alignment: left;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    Rectangle { width: root.col_tipo; }
+                                    Rectangle { width: root.col_fecha; }
+                                    Text {
+                                        width: root.col_sdi;
+                                        text: per.sdi_propuesto;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: #475569;
+                                        horizontal-alignment: right;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 4;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        Text {
+                                            text: per.detalle;
+                                            font-size: 11px;
+                                            color: #64748b;
+                                            horizontal-alignment: left;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: root.col_accion;
+                                        height: 26px;
+                                        cross-axis-self-alignment: center;
+                                        border-radius: 5px;
+                                        background: btn_ed_sin.has-hover ? #dbeafe : #eff6ff;
+                                        border-width: 1px;
+                                        border-color: #93c5fd;
+
+                                        Text {
+                                            text: "Editar";
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            color: #1d4ed8;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        btn_ed_sin := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { AppLogic.movimientos_editar_abrir(per.nss); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pie siempre visible
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                Rectangle {
+                    height: 36px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_mov_can.has-hover ? #f1f5f9 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Cancelar";
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: #475569;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_mov_can := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.movimientos_cerrar(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 36px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_mov_save.has-hover ? #15803d : #16a34a;
+
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        alignment: center;
+                        Text {
+                            text: "Guardar archivos…";
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_mov_save := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.movimientos_guardar_archivos(); }
+                    }
+                }
+            }
+        }
+
+        // Panel interno para editar nombre separado y SDI propio de una persona
+        if AppData.mov_editar_abierto : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #0f172a66;
+            z: 20;
+
+            TouchArea { }
+
+            tarjeta_ed := Rectangle {
+                width: Math.min(640px, parent.width - 32px);
+                height: Math.min(
+                    top_ed.preferred-height + campos_ed.preferred-height + pie_ed.preferred-height + 56px,
+                    parent.height - 32px
+                );
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #cbd5e1;
+                drop-shadow-color: #0f172a33;
+                drop-shadow-blur: 20px;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 10px;
+
+                    top_ed := VerticalLayout {
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                Text {
+                                    text: "Editar persona";
+                                    font-size: 15.5px;
+                                    font-weight: 800;
+                                    color: #0f172a;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "NSS: " + AppData.mov_editar_nss;
+                                    font-size: 11.5px;
+                                    font-family: "Noto Sans Mono";
+                                    color: #64748b;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 30px;
+                                height: 30px;
+                                cross-axis-self-alignment: center;
+                                border-radius: 6px;
+                                background: close_ed.has-hover ? #fee2e2 : #f8fafc;
+                                border-width: 1px;
+                                border-color: #e2e8f0;
+                                Text {
+                                    text: "✕";
+                                    font-size: 13px;
+                                    font-weight: 800;
+                                    color: #b91c1c;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                close_ed := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { AppLogic.movimientos_editar_cerrar(); }
+                                }
+                            }
+                        }
+
+                        if AppData.form_error_general != "" : Rectangle {
+                            background: #fef2f2;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: #fecaca;
+                            HorizontalLayout {
+                                padding: 8px;
+                                Text {
+                                    text: AppData.form_error_general;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: #991b1b;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                }
+                            }
+                        }
+                    }
+
+                    ScrollView {
+                        content-width: self.width;
+                        vertical-stretch: 1;
+
+                        campos_ed := VerticalLayout {
+                            property <bool> dos_columnas: tarjeta_ed.width >= 520px;
+                            padding-right: 6px;
+                            spacing: 10px;
+
+                            if self.dos_columnas : HorizontalLayout {
+                                spacing: 12px;
+                                CampoPaternoEd {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                }
+                                CampoMaternoEd {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                }
+                            }
+                            if self.dos_columnas : HorizontalLayout {
+                                spacing: 12px;
+                                CampoNombresEd {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                }
+                                CampoSdiPropioEd {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                }
+                            }
+                            if !self.dos_columnas : VerticalLayout {
+                                spacing: 8px;
+                                CampoPaternoEd { }
+                                CampoMaternoEd { }
+                                CampoNombresEd { }
+                                CampoSdiPropioEd { }
+                            }
+                        }
+                    }
+
+                    pie_ed := HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+
+                        Rectangle {
+                            height: 34px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: btn_ed_can.has-hover ? #f1f5f9 : #f8fafc;
+                            border-width: 1px;
+                            border-color: #cbd5e1;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                alignment: center;
+                                Text {
+                                    text: "Cancelar";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: #475569;
+                                    cross-axis-self-alignment: center;
+                                }
+                            }
+                            btn_ed_can := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.movimientos_editar_cerrar(); }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 34px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: btn_ed_ok.has-hover ? #1d4ed8 : #2563eb;
+
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                alignment: center;
+                                Text {
+                                    text: "Guardar";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #ffffff;
+                                    cross-axis-self-alignment: center;
+                                }
+                            }
+                            btn_ed_ok := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.movimientos_editar_guardar(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Confirmación cuando la base no cuadra al guardar archivos
+        if AppData.mov_confirmar_guardar : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #0f172a66;
+            z: 30;
+
+            TouchArea { }
+
+            Rectangle {
+                width: Math.min(460px, parent.width - 32px);
+                height: panel_conf.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #fcd34d;
+                drop-shadow-color: #0f172a33;
+                drop-shadow-blur: 20px;
+
+                panel_conf := VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "La base no cuadra";
+                        font-size: 15.5px;
+                        font-weight: 800;
+                        color: #92400e;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: AppData.mov_confirmar_mensaje;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        color: #1e293b;
+                        wrap: word-wrap;
+                    }
+
+                    FlexboxLayout {
+                        alignment: end;
+                        spacing: 8px;
+
+                        Rectangle {
+                            height: 34px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: btn_cf_no.has-hover ? #f1f5f9 : #f8fafc;
+                            border-width: 1px;
+                            border-color: #cbd5e1;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                alignment: center;
+                                Text {
+                                    text: "Cancelar";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: #475569;
+                                    cross-axis-self-alignment: center;
+                                }
+                            }
+                            btn_cf_no := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.movimientos_confirmar_guardar_no(); }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 34px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: btn_cf_si.has-hover ? #b45309 : #d97706;
+
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                alignment: center;
+                                Text {
+                                    text: "Guardar de todos modos";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #ffffff;
+                                    cross-axis-self-alignment: center;
+                                }
+                            }
+                            btn_cf_si := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.movimientos_confirmar_guardar_si(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -49,6 +49,26 @@ export struct Corp02MesFila {
     es_total: bool,
 }
 
+// Fila de movimiento de salario (ASC / DESC) en el modal «Movimientos ASC/DESC».
+export struct MovimientoFila {
+    clave: string,
+    nss: string,
+    persona: string,
+    tipo: string,
+    fecha: string,
+    sdi: string,
+    motivo: string,
+    incluido: bool,
+}
+
+// Persona de la revisión sin movimientos generados (editable desde «Movimientos ASC/DESC»).
+export struct MovimientoSinPersona {
+    nss: string,
+    persona: string,
+    sdi_propuesto: string,
+    detalle: string,
+}
+
 // Revisión de discrepancias antes de cargar cédulas/nóminas (ver src/carga_revision_ui.rs)
 export struct CargaArchivoUi {
     nombre: string,
@@ -1860,6 +1880,7 @@ export global AppData {
     in-out property <string> papel_trabajo_base_omitida_str: "$0.00";
     in-out property <string> papel_trabajo_sdi_necesario_str: "-";
     in-out property <string> papel_trabajo_otras_percepciones_str: "$0.00";
+    in-out property <string> papel_trabajo_aviso_sdi_propio: "";
     in-out property <[string]> papel_trabajo_avisos: [];
 
     // Modal «Cuotas y CORP-02» (cuotas de diferencias, formato CORP-02 y escrito Word)
@@ -1892,6 +1913,8 @@ export global AppData {
     in-out property <string> corp02_fiscal_cp: "";
     in-out property <string> corp02_telefono: "";
     in-out property <string> corp02_correo: "";
+    in-out property <string> corp02_despacho_telefono: "";
+    in-out property <string> corp02_despacho_correo: "";
     in-out property <bool> corp02_espontanea: true;
     in-out property <string> corp02_trabajadores: "0";
     in-out property <[string]> corp02_obras_opciones: [];
@@ -1906,6 +1929,30 @@ export global AppData {
     in-out property <string> corp02_centro_cp: "";
     in-out property <string> corp02_lugar: "";
     in-out property <string> corp02_fecha: "";
+
+    // Modal «Movimientos ASC/DESC» (modificaciones de salario tipo 07)
+    in-out property <bool> mov_mostrar: false;
+    in-out property <string> mov_subtitulo: "";
+    in-out property <string> mov_sdi_input: "";
+    in-out property <string> mov_guia_input: "";
+    in-out property <bool> mov_ajustar: true;
+    in-out property <string> mov_base_objetivo_str: "$0.00";
+    in-out property <string> mov_base_resultante_str: "$0.00";
+    in-out property <string> mov_diferencia_str: "$0.00";
+    in-out property <bool> mov_cuadra: true;
+    in-out property <int> mov_asc_count: 0;
+    in-out property <int> mov_desc_count: 0;
+    in-out property <[string]> mov_avisos: [];
+    in-out property <[MovimientoFila]> mov_filas: [];
+    in-out property <[MovimientoSinPersona]> mov_sin_movimientos: [];
+    in-out property <bool> mov_editar_abierto: false;
+    in-out property <string> mov_editar_nss: "";
+    in-out property <string> mov_editar_paterno: "";
+    in-out property <string> mov_editar_materno: "";
+    in-out property <string> mov_editar_nombres: "";
+    in-out property <string> mov_editar_sdi_propio: "";
+    in-out property <bool> mov_confirmar_guardar: false;
+    in-out property <string> mov_confirmar_mensaje: "";
 
     // Modal global de Error de Sistema / Guardado Atómico (PostgreSQL + rustfs)
     // Errores del formulario/modal abierto (solo hay uno abierto a la vez).
@@ -2447,6 +2494,21 @@ callback recargar_cedulas_view();
     callback corp02_seleccionar_obra(int);
     callback corp02_exportar_excel();
     callback corp02_exportar_word();
+    callback corp02_usar_contacto_en_todos();
+
+    // Callbacks del modal «Movimientos ASC/DESC»
+    callback movimientos_abrir();
+    callback movimientos_cerrar();
+    callback movimientos_cambiar_sdi(string);
+    callback movimientos_cambiar_guia(string);
+    callback movimientos_toggle_ajustar();
+    callback movimientos_toggle_incluir(string);
+    callback movimientos_editar_abrir(string);
+    callback movimientos_editar_cerrar();
+    callback movimientos_editar_guardar();
+    callback movimientos_guardar_archivos();
+    callback movimientos_confirmar_guardar_si();
+    callback movimientos_confirmar_guardar_no();
 
     // Actualizaciones de Software
     callback check_for_updates();
