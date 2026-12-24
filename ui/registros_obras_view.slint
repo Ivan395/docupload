@@ -435,10 +435,10 @@ export component RegistrosObrasView inherits Rectangle {
                         spacing: 4px;
                         Text { text: "SUBDELEGACIÓN IMSS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
                         Text {
-                            text: AppData.selected_rp_subdelegacion != "" ? AppData.selected_rp_subdelegacion : "01 Hidalgo Sur";
+                            text: AppData.selected_rp_subdelegacion != "" ? AppData.selected_rp_subdelegacion : "Sin capturar";
                             font-size: 15px;
-                            font-weight: 800;
-                            color: #0f172a;
+                            font-weight: AppData.selected_rp_subdelegacion != "" ? 800 : 400;
+                            color: AppData.selected_rp_subdelegacion != "" ? #0f172a : #94a3b8;
                         }
                     }
 

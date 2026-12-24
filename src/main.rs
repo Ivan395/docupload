@@ -280,6 +280,7 @@ fn abrir_base_en_segundo_plano(ui_weak: slint::Weak<MainWindow>, inhabiles: Arc<
                         &format!("Error inicializando esquema: {}", detailed),
                     );
                 }
+                crate::analista_view_logic::refrescar_analista_del_equipo();
                 if let Ok(set) = fetch_imss_inhabiles(&mut client) {
                     if let Ok(mut inhabiles_lock) = inhabiles.write() {
                         *inhabiles_lock = set;
@@ -755,20 +756,18 @@ fn load_clientes_ui(ui: &MainWindow, pool: &DbPool) {
                     return false;
                 }
             }
-            if filter_tab == 1 && !c.has_ingested_data {
+            let tiene_datos = c.tiene_nominas || c.tiene_cedulas;
+            if filter_tab == 1 && !tiene_datos {
                 return false;
             }
-            if filter_tab == 2 && c.has_ingested_data {
+            if filter_tab == 2 && tiene_datos {
                 return false;
             }
             true
         })
         .map(|c| {
-            let status_label = if c.has_ingested_data {
-                "• Nóminas & Cédulas Vinculadas".into()
-            } else {
-                "• Recién Creado - Sin Cédulas".into()
-            };
+            let tiene_datos = c.tiene_nominas || c.tiene_cedulas;
+            let status_label = format!("• {}", crate::db::etiqueta_datos(c.tiene_nominas, c.tiene_cedulas)).into();
             let reg_str = if !c.regimen_fiscal_clave.is_empty() {
                 format!("{} - {}", c.regimen_fiscal_clave, c.regimen_fiscal_nombre).into()
             } else {
@@ -785,9 +784,9 @@ fn load_clientes_ui(ui: &MainWindow, pool: &DbPool) {
                 regimen_fiscal: reg_str,
                 registros_patronales_count: c.registros_patronales_count,
                 empleados_count: c.empleados_count,
-                has_ingested_data: c.has_ingested_data,
+                has_ingested_data: tiene_datos,
                 status_label,
-                is_sat_locked: !c.has_ingested_data,
+                is_sat_locked: !tiene_datos,
             }
         })
         .collect();
@@ -845,12 +844,13 @@ fn load_registros_patronales_ui(ui: &MainWindow, pool: &DbPool, client_id: &str)
                 area_geografica: rp.area_geografica.into(),
                 delegacion: rp.delegacion.into(),
                 subdelegacion: rp.subdelegacion.into(),
-                prima_riesgo: format!("{:.5}", rp.prima_riesgo).into(),
+                prima_riesgo: crate::db::texto_prima(rp.prima_riesgo).into(),
                 clase_nombre: rp.clase_nombre.into(),
                 fraccion_codigo: rp.fraccion_codigo.into(),
                 fraccion_actividad: rp.fraccion_actividad.into(),
                 empleados_count: rp.empleados_count,
-                has_ingested_data: rp.has_ingested_data,
+                has_ingested_data: rp.tiene_nominas || rp.tiene_cedulas,
+                estado_label: crate::db::etiqueta_datos(rp.tiene_nominas, rp.tiene_cedulas).into(),
                 is_valid_structure: is_valid,
             }
         })
@@ -7076,7 +7076,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 app_data.set_edit_cliente_representante_legal(c.representante_legal.into());
                                 app_data.set_edit_cliente_rfc(c.rfc.into());
                                 app_data.set_edit_cliente_curp(c.curp.into());
-                                app_data.set_edit_cliente_has_data(c.has_ingested_data);
+                                app_data.set_edit_cliente_has_data(c.tiene_nominas || c.tiene_cedulas);
                                 if c.tipo_persona.is_empty() {
                                     app_data.set_edit_cliente_tipo_persona_val("-- Seleccionar Tipo Persona --".into());
                                 } else {
@@ -7631,8 +7631,8 @@ fn main() -> Result<(), slint::PlatformError> {
                                 app_data.set_rp_form_area_geografica(rp.area_geografica.into());
                                 app_data.set_rp_form_delegacion(rp.delegacion.into());
                                 app_data.set_rp_form_subdelegacion(rp.subdelegacion.into());
-                                app_data.set_rp_form_prima_riesgo(format!("{:.5}", rp.prima_riesgo).into());
-                                app_data.set_rp_form_complementary_enabled(rp.has_ingested_data);
+                                app_data.set_rp_form_prima_riesgo(crate::db::texto_prima(rp.prima_riesgo).into());
+                                app_data.set_rp_form_complementary_enabled(rp.tiene_nominas || rp.tiene_cedulas);
                                 run_validate_rp_form(&ui);
                                 app_data.set_show_rp_modal(true);
 
