@@ -559,6 +559,8 @@ where
                 st.omitidos = lectura.omitidos;
                 if n > 0 {
                     st.cuotas = lectura.meses;
+                    // Quita el aviso «Faltan las diferencias pagadas» de un intento anterior.
+                    form_errors::limpiar(win);
                     recordar(&pool_w, &st, &leer_datos_de_ui(win, &st));
                 }
                 publicar_paso1_ui(win, &st, true);

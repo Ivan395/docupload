@@ -559,6 +559,9 @@ export component RegistrosObrasView inherits Rectangle {
 
         // 5. Lista de Obras en ScrollView
         ScrollView {
+            // Al buscar se vuelve arriba: si no, los primeros resultados quedan ocultos.
+            property <string> busqueda: AppData.obras_search;
+            changed busqueda => { self.content-y = 0px; }
             content-width: self.width;
             vertical-stretch: 1;
 

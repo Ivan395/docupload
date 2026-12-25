@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 37] = [
+const ESCENAS: [Escena; 38] = [
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -108,6 +108,7 @@ const ESCENAS: [Escena; 37] = [
     Escena { nombre: "documentos_quitar", vista: 3, preparar: escena_documentos_quitar },
     Escena { nombre: "documentos_solo_lectura", vista: 3, preparar: escena_documentos_solo_lectura },
     Escena { nombre: "clientes_preparando", vista: 1, preparar: escena_clientes_preparando },
+    Escena { nombre: "alertas_una", vista: 1, preparar: escena_alertas_una },
 ];
 
 /// Empleados falsos de la asignación por empleado (25) y de las filas con discrepancia.
@@ -510,6 +511,8 @@ fn limpiar_escena(a: &AppData) {
     a.set_form_error_titulo("".into());
     a.set_form_error_general("".into());
     a.set_show_solicitar_permiso(false);
+    a.set_show_colaboracion_modal(false);
+    a.set_colaboracion_alertas(ModelRc::default());
     a.set_show_compartir_revision(false);
     a.set_show_conceder_permiso_modal(false);
     a.set_show_historial_fases_modal(false);
@@ -1055,6 +1058,19 @@ fn escena_clientes_preparando(a: &AppData) {
         "Se están descargando los datos. Esto puede tardar unos minutos la primera vez.".into(),
     );
     a.set_clientes_list(ModelRc::default());
+}
+
+fn escena_alertas_una(a: &AppData) {
+    a.set_colaboracion_pestana(0);
+    a.set_colaboracion_alertas(ModelRc::new(VecModel::from(vec![AlertaUi {
+        id: "al0".into(),
+        tipo: "CAMBIO_RECHAZADO".into(),
+        resumen: "Un cambio se rechazó: no tienes permiso vigente sobre la revisión.".into(),
+        revision: "REVISIÓN DE PRUEBA".into(),
+        fecha: "24/12/2026 15:41".into(),
+        ..Default::default()
+    }])));
+    a.set_show_colaboracion_modal(true);
 }
 
 fn preparar_movimientos_base(a: &AppData) {
@@ -2042,6 +2058,60 @@ fn captura_vistas() {
     drop(timer);
     println!("Capturas en {}: {}", dir.display(), pngs.borrow().len());
     assert_eq!(pngs.borrow().len(), pasos.len());
+}
+
+/// Al cambiar la búsqueda, la lista de Clientes vuelve arriba aunque se hubiera desplazado.
+#[test]
+#[ignore]
+fn buscar_vuelve_arriba() {
+    use slint::platform::WindowEvent;
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
+    llenar_datos(&win);
+    win.global::<AppData>().set_current_view(1);
+    win.show().expect("no se pudo mostrar la ventana");
+
+    // Franja de la lista (debajo del buscador, sin su texto ni la barra de estado).
+    fn lista(win: &MainWindow) -> Vec<u8> {
+        let b = win.window().take_snapshot().expect("sin captura");
+        let fila = b.width() as usize * 4;
+        let (desde, hasta) = (b.height() as usize / 4, b.height() as usize * 9 / 10);
+        b.as_bytes()[desde * fila..hasta * fila].to_vec()
+    }
+    let fotos = Rc::new(RefCell::new(Vec::<Vec<u8>>::new()));
+    let paso = Rc::new(Cell::new(0));
+    let timer = slint::Timer::default();
+    {
+        let (w, fotos, paso) = (win.as_weak(), fotos.clone(), paso.clone());
+        timer.start(slint::TimerMode::Repeated, INTERVALO, move || {
+            let Some(win) = w.upgrade() else { return };
+            let position = slint::LogicalPosition::new(900.0, 500.0);
+            match paso.get() {
+                1 => {
+                    fotos.borrow_mut().push(lista(&win));
+                    win.window().dispatch_event(WindowEvent::PointerMoved { position });
+                    win.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -600.0 });
+                }
+                4 => {
+                    fotos.borrow_mut().push(lista(&win));
+                    win.global::<AppData>().set_clientes_search("cliente".into());
+                    win.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(5.0, 5.0) });
+                }
+                7 => {
+                    fotos.borrow_mut().push(lista(&win));
+                    let _ = slint::quit_event_loop();
+                }
+                _ => {}
+            }
+            paso.set(paso.get() + 1);
+        });
+    }
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+    let fotos = fotos.borrow();
+    assert_eq!(fotos.len(), 3);
+    assert!(fotos[0] != fotos[1], "la rueda no desplazó la lista: la prueba no demuestra nada");
+    assert!(fotos[0] == fotos[2], "al buscar, la lista no volvió arriba");
 }
 
 /// Envía una tecla (pulsar y soltar) a la ventana, con Ctrl si se pide.
