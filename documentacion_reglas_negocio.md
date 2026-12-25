@@ -902,3 +902,9 @@ Exporta `./output/Reporte_Nominas_<Cliente>_<YYYYMMDD_HHMMSS>.xlsx` sobre `filte
 - **Avisos de reportes sin datos** (`ui/models.slint`, `ui/main_view.slint`, `ui/sidebar.slint`): `aviso_sin_nominas()` y `aviso_sin_liquidaciones()` distinguen si falta elegir una revisión o si la revisión elegida aún no tiene nóminas/cédulas cargadas.
 - **Etiqueta de cliente sin viñeta** (`src/main.rs`): `status_label` en las tarjetas de Clientes muestra directamente el texto de `etiqueta_datos` sin la viñeta inicial.
 - **Fecha real de documentos y membretes recibidos** (`crates/docu_local/src/remoto.rs`, `crates/docu_local/src/sync.rs`): `AlmacenObjetos::listar_con_fecha` obtiene `last_modified` de RustFS en una sola llamada; al registrar archivos por bajar se guarda esa fecha (UTC con milisegundos) en `vault_objects.inserted_at` y se reparan en una transacción los `DOCUMENTOS/`, `DOCUMENTOS_CLIENTE/` y `MEMBRETES/` activos y sincronizados cuya fecha local sea posterior a la subida, sin tocar `updated_at`, otras categorías ni el equipo que subió el archivo.
+
+## Detalles de interfaz (0.6.26)
+
+- **Cuotas y CORP-02** (`src/corp02_view_logic.rs`): al cargar los PDF de diferencias se quita el aviso «Faltan las diferencias pagadas» que hubiera quedado de un intento anterior.
+- **Buscadores** (`ui/clientes_view.slint`, `ui/registros_patronales_view.slint`, `ui/revisiones_view.slint`, `ui/empleados_view.slint`, `ui/registros_obras_view.slint`): al cambiar el texto buscado la lista vuelve arriba, para que se vean los primeros resultados.
+- **Permisos y alertas** (`ui/colaboracion_modal.slint`): las tarjetas conservan su altura natural aunque haya una sola.
