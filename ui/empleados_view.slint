@@ -328,6 +328,9 @@ export component EmpleadosView inherits Rectangle {
 
                     // Filas de Empleados
                     ScrollView {
+                        // Al buscar se vuelve arriba: si no, los primeros resultados quedan ocultos.
+                        property <string> busqueda: AppData.empleados_search;
+                        changed busqueda => { self.content-y = 0px; }
                         content-width: self.width;
                         vertical-stretch: 1;
 
