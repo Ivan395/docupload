@@ -517,37 +517,35 @@ pub fn wire_escritos_callbacks(
                 move || -> Result<PathBuf, String> {
                     // Guarda solo la fecha de notificación si se capturó; NO se marca como entregado.
                     if let (Some(id_rev), Some(pool)) = (id_revision, pool_notif) {
-                        if let Ok(mut client) = pool.get() {
-                            let editable = permisos::estado_edicion(
-                                &mut client,
-                                id_rev,
-                                id_analista_actual(),
-                            )
-                            .map(|e| e.editable)
-                            .unwrap_or(false);
-                            if editable {
-                                match plazos_tramite::leer_guardados(&mut client, id_rev) {
-                                    Ok(mut guardados) => {
-                                        if guardados.notificacion_no_validacion != fecha_notificacion
-                                            && fecha_notificacion.is_some()
-                                        {
-                                            guardados.notificacion_no_validacion =
-                                                fecha_notificacion;
-                                            if let Err(e) = plazos_tramite::guardar_guardados(
-                                                &mut client,
-                                                id_rev,
-                                                &guardados,
-                                            ) {
-                                                log::warn!(
-                                                    "Escritos: no se pudo guardar notificacion_no_validacion: {e}"
-                                                );
-                                            }
+                        if fecha_notificacion.is_some() {
+                            if let Ok(mut client) = pool.get() {
+                                let editable = permisos::estado_edicion(
+                                    &mut client,
+                                    id_rev,
+                                    id_analista_actual(),
+                                )
+                                .map(|e| e.editable)
+                                .unwrap_or(false);
+                                if editable {
+                                    let actual: Option<NaiveDate> = client
+                                        .query_opt(
+                                            "SELECT fecha_notificacion_no_validacion FROM revisiones WHERE id = $1",
+                                            &[&id_rev],
+                                        )
+                                        .ok()
+                                        .flatten()
+                                        .and_then(|fila| fila.get(0));
+                                    if actual != fecha_notificacion {
+                                        match plazos_tramite::guardar_no_validacion(
+                                            &mut client,
+                                            id_rev,
+                                            fecha_notificacion,
+                                        ) {
+                                            Ok(()) => crate::sync_local::notificar_cambios_locales(),
+                                            Err(e) => log::warn!(
+                                                "Escritos: no se pudo guardar notificacion_no_validacion: {e}"
+                                            ),
                                         }
-                                    }
-                                    Err(e) => {
-                                        log::warn!(
-                                            "Escritos: no se pudieron leer plazos guardados: {e}"
-                                        );
                                     }
                                 }
                             }

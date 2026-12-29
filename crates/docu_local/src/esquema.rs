@@ -32,11 +32,49 @@ use crate::Resultado;
 ///   PERMANENTE y TEMPORAL vigente).
 /// - 7: tabla `revisiones_fases` (historial de fases de revisión y dictamen IMSS) y marca `tablas_por_descargar`
 ///   al migrar bases ya existentes (1..=6) para recuperar filas descartadas antes de conocer la tabla.
-pub const VERSION_ESQUEMA: i64 = 7;
+/// - 8: columnas de fechas y plazos del trámite en `revisiones` (9) y `registros_obras` (1), más
+///   `correccion_espontanea` (`INTEGER`, booleano opcional) en `revisiones`, y marca
+///   `columnas_por_descargar` al migrar bases ya existentes (1..=7) para completar valores desde el servidor
+///   sin sobrescribir datos locales ni cambios pendientes.
+pub const VERSION_ESQUEMA: i64 = 8;
 
 /// Clave de `sync_estado`: arreglo JSON de tablas nuevas que deben descargarse completas del servidor
 /// (insertando solo las filas faltantes en local).
 pub const CLAVE_TABLAS_POR_DESCARGAR: &str = "tablas_por_descargar";
+
+/// Clave de `sync_estado`: mapa JSON (`tabla -> [columnas]`) de columnas nuevas que deben descargarse
+/// del servidor para completar las filas locales que las tengan en NULL sin pisar cambios pendientes.
+pub const CLAVE_COLUMNAS_POR_DESCARGAR: &str = "columnas_por_descargar";
+
+/// Columnas de fechas y plazos del trámite agregadas en `revisiones` en el esquema 8.
+pub const COLUMNAS_FECHAS_REVISIONES: [&str; 9] = [
+    "fecha_notificacion_invitacion",
+    "fecha_solicitud_prorroga",
+    "fecha_notificacion_complementaria",
+    "fecha_entrega_complementaria",
+    "fecha_notificacion_diferencias",
+    "fecha_respuesta_diferencias",
+    "fecha_conclusion_imss",
+    "fecha_notificacion_no_validacion",
+    "fecha_entrega_retomar",
+];
+
+/// Columnas de fechas del trámite agregadas en `registros_obras` en el esquema 8.
+pub const COLUMNAS_FECHAS_OBRAS: [&str; 1] = ["fecha_registro_siroc"];
+
+/// Columna booleana opcional de tipo de corrección agregada en `revisiones` en el esquema 8.
+/// En SQLite es `INTEGER` (0/1, NULL = no capturado); en el servidor es `boolean`.
+pub const COLUMNA_CORRECCION_ESPONTANEA: &str = "correccion_espontanea";
+
+/// Columnas agregadas en la migración a esquema 8 (`tabla`, lista de `(nombre, tipo_sqlite)`).
+fn columnas_esquema_8() -> [(&'static str, Vec<(&'static str, &'static str)>); 2] {
+    let mut revisiones: Vec<(&'static str, &'static str)> =
+        COLUMNAS_FECHAS_REVISIONES.iter().map(|&c| (c, "TEXT")).collect();
+    revisiones.push((COLUMNA_CORRECCION_ESPONTANEA, "INTEGER"));
+    let obras: Vec<(&'static str, &'static str)> =
+        COLUMNAS_FECHAS_OBRAS.iter().map(|&c| (c, "TEXT")).collect();
+    [("revisiones", revisiones), ("registros_obras", obras)]
+}
 
 pub const SQL_BASE: &str = include_str!("../migraciones/0001_esquema_base.sql");
 pub const SQL_SYNC: &str = include_str!("../migraciones/0002_sync_local.sql");
@@ -265,6 +303,30 @@ pub async fn aplicar_esquema(con: &mut SqliteConnection, dispositivo: &uuid::Uui
         }
         fijar_estado(&mut *tx, "aplicando_bajada", previo.as_deref()).await?;
     }
+    if (1..=7).contains(&version) {
+        // Migración a esquema 8: columnas de fechas y plazos del trámite (TEXT) y
+        // `correccion_espontanea` (INTEGER) de forma idempotente, antes de recrear
+        // vistas y disparadores, y sin encolar cambios espurios.
+        let previo = estado(&mut *tx, "aplicando_bajada").await?;
+        fijar_estado(&mut *tx, "aplicando_bajada", Some("1")).await?;
+        for (tabla, columnas) in columnas_esquema_8() {
+            let filas = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({tabla})")))
+                .fetch_all(&mut *tx)
+                .await?;
+            let existentes: Vec<String> =
+                filas.iter().filter_map(|f| f.try_get::<String, _>("name").ok()).collect();
+            for (col, tipo) in columnas {
+                if !existentes.iter().any(|c| c.as_str() == col) {
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                        "ALTER TABLE {tabla} ADD COLUMN {col} {tipo}"
+                    )))
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+        }
+        fijar_estado(&mut *tx, "aplicando_bajada", previo.as_deref()).await?;
+    }
     sqlx::raw_sql(SQL_REGLAS).execute(&mut *tx).await?;
     sqlx::raw_sql(SQL_PERMISOS).execute(&mut *tx).await?;
     sqlx::query("INSERT OR IGNORE INTO sync_reloj (id, ms, dispositivo) VALUES (1, 0, ?)")
@@ -291,6 +353,25 @@ pub async fn aplicar_esquema(con: &mut SqliteConnection, dispositivo: &uuid::Uui
         }
         let json = serde_json::to_string(&pendientes).map_err(|e| crate::Error::otro(e.to_string()))?;
         fijar_estado(&mut *tx, CLAVE_TABLAS_POR_DESCARGAR, Some(&json)).await?;
+    }
+    if (1..=7).contains(&version) {
+        // Un equipo que migra desde esquema <= 7 pudo haber recibido revisiones y obras cuando todavía
+        // no existían estas columnas; se marcan para descargar valores no nulos desde el servidor.
+        let mut pendientes: std::collections::BTreeMap<String, Vec<String>> =
+            estado(&mut *tx, CLAVE_COLUMNAS_POR_DESCARGAR)
+                .await?
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default();
+        for (tabla, columnas) in columnas_esquema_8() {
+            let lista = pendientes.entry(tabla.to_string()).or_default();
+            for (col, _) in columnas {
+                if !lista.iter().any(|c| c.as_str() == col) {
+                    lista.push(col.to_string());
+                }
+            }
+        }
+        let json = serde_json::to_string(&pendientes).map_err(|e| crate::Error::otro(e.to_string()))?;
+        fijar_estado(&mut *tx, CLAVE_COLUMNAS_POR_DESCARGAR, Some(&json)).await?;
     }
     if version >= 1 {
         // Las bases ya hidratadas guardan los `character(n)` con relleno de PostgreSQL. Se limpian aquí
@@ -597,8 +678,244 @@ mod tests {
     async fn base_nueva_no_deja_tablas_por_descargar() {
         let (_d, base) = base_temporal().await;
         assert_eq!(estado(&base.lectura, CLAVE_TABLAS_POR_DESCARGAR).await.unwrap(), None);
+        assert_eq!(estado(&base.lectura, CLAVE_COLUMNAS_POR_DESCARGAR).await.unwrap(), None);
         let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&base.lectura).await.unwrap();
         assert_eq!(version, VERSION_ESQUEMA);
+        base.cerrar().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn migracion_7_a_8_agrega_columnas_sin_encolar_y_es_idempotente() {
+        let (_d, base) = base_temporal().await;
+        let p = &base.escritura;
+        let cliente: uuid::Uuid = sqlx::query_scalar("INSERT INTO clientes (nombre) VALUES ('CONSTRUCTORA DEMO SA') RETURNING id")
+            .fetch_one(p)
+            .await
+            .unwrap();
+        let rp: uuid::Uuid = sqlx::query_scalar("INSERT INTO registros_patronales (id_cliente, registro) VALUES (?, 'Y5812345678') RETURNING id")
+            .bind(cliente)
+            .fetch_one(p)
+            .await
+            .unwrap();
+        let rev: uuid::Uuid = sqlx::query_scalar("INSERT INTO revisiones (id_registro_patronal, nombre, folio) VALUES (?, 'REV PREVIA', 'FOLIO-7') RETURNING id")
+            .bind(rp)
+            .fetch_one(p)
+            .await
+            .unwrap();
+        let obra: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin) \
+             VALUES (?, ?, 'OBRA-7', '2026-01-01', '2026-12-31') RETURNING id",
+        )
+        .bind(rev)
+        .bind(rp)
+        .fetch_one(p)
+        .await
+        .unwrap();
+
+        // Simula una base en esquema 7 sin las 11 columnas nuevas del esquema 8 ni la marca pendiente.
+        // SQLite no deja quitar columnas mientras algún disparador no se pueda resolver: se quitan todos.
+        let disparadores: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            .fetch_all(p)
+            .await
+            .unwrap();
+        for t in disparadores {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP TRIGGER {t}"))).execute(p).await.unwrap();
+        }
+        sqlx::raw_sql(
+            "DROP VIEW IF EXISTS revisiones_bloqueadas;
+             DELETE FROM sync_estado WHERE clave = 'columnas_por_descargar';",
+        )
+        .execute(p)
+        .await
+        .unwrap();
+        for col in COLUMNAS_FECHAS_REVISIONES {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE revisiones DROP COLUMN {col}")))
+                .execute(p)
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE revisiones DROP COLUMN {COLUMNA_CORRECCION_ESPONTANEA}"
+        )))
+        .execute(p)
+        .await
+        .unwrap();
+        for col in COLUMNAS_FECHAS_OBRAS {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE registros_obras DROP COLUMN {col}")))
+                .execute(p)
+                .await
+                .unwrap();
+        }
+        sqlx::query("PRAGMA user_version = 7").execute(p).await.unwrap();
+        sqlx::query("DELETE FROM sync_salida").execute(p).await.unwrap();
+
+        let mut con = p.acquire().await.unwrap();
+        aplicar_esquema(&mut con, &uuid::Uuid::now_v7()).await.unwrap();
+        drop(con);
+
+        let cols_rev: Vec<(String, String)> = sqlx::query("PRAGMA table_info(revisiones)")
+            .fetch_all(p)
+            .await
+            .unwrap()
+            .iter()
+            .map(|f| (f.try_get::<String, _>("name").unwrap(), f.try_get::<String, _>("type").unwrap()))
+            .collect();
+        for esperada in COLUMNAS_FECHAS_REVISIONES {
+            assert!(
+                cols_rev.iter().any(|(c, t)| c == esperada && t == "TEXT"),
+                "falta columna TEXT {esperada} en revisiones: {cols_rev:?}"
+            );
+        }
+        assert!(
+            cols_rev.iter().any(|(c, t)| c == COLUMNA_CORRECCION_ESPONTANEA && t == "INTEGER"),
+            "falta columna INTEGER {COLUMNA_CORRECCION_ESPONTANEA} en revisiones: {cols_rev:?}"
+        );
+        let cols_obra: Vec<(String, String)> = sqlx::query("PRAGMA table_info(registros_obras)")
+            .fetch_all(p)
+            .await
+            .unwrap()
+            .iter()
+            .map(|f| (f.try_get::<String, _>("name").unwrap(), f.try_get::<String, _>("type").unwrap()))
+            .collect();
+        for esperada in COLUMNAS_FECHAS_OBRAS {
+            assert!(
+                cols_obra.iter().any(|(c, t)| c == esperada && t == "TEXT"),
+                "falta columna TEXT {esperada} en registros_obras: {cols_obra:?}"
+            );
+        }
+
+        let (nombre, folio, conclusion, espontanea): (String, String, Option<String>, Option<i64>) =
+            sqlx::query_as(
+                "SELECT nombre, folio, fecha_conclusion_imss, correccion_espontanea FROM revisiones WHERE id = ?",
+            )
+            .bind(rev)
+            .fetch_one(p)
+            .await
+            .unwrap();
+        assert_eq!(
+            (nombre.as_str(), folio.as_str(), conclusion, espontanea),
+            ("REV PREVIA", "FOLIO-7", None, None)
+        );
+
+        let (numero, inicio, fin, siroc): (String, String, String, Option<String>) =
+            sqlx::query_as("SELECT numero, fecha_inicio, fecha_fin, fecha_registro_siroc FROM registros_obras WHERE id = ?")
+                .bind(obra)
+                .fetch_one(p)
+                .await
+                .unwrap();
+        assert_eq!((numero.as_str(), inicio.as_str(), fin.as_str(), siroc), ("OBRA-7", "2026-01-01", "2026-12-31", None));
+
+        let raw_marca = estado(p, CLAVE_COLUMNAS_POR_DESCARGAR).await.unwrap().expect("debe quedar la marca pendiente");
+        let marca: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(&raw_marca).unwrap();
+        let mut esp_rev: Vec<String> = COLUMNAS_FECHAS_REVISIONES.iter().map(|s| (*s).to_string()).collect();
+        esp_rev.push(COLUMNA_CORRECCION_ESPONTANEA.to_string());
+        let esp_obra: Vec<String> = COLUMNAS_FECHAS_OBRAS.iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(marca.get("revisiones").map(Vec::as_slice), Some(esp_rev.as_slice()));
+        assert_eq!(marca.get("registros_obras").map(Vec::as_slice), Some(esp_obra.as_slice()));
+        let encolados: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(p).await.unwrap();
+        assert_eq!(encolados, 0);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(p).await.unwrap();
+        assert_eq!(version, VERSION_ESQUEMA);
+
+        // Segunda ejecución: no tiene efecto.
+        let mut con = p.acquire().await.unwrap();
+        aplicar_esquema(&mut con, &uuid::Uuid::now_v7()).await.unwrap();
+        drop(con);
+        assert_eq!(estado(p, CLAVE_COLUMNAS_POR_DESCARGAR).await.unwrap().as_deref(), Some(raw_marca.as_str()));
+        let encolados_2: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(p).await.unwrap();
+        assert_eq!(encolados_2, 0);
+        let version_2: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(p).await.unwrap();
+        assert_eq!(version_2, VERSION_ESQUEMA);
+        base.cerrar().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn permiso_bloquea_fechas_en_revision_y_obra_ajena() {
+        let (_d, base) = base_temporal().await;
+        let p = &base.escritura;
+        let ana: uuid::Uuid = sqlx::query_scalar("INSERT INTO analistas (nombre) VALUES ('ANA DEMO') RETURNING id")
+            .fetch_one(p)
+            .await
+            .unwrap();
+        let beto: uuid::Uuid = sqlx::query_scalar("INSERT INTO analistas (nombre) VALUES ('BETO DEMO') RETURNING id")
+            .fetch_one(p)
+            .await
+            .unwrap();
+        fijar_estado(p, "analista_actual", Some(&ana.simple().to_string())).await.unwrap();
+
+        let cliente: uuid::Uuid = sqlx::query_scalar("INSERT INTO clientes (nombre) VALUES ('CLIENTE DEMO SA') RETURNING id")
+            .fetch_one(p)
+            .await
+            .unwrap();
+        let rp: uuid::Uuid = sqlx::query_scalar("INSERT INTO registros_patronales (id_cliente, registro) VALUES (?, 'Y5800000001') RETURNING id")
+            .bind(cliente)
+            .fetch_one(p)
+            .await
+            .unwrap();
+        let rev: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO revisiones (id_registro_patronal, nombre, id_analista_responsable) VALUES (?, 'REV ANA', ?) RETURNING id",
+        )
+        .bind(rp)
+        .bind(ana)
+        .fetch_one(p)
+        .await
+        .unwrap();
+        let obra: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO registros_obras (id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin) \
+             VALUES (?, ?, 'OBRA-ANA', '2026-01-01', '2026-12-31') RETURNING id",
+        )
+        .bind(rev)
+        .bind(rp)
+        .fetch_one(p)
+        .await
+        .unwrap();
+
+        // Con Beto en sesión (sin permiso): los cambios se bloquean.
+        fijar_estado(p, "analista_actual", Some(&beto.simple().to_string())).await.unwrap();
+        let err_rev = sqlx::query("UPDATE revisiones SET fecha_conclusion_imss = '2026-05-01' WHERE id = ?")
+            .bind(rev)
+            .execute(p)
+            .await
+            .unwrap_err();
+        assert!(err_rev.to_string().contains("SOLO_LECTURA"), "error inesperado en revisiones: {err_rev}");
+        let err_esp = sqlx::query("UPDATE revisiones SET correccion_espontanea = 0 WHERE id = ?")
+            .bind(rev)
+            .execute(p)
+            .await
+            .unwrap_err();
+        assert!(err_esp.to_string().contains("SOLO_LECTURA"), "error inesperado en correccion_espontanea: {err_esp}");
+        let err_obra = sqlx::query("UPDATE registros_obras SET fecha_registro_siroc = '2026-04-01' WHERE id = ?")
+            .bind(obra)
+            .execute(p)
+            .await
+            .unwrap_err();
+        assert!(err_obra.to_string().contains("SOLO_LECTURA"), "error inesperado en registros_obras: {err_obra}");
+
+        // Con la dueña en sesión: los cambios se permiten.
+        fijar_estado(p, "analista_actual", Some(&ana.simple().to_string())).await.unwrap();
+        sqlx::query("UPDATE revisiones SET fecha_conclusion_imss = '2026-05-01', correccion_espontanea = 0 WHERE id = ?")
+            .bind(rev)
+            .execute(p)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE registros_obras SET fecha_registro_siroc = '2026-04-01' WHERE id = ?")
+            .bind(obra)
+            .execute(p)
+            .await
+            .unwrap();
+        let (f_rev, esp): (Option<String>, Option<i64>) =
+            sqlx::query_as("SELECT fecha_conclusion_imss, correccion_espontanea FROM revisiones WHERE id = ?")
+                .bind(rev)
+                .fetch_one(p)
+                .await
+                .unwrap();
+        let f_obra: Option<String> = sqlx::query_scalar("SELECT fecha_registro_siroc FROM registros_obras WHERE id = ?")
+            .bind(obra)
+            .fetch_one(p)
+            .await
+            .unwrap();
+        assert_eq!((f_rev.as_deref(), esp), (Some("2026-05-01"), Some(0)));
+        assert_eq!(f_obra.as_deref(), Some("2026-04-01"));
         base.cerrar().await;
     }
 

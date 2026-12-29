@@ -1015,6 +1015,31 @@ fn sort_revisiones_vec(list: &mut [RevisionData], field: &str, asc: bool) {
     });
 }
 
+/// Lee la bandera `espontanea` y las fechas adicionales guardadas de una revisión.
+/// Si no hay `id_rev` válido, devuelve `(true, PlazosGuardados::default())`.
+fn leer_datos_plazos_revision(
+    client: &mut crate::db::local::Client,
+    id_rev_str: &str,
+) -> (bool, crate::plazos_tramite::PlazosGuardados) {
+    let Ok(id_rev) = Uuid::parse_str(id_rev_str.trim()) else {
+        return (true, crate::plazos_tramite::PlazosGuardados::default());
+    };
+    let espontanea = crate::db::corp02_datos::leer_espontanea(client, id_rev);
+    let guardados = crate::plazos_tramite::leer_guardados(client, id_rev).unwrap_or_default();
+    (espontanea, guardados)
+}
+
+/// Coloca en la ficha de la revisión los cuatro campos calculados desde `LimitesRevision`.
+fn aplicar_limites_a_ficha(app_data: &AppData, limites: &crate::plazos_tramite::LimitesRevision) {
+    let fmt = |d: Option<chrono::NaiveDate>| -> slint::SharedString {
+        d.map(|f| format_date_opt(Some(f))).unwrap_or_default().into()
+    };
+    app_data.set_rev_form_fecha_max_aprobacion_imss(fmt(limites.maxima_aprobacion));
+    app_data.set_rev_form_fecha_max_entrega_rev(fmt(limites.maxima_entrega));
+    app_data.set_rev_form_fecha_max_entrega_imss(fmt(limites.maxima_revision_imss));
+    app_data.set_rev_form_fecha_entrega_con_prorroga(fmt(limites.con_prorroga));
+}
+
 fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
     if rp_id.trim().is_empty() {
         ui.global::<AppData>().set_revisiones_list(ModelRc::new(VecModel::default()));
@@ -1094,7 +1119,7 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
                     }
                 }
                 3 => {
-                    if !r.pidio_prorroga {
+                    if !r.prorroga_pedida {
                         return false;
                     }
                 }
@@ -1125,7 +1150,7 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
             );
             let limite_entrega = limite_entrega_revision(
                 r.fecha_maxima_entrega_revision,
-                r.pidio_prorroga,
+                r.prorroga_pedida,
                 r.fecha_aprobacion_prorroga,
                 r.fecha_entrega_con_prorroga,
             );
@@ -5911,46 +5936,28 @@ fn main() -> Result<(), slint::PlatformError> {
                                 app_data.set_rev_form_fecha_aprobacion_imss(format_date_opt(r.fecha_aprobacion_imss).into());
 
                                 let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
-                                let f_max_aprob = if let Some(d_ent) = r.fecha_entrega_imss {
-                                    Some(add_business_days(d_ent, 15, Some(&*holidays_set)))
-                                } else if let Some(d_aprob) = r.fecha_aprobacion_imss {
-                                    Some(add_business_days(d_aprob, 15, Some(&*holidays_set)))
-                                } else {
-                                    r.fecha_maxima_aprobacion_imss
+                                let (espontanea, guardados) = leer_datos_plazos_revision(
+                                    &mut client,
+                                    app_data.get_rev_form_id().as_str(),
+                                );
+                                let fechas_rev = crate::plazos_tramite::FechasRevision {
+                                    fecha_entrega_imss: r.fecha_entrega_imss,
+                                    fecha_aprobacion_imss: r.fecha_aprobacion_imss,
+                                    fecha_entrega_revision: r.fecha_entrega_revision,
+                                    pidio_prorroga: r.pidio_prorroga,
+                                    fecha_aprobacion_prorroga: r.fecha_aprobacion_prorroga,
+                                    espontanea,
                                 };
-                                app_data.set_rev_form_fecha_max_aprobacion_imss(format_date_opt(f_max_aprob).into());
-
-                                let f_max_rev = if let Some(d_aprob) = r.fecha_aprobacion_imss {
-                                    Some(add_business_days(d_aprob, 40, Some(&*holidays_set)))
-                                } else {
-                                    r.fecha_maxima_entrega_revision
-                                };
-                                app_data.set_rev_form_fecha_max_entrega_rev(format_date_opt(f_max_rev).into());
+                                let limites = crate::plazos_tramite::limites_revision(
+                                    &fechas_rev,
+                                    &guardados,
+                                    &*holidays_set,
+                                );
 
                                 app_data.set_rev_form_fecha_entrega_rev(format_date_opt(r.fecha_entrega_revision).into());
-                                let entrega_comp = Uuid::parse_str(app_data.get_rev_form_id().trim())
-                                    .ok()
-                                    .and_then(|id_rev| {
-                                        crate::plazos_tramite::leer_guardados(&mut client, id_rev)
-                                            .ok()
-                                            .and_then(|g| g.entrega_complementaria)
-                                    });
-                                let f_max_imss = crate::plazos_tramite::limite_revision_imss(
-                                    r.fecha_entrega_revision,
-                                    entrega_comp,
-                                    &*holidays_set,
-                                )
-                                .or(r.fecha_maxima_entrega_imss);
-                                app_data.set_rev_form_fecha_max_entrega_imss(format_date_opt(f_max_imss).into());
-
                                 app_data.set_rev_form_pidio_prorroga(r.pidio_prorroga);
                                 app_data.set_rev_form_fecha_aprobacion_prorroga(format_date_opt(r.fecha_aprobacion_prorroga).into());
-                                let f_ent_pror = if let Some(d_max) = f_max_rev {
-                                    Some(add_business_days(d_max, 10, Some(&*holidays_set)))
-                                } else {
-                                    r.fecha_entrega_con_prorroga
-                                };
-                                app_data.set_rev_form_fecha_entrega_con_prorroga(format_date_opt(f_ent_pror).into());
+                                aplicar_limites_a_ficha(&app_data, &limites);
                                 app_data.set_rev_form_periodo_inicio(format_date_opt(r.periodo_inicio).into());
                                 app_data.set_rev_form_periodo_fin(format_date_opt(r.periodo_fin).into());
                                 app_data.set_show_revision_modal(true);
@@ -5987,7 +5994,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_weak = main_window.as_weak();
         let pool_clone = db_pool.clone();
         let holidays_clone = imss_inhabiles.clone();
-        app_logic.on_submit_revision(move |id, nombre, folio, concepto_val, f_ent_rev, f_max_ent_rev, f_ent_imss, f_max_ent_imss, f_aprob_imss, pidio_pror, f_aprob_pror, f_ent_pror, per_ini, per_fin| {
+        app_logic.on_submit_revision(move |id, nombre, folio, concepto_val, f_ent_rev, _f_max_ent_rev, f_ent_imss, _f_max_ent_imss, f_aprob_imss, pidio_pror, f_aprob_pror, _f_ent_pror, per_ini, per_fin| {
             let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             let Some(ui) = ui_weak.upgrade() else { return };
             let holidays_clone = holidays_clone.clone();
@@ -6073,16 +6080,25 @@ fn main() -> Result<(), slint::PlatformError> {
                     };
 
                     let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
+                    let d_ent_imss = parse_date_opt(f_ent_imss.as_str());
                     let d_aprob = parse_date_opt(f_aprob_imss.as_str());
-                    let d_max_ent_rev = parse_date_opt(f_max_ent_rev.as_str())
-                        .or_else(|| d_aprob.map(|d| add_business_days(d, 40, Some(&*holidays_set))));
+                    let d_ent_rev = parse_date_opt(f_ent_rev.as_str());
                     let d_aprob_pror = parse_date_opt(f_aprob_pror.as_str());
-                    let d_ent_pror = if pidio_pror {
-                        d_max_ent_rev.map(|d_max| add_business_days(d_max, 10, Some(&*holidays_set)))
-                            .or_else(|| parse_date_opt(f_ent_pror.as_str()))
-                    } else {
-                        None
+                    let (espontanea, guardados) =
+                        leer_datos_plazos_revision(&mut client, id.as_str());
+                    let fechas_rev = crate::plazos_tramite::FechasRevision {
+                        fecha_entrega_imss: d_ent_imss,
+                        fecha_aprobacion_imss: d_aprob,
+                        fecha_entrega_revision: d_ent_rev,
+                        pidio_prorroga: pidio_pror,
+                        fecha_aprobacion_prorroga: d_aprob_pror,
+                        espontanea,
                     };
+                    let limites = crate::plazos_tramite::limites_revision(
+                        &fechas_rev,
+                        &guardados,
+                        &*holidays_set,
+                    );
 
                     // Los estatus se fijan en INICIADA/CORP 01 al crear y solo cambian desde la tarjeta.
                     let item = RevisionItem {
@@ -6092,15 +6108,15 @@ fn main() -> Result<(), slint::PlatformError> {
                         concepto_diferencia: conc_name,
                         nombre: nombre.to_string(),
                         folio: folio.to_string(),
-                        fecha_entrega_revision: parse_date_opt(f_ent_rev.as_str()),
-                        fecha_maxima_entrega_revision: d_max_ent_rev,
-                        fecha_entrega_imss: parse_date_opt(f_ent_imss.as_str()),
-                        fecha_maxima_entrega_imss: parse_date_opt(f_max_ent_imss.as_str()),
+                        fecha_entrega_revision: d_ent_rev,
+                        fecha_maxima_entrega_revision: limites.maxima_entrega,
+                        fecha_entrega_imss: d_ent_imss,
+                        fecha_maxima_entrega_imss: limites.maxima_revision_imss,
                         fecha_aprobacion_imss: d_aprob,
-                        fecha_maxima_aprobacion_imss: parse_date_opt(app_data.get_rev_form_fecha_max_aprobacion_imss().as_str()),
+                        fecha_maxima_aprobacion_imss: limites.maxima_aprobacion,
                         pidio_prorroga: pidio_pror,
                         fecha_aprobacion_prorroga: d_aprob_pror,
-                        fecha_entrega_con_prorroga: d_ent_pror,
+                        fecha_entrega_con_prorroga: limites.con_prorroga,
                         periodo_inicio: periodo_ini_val,
                         periodo_fin: periodo_fin_val,
                         ..Default::default()
@@ -6269,47 +6285,78 @@ fn main() -> Result<(), slint::PlatformError> {
     // Callbacks para cálculo automático de fechas en formulario de revisión
     {
         let ui_weak = main_window.as_weak();
+        let pool_clone = db_pool.clone();
         let holidays_clone = imss_inhabiles.clone();
         app_logic.on_on_fecha_entrega_imss_changed(move |date_str| {
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
-                if let Some(d) = parse_date_opt(date_str.as_str()) {
-                    let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
-                    let max_aprob = add_business_days(d, 15, Some(&*holidays_set));
-                    app_data.set_rev_form_fecha_max_aprobacion_imss(format_date_opt(Some(max_aprob)).into());
-                } else {
-                    app_data.set_rev_form_fecha_max_aprobacion_imss("".into());
-                }
+                let (espontanea, guardados) = crate::db::get_global_pool()
+                    .or_else(|| pool_clone.clone())
+                    .and_then(|pool| pool.get().ok())
+                    .map(|mut client| {
+                        leer_datos_plazos_revision(&mut client, app_data.get_rev_form_id().as_str())
+                    })
+                    .unwrap_or_else(|| (true, crate::plazos_tramite::PlazosGuardados::default()));
+                let fechas_rev = crate::plazos_tramite::FechasRevision {
+                    fecha_entrega_imss: parse_date_opt(date_str.as_str()),
+                    fecha_aprobacion_imss: parse_date_opt(
+                        app_data.get_rev_form_fecha_aprobacion_imss().as_str(),
+                    ),
+                    fecha_entrega_revision: parse_date_opt(
+                        app_data.get_rev_form_fecha_entrega_rev().as_str(),
+                    ),
+                    pidio_prorroga: app_data.get_rev_form_pidio_prorroga(),
+                    fecha_aprobacion_prorroga: parse_date_opt(
+                        app_data.get_rev_form_fecha_aprobacion_prorroga().as_str(),
+                    ),
+                    espontanea,
+                };
+                let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
+                let limites = crate::plazos_tramite::limites_revision(
+                    &fechas_rev,
+                    &guardados,
+                    &*holidays_set,
+                );
+                aplicar_limites_a_ficha(&app_data, &limites);
             }
         });
     }
 
     {
         let ui_weak = main_window.as_weak();
+        let pool_clone = db_pool.clone();
         let holidays_clone = imss_inhabiles.clone();
         app_logic.on_on_fecha_aprobacion_imss_changed(move |date_str| {
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
-                if let Some(d) = parse_date_opt(date_str.as_str()) {
-                    let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
-                    // 1. 40 días hábiles para Fecha Máxima Entrega Revisión (a partir del día siguiente)
-                    let max_ent_rev = add_business_days(d, 40, Some(&*holidays_set));
-                    app_data.set_rev_form_fecha_max_entrega_rev(format_date_opt(Some(max_ent_rev)).into());
-
-                    // Fecha de Entrega con Prórroga: 10 días hábiles después de Fecha Máxima de Entrega Revisión
-                    let ent_pror = add_business_days(max_ent_rev, 10, Some(&*holidays_set));
-                    app_data.set_rev_form_fecha_entrega_con_prorroga(format_date_opt(Some(ent_pror)).into());
-
-                    // 2. Si Fecha Máx Aprobación IMSS no se había calculado (o fecha entrega imss vacía):
-                    let f_ent_imss_str = app_data.get_rev_form_fecha_entrega_imss().to_string();
-                    if parse_date_opt(&f_ent_imss_str).is_none() {
-                        let max_aprob = add_business_days(d, 15, Some(&*holidays_set));
-                        app_data.set_rev_form_fecha_max_aprobacion_imss(format_date_opt(Some(max_aprob)).into());
-                    }
-                } else {
-                    app_data.set_rev_form_fecha_max_entrega_rev("".into());
-                    app_data.set_rev_form_fecha_entrega_con_prorroga("".into());
-                }
+                let (espontanea, guardados) = crate::db::get_global_pool()
+                    .or_else(|| pool_clone.clone())
+                    .and_then(|pool| pool.get().ok())
+                    .map(|mut client| {
+                        leer_datos_plazos_revision(&mut client, app_data.get_rev_form_id().as_str())
+                    })
+                    .unwrap_or_else(|| (true, crate::plazos_tramite::PlazosGuardados::default()));
+                let fechas_rev = crate::plazos_tramite::FechasRevision {
+                    fecha_entrega_imss: parse_date_opt(
+                        app_data.get_rev_form_fecha_entrega_imss().as_str(),
+                    ),
+                    fecha_aprobacion_imss: parse_date_opt(date_str.as_str()),
+                    fecha_entrega_revision: parse_date_opt(
+                        app_data.get_rev_form_fecha_entrega_rev().as_str(),
+                    ),
+                    pidio_prorroga: app_data.get_rev_form_pidio_prorroga(),
+                    fecha_aprobacion_prorroga: parse_date_opt(
+                        app_data.get_rev_form_fecha_aprobacion_prorroga().as_str(),
+                    ),
+                    espontanea,
+                };
+                let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
+                let limites = crate::plazos_tramite::limites_revision(
+                    &fechas_rev,
+                    &guardados,
+                    &*holidays_set,
+                );
+                aplicar_limites_a_ficha(&app_data, &limites);
             }
         });
     }
@@ -6321,43 +6368,73 @@ fn main() -> Result<(), slint::PlatformError> {
         app_logic.on_on_fecha_entrega_rev_changed(move |date_str| {
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
-                let entrega_rev = parse_date_opt(date_str.as_str());
-                let entrega_comp = Uuid::parse_str(app_data.get_rev_form_id().trim())
-                    .ok()
-                    .and_then(|id_rev| {
-                        let pool = crate::db::get_global_pool().or_else(|| pool_clone.clone())?;
-                        let mut client = pool.get().ok()?;
-                        crate::plazos_tramite::leer_guardados(&mut client, id_rev)
-                            .ok()
-                            .and_then(|g| g.entrega_complementaria)
-                    });
+                let (espontanea, guardados) = crate::db::get_global_pool()
+                    .or_else(|| pool_clone.clone())
+                    .and_then(|pool| pool.get().ok())
+                    .map(|mut client| {
+                        leer_datos_plazos_revision(&mut client, app_data.get_rev_form_id().as_str())
+                    })
+                    .unwrap_or_else(|| (true, crate::plazos_tramite::PlazosGuardados::default()));
+                let fechas_rev = crate::plazos_tramite::FechasRevision {
+                    fecha_entrega_imss: parse_date_opt(
+                        app_data.get_rev_form_fecha_entrega_imss().as_str(),
+                    ),
+                    fecha_aprobacion_imss: parse_date_opt(
+                        app_data.get_rev_form_fecha_aprobacion_imss().as_str(),
+                    ),
+                    fecha_entrega_revision: parse_date_opt(date_str.as_str()),
+                    pidio_prorroga: app_data.get_rev_form_pidio_prorroga(),
+                    fecha_aprobacion_prorroga: parse_date_opt(
+                        app_data.get_rev_form_fecha_aprobacion_prorroga().as_str(),
+                    ),
+                    espontanea,
+                };
                 let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
-                let max_ent_imss = crate::plazos_tramite::limite_revision_imss(
-                    entrega_rev,
-                    entrega_comp,
+                let limites = crate::plazos_tramite::limites_revision(
+                    &fechas_rev,
+                    &guardados,
                     &*holidays_set,
                 );
-                if let Some(f) = max_ent_imss {
-                    app_data.set_rev_form_fecha_max_entrega_imss(format_date_opt(Some(f)).into());
-                } else {
-                    app_data.set_rev_form_fecha_max_entrega_imss("".into());
-                }
+                aplicar_limites_a_ficha(&app_data, &limites);
             }
         });
     }
 
     {
         let ui_weak = main_window.as_weak();
+        let pool_clone = db_pool.clone();
         let holidays_clone = imss_inhabiles.clone();
-        app_logic.on_on_fecha_aprobacion_prorroga_changed(move |_date_str| {
+        app_logic.on_on_fecha_aprobacion_prorroga_changed(move |date_str| {
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
-                let f_max_str = app_data.get_rev_form_fecha_max_entrega_rev().to_string();
-                if let Some(d_max) = parse_date_opt(&f_max_str) {
-                    let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
-                    let ent_pror = add_business_days(d_max, 10, Some(&*holidays_set));
-                    app_data.set_rev_form_fecha_entrega_con_prorroga(format_date_opt(Some(ent_pror)).into());
-                }
+                let (espontanea, guardados) = crate::db::get_global_pool()
+                    .or_else(|| pool_clone.clone())
+                    .and_then(|pool| pool.get().ok())
+                    .map(|mut client| {
+                        leer_datos_plazos_revision(&mut client, app_data.get_rev_form_id().as_str())
+                    })
+                    .unwrap_or_else(|| (true, crate::plazos_tramite::PlazosGuardados::default()));
+                let fechas_rev = crate::plazos_tramite::FechasRevision {
+                    fecha_entrega_imss: parse_date_opt(
+                        app_data.get_rev_form_fecha_entrega_imss().as_str(),
+                    ),
+                    fecha_aprobacion_imss: parse_date_opt(
+                        app_data.get_rev_form_fecha_aprobacion_imss().as_str(),
+                    ),
+                    fecha_entrega_revision: parse_date_opt(
+                        app_data.get_rev_form_fecha_entrega_rev().as_str(),
+                    ),
+                    pidio_prorroga: app_data.get_rev_form_pidio_prorroga(),
+                    fecha_aprobacion_prorroga: parse_date_opt(date_str.as_str()),
+                    espontanea,
+                };
+                let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
+                let limites = crate::plazos_tramite::limites_revision(
+                    &fechas_rev,
+                    &guardados,
+                    &*holidays_set,
+                );
+                aplicar_limites_a_ficha(&app_data, &limites);
             }
         });
     }
@@ -6633,6 +6710,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let ui_weak = main_window.as_weak();
+        let pool_clone = db_pool.clone();
         let holidays_clone = imss_inhabiles.clone();
         app_logic.on_toggle_rev_prorroga(move || {
             if let Some(ui) = ui_weak.upgrade() {
@@ -6640,13 +6718,39 @@ fn main() -> Result<(), slint::PlatformError> {
                 let cur = app_data.get_rev_form_pidio_prorroga();
                 let next = !cur;
                 app_data.set_rev_form_pidio_prorroga(next);
-                if next {
-                    let f_max_str = app_data.get_rev_form_fecha_max_entrega_rev().to_string();
-                    if let Some(d_max) = parse_date_opt(&f_max_str) {
-                        let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
-                        let ent_pror = add_business_days(d_max, 10, Some(&*holidays_set));
-                        app_data.set_rev_form_fecha_entrega_con_prorroga(format_date_opt(Some(ent_pror)).into());
-                    }
+                let (espontanea, guardados) = crate::db::get_global_pool()
+                    .or_else(|| pool_clone.clone())
+                    .and_then(|pool| pool.get().ok())
+                    .map(|mut client| {
+                        leer_datos_plazos_revision(&mut client, app_data.get_rev_form_id().as_str())
+                    })
+                    .unwrap_or_else(|| (true, crate::plazos_tramite::PlazosGuardados::default()));
+                let fechas_rev = crate::plazos_tramite::FechasRevision {
+                    fecha_entrega_imss: parse_date_opt(
+                        app_data.get_rev_form_fecha_entrega_imss().as_str(),
+                    ),
+                    fecha_aprobacion_imss: parse_date_opt(
+                        app_data.get_rev_form_fecha_aprobacion_imss().as_str(),
+                    ),
+                    fecha_entrega_revision: parse_date_opt(
+                        app_data.get_rev_form_fecha_entrega_rev().as_str(),
+                    ),
+                    pidio_prorroga: next,
+                    fecha_aprobacion_prorroga: parse_date_opt(
+                        app_data.get_rev_form_fecha_aprobacion_prorroga().as_str(),
+                    ),
+                    espontanea,
+                };
+                let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
+                let limites = crate::plazos_tramite::limites_revision(
+                    &fechas_rev,
+                    &guardados,
+                    &*holidays_set,
+                );
+                aplicar_limites_a_ficha(&app_data, &limites);
+                // Al quitar la prórroga, la fecha con prórroga queda vacía en la ficha.
+                if !next {
+                    app_data.set_rev_form_fecha_entrega_con_prorroga("".into());
                 }
             }
         });

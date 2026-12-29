@@ -1,4 +1,4 @@
-// Modal «Fechas y plazos»: captura local de fechas adicionales del trámite y
+// Modal «Fechas y plazos»: captura compartida de fechas adicionales del trámite y
 // fecha de registro SIROC por obra, tabla de plazos con color por estado y avisos.
 import { ScrollView, LineEdit } from "std-widgets.slint";
 import { AppData, AppLogic } from "models.slint";
@@ -153,7 +153,7 @@ export component PlazosModal inherits ModalOverlay {
                     spacing: 12px;
 
                     Text {
-                        text: "Las fechas adicionales se guardan en este equipo (dd/mm/aaaa; deja el campo vacío para borrar). Todos los plazos cuentan desde el día siguiente.";
+                        text: "Las fechas adicionales se comparten con las demás computadoras al sincronizar (dd/mm/aaaa; deja el campo vacío para borrar). Todos los plazos cuentan desde el día siguiente.";
                         font-size: 11.5px;
                         color: #64748b;
                         wrap: word-wrap;
@@ -227,6 +227,20 @@ export component PlazosModal inherits ModalOverlay {
                                     preferred-width: 0px;
                                     min-width: 0px;
                                     cross-axis-self-alignment: start;
+                                    label: "Solicitud de prórroga";
+                                    campo: "plazos_solicitud_prorroga";
+                                    DatePickerField {
+                                        date-val <=> AppData.plazos_solicitud_prorroga;
+                                        changed date-val => { AppLogic.limpiar_error_campo("plazos_solicitud_prorroga"); }
+                                        placeholder-text: "DD/MM/AAAA";
+                                        enabled: !AppData.plazos_solo_lectura;
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
                                     label: "Notificación de complementaria";
                                     campo: "plazos_notif_complementaria";
                                     DatePickerField {
@@ -236,6 +250,10 @@ export component PlazosModal inherits ModalOverlay {
                                         enabled: !AppData.plazos_solo_lectura;
                                     }
                                 }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
                                 FormField {
                                     horizontal-stretch: 1;
                                     preferred-width: 0px;
@@ -251,10 +269,6 @@ export component PlazosModal inherits ModalOverlay {
                                         enabled: !AppData.plazos_solo_lectura;
                                     }
                                 }
-                            }
-
-                            HorizontalLayout {
-                                spacing: 10px;
                                 FormField {
                                     horizontal-stretch: 1;
                                     preferred-width: 0px;
@@ -265,6 +279,38 @@ export component PlazosModal inherits ModalOverlay {
                                     DatePickerField {
                                         date-val <=> AppData.plazos_notif_diferencias;
                                         changed date-val => { AppLogic.limpiar_error_campo("plazos_notif_diferencias"); }
+                                        placeholder-text: "DD/MM/AAAA";
+                                        enabled: !AppData.plazos_solo_lectura;
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Respuesta al oficio de diferencias";
+                                    campo: "plazos_respuesta_diferencias";
+                                    DatePickerField {
+                                        date-val <=> AppData.plazos_respuesta_diferencias;
+                                        changed date-val => { AppLogic.limpiar_error_campo("plazos_respuesta_diferencias"); }
+                                        placeholder-text: "DD/MM/AAAA";
+                                        enabled: !AppData.plazos_solo_lectura;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Conclusión de la revisión del IMSS";
+                                    campo: "plazos_conclusion_imss";
+                                    DatePickerField {
+                                        date-val <=> AppData.plazos_conclusion_imss;
+                                        changed date-val => { AppLogic.limpiar_error_campo("plazos_conclusion_imss"); }
                                         placeholder-text: "DD/MM/AAAA";
                                         enabled: !AppData.plazos_solo_lectura;
                                     }

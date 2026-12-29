@@ -112,7 +112,7 @@ export component RevisionesView inherits Rectangle {
                     spacing: 4px;
                     Text { text: "✓"; font-size: 11px; font-weight: 800; color: #059669; vertical-alignment: center; }
                     Text {
-                        text: "Vía Corrección Patronal Art. 173 RACERF";
+                        text: "Vía Corrección Patronal Arts. 178 a 182 RACERF";
                         font-size: 11px;
                         font-weight: 700;
                         color: #065f46;
@@ -1667,6 +1667,12 @@ export component RevisionesView inherits Rectangle {
                                         placeholder-text: "Cálculo automático (+10 días hábiles post-fecha máxima)";
                                         enabled: false;
                                         label-badge: "+10 días hábiles";
+                                    }
+                                    if AppData.rev_form_fecha_aprobacion_prorroga == "" || AppData.rev_form_fecha_aprobacion_prorroga == "-- / -- / ----" : Text {
+                                        text: "Sin confirmar: falta la aprobación del IMSS.";
+                                        font-size: 10px;
+                                        color: #92400e;
+                                        wrap: word-wrap;
                                     }
                                 }
                             }
