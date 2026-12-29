@@ -5,17 +5,20 @@
 //! en el hilo de la interfaz, permite editar nombres y SDI propio por persona y guarda los
 //! archivos ASCII tipo 07 sin sobrescribir archivos existentes.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use chrono::NaiveDate;
 use rust_decimal::prelude::ToPrimitive;
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use uuid::Uuid;
 
+use crate::corp02::Domicilio;
+use crate::corp02_view_logic::propuesta_fiscal;
 use crate::db::calendario_obra::{cargar_calendario, CalendarioObra};
 use crate::db::corp02_datos::{self, MovimientosGuardados, NombrePartido};
 use crate::db::entregables::fetch_reporte_header_y_periodo;
@@ -29,6 +32,8 @@ use crate::db::reporte_liquidaciones::{
 use crate::db::DbPool;
 use crate::file_dialog::{self, DialogResult};
 use crate::form_errors::{self, ErroresFormulario};
+use crate::movafil_escrito::{self, DatosMovAfil};
+use crate::saiia01_pdf::{self, DatosSaiia};
 use crate::movimientos_salario::{self, Resultado, Tipo, Trabajador};
 use crate::nominas_view_logic::fmt_money;
 use crate::operacion_ui::ejecutar_con_avance;
@@ -36,18 +41,37 @@ use crate::papel_trabajo::{self, PapelTrabajo, FACTOR_INTEGRACION_MINIMO};
 use crate::papel_trabajo_view_logic::{
     parsear_factor_integracion, parsear_sdi_por_persona, parsear_sdi_propuesto,
 };
-use crate::sua_export::clean_ascii_sua;
+use crate::temporales;
 use crate::{AppData, AppLogic, MainWindow, MovimientoFila, MovimientoSinPersona};
+
+const FILTRO_PDF: (&str, &[&str]) = ("Documento PDF (*.pdf)", &["pdf"]);
+const FILTRO_WORD: (&str, &[&str]) = ("Documento de Word (*.docx)", &["docx"]);
+const RECORDATORIO_RESPUESTA_IMSS: &str = "Recoge la respuesta del IMSS en cuanto esté lista y revisa los movimientos rechazados: un rechazo deja el salario sin modificar y después genera diferencias (SIVEPA).";
+
+fn mostrar_guardado_con_recordatorio(win: &MainWindow, mensaje: &str) {
+    let completo = format!("{mensaje} {RECORDATORIO_RESPUESTA_IMSS}");
+    crate::show_toast_message(win, &completo);
+    // `show_toast_message` clasifica como error cualquier texto que contenga «rechazad»;
+    // tras guardar correctamente el aviso debe mostrarse como éxito, no como error.
+    let d = win.global::<AppData>();
+    d.set_toast_type("success".into());
+    d.set_toast_icon("✓".into());
+}
 
 #[derive(Default)]
 struct MovimientosSessionState {
     id_revision: Option<Uuid>,
+    id_cliente: Option<Uuid>,
     meta: ReporteFinalHeaderMeta,
+    fiscal: Domicilio,
+    lugar: String,
     liquidaciones: Vec<ReporteLiquidacionRowDb>,
     nominas: Vec<NominaReporteRowDb>,
     percepcion_headers: Vec<String>,
     percepciones_por_nomina: std::collections::HashMap<Uuid, Vec<f64>>,
     calendario: CalendarioObra,
+    fin_revision: Option<NaiveDate>,
+    fin_obras: HashMap<Uuid, NaiveDate>,
     sdi_input: String,
     factor_input: String,
     sdi_por_persona: BTreeMap<String, String>,
@@ -59,12 +83,18 @@ struct MovimientosSessionState {
 
 struct DatosMovimientosDb {
     id_revision: Uuid,
+    id_cliente: Option<Uuid>,
+    tiene_membrete: bool,
     meta: ReporteFinalHeaderMeta,
+    fiscal: Domicilio,
+    lugar: String,
     liquidaciones: Vec<ReporteLiquidacionRowDb>,
     nominas: Vec<NominaReporteRowDb>,
     percepcion_headers: Vec<String>,
     percepciones_por_nomina: std::collections::HashMap<Uuid, Vec<f64>>,
     calendario: CalendarioObra,
+    fin_revision: Option<NaiveDate>,
+    fin_obras: HashMap<Uuid, NaiveDate>,
     codigo_subdelegacion: String,
     sdi_guardado: Option<corp02_datos::PapelSdiGuardado>,
     mov_guardado: Option<MovimientosGuardados>,
@@ -79,6 +109,15 @@ struct CalculoVista {
 
 fn fmt_dec(v: Decimal) -> String {
     fmt_money(v.to_f64().unwrap_or(0.0))
+}
+
+fn fmt_dec_con_signo(v: Decimal) -> String {
+    let r = v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+    if r > Decimal::ZERO {
+        format!("+{}", fmt_dec(r))
+    } else {
+        fmt_dec(r)
+    }
 }
 
 fn clave_nss(nss: &str) -> String {
@@ -145,9 +184,9 @@ fn validar_nombre_editado(
     nombres: &str,
 ) -> Result<NombrePartido, ErroresFormulario> {
     let mut errs = ErroresFormulario::new();
-    let p = clean_ascii_sua(paterno).trim().to_string();
-    let m = clean_ascii_sua(materno).trim().to_string();
-    let n = clean_ascii_sua(nombres).trim().to_string();
+    let p = movimientos_salario::limpiar_nombre_afiliacion(paterno).trim().to_string();
+    let m = movimientos_salario::limpiar_nombre_afiliacion(materno).trim().to_string();
+    let n = movimientos_salario::limpiar_nombre_afiliacion(nombres).trim().to_string();
 
     if p.is_empty() {
         errs.agregar("mov_edit_paterno", "El apellido paterno es obligatorio.");
@@ -314,6 +353,8 @@ fn calcular_en_vivo(st: &MovimientosSessionState) -> Option<CalculoVista> {
         sdi_general,
         &sdi_por_persona,
         &st.nombres,
+        &st.fin_obras,
+        st.fin_revision,
     );
     let resultado = movimientos_salario::calcular(&trabajadores, objetivo, st.ajustar, &st.cambios);
 
@@ -390,6 +431,14 @@ fn publicar_ui(win: &MainWindow, st: &MovimientosSessionState, calc: &CalculoVis
     avisos.extend(calc.resultado.avisos.iter().cloned().map(Into::into));
     avisos.extend(calc.papel.avisos().into_iter().map(Into::into));
     avisos.extend(
+        movimientos_salario::avisos_de_sdi_duplicado(&st.liquidaciones)
+            .into_iter()
+            .map(Into::into),
+    );
+    if let Some(aviso) = movimientos_salario::aviso_de_traslapes(&st.calendario) {
+        avisos.push(aviso.into());
+    }
+    avisos.extend(
         movimientos_salario::avisos_de_nombres(&calc.trabajadores)
             .into_iter()
             .map(Into::into),
@@ -398,8 +447,10 @@ fn publicar_ui(win: &MainWindow, st: &MovimientosSessionState, calc: &CalculoVis
     d.set_mov_ajustar(st.ajustar);
     d.set_mov_base_objetivo_str(fmt_dec(calc.resultado.base_objetivo).into());
     d.set_mov_base_resultante_str(fmt_dec(calc.resultado.base_resultante).into());
-    d.set_mov_diferencia_str(fmt_dec(calc.resultado.diferencia).into());
-    d.set_mov_cuadra(calc.resultado.diferencia == Decimal::ZERO);
+    d.set_mov_base_sua_str(fmt_dec(calc.resultado.base_sua).into());
+    let dif_sua = calc.resultado.base_sua - calc.resultado.base_objetivo;
+    d.set_mov_diferencia_str(fmt_dec_con_signo(dif_sua).into());
+    d.set_mov_cuadra(calc.resultado.cuadra());
     d.set_mov_asc_count(asc_count);
     d.set_mov_desc_count(desc_count);
     d.set_mov_avisos(ModelRc::new(VecModel::from(avisos)));
@@ -413,7 +464,9 @@ struct ArchivosPreparados {
     desc: Option<String>,
     nombre_asc: String,
     nombre_desc: String,
-    diferencia: Decimal,
+    base_objetivo: Decimal,
+    base_sua: Decimal,
+    cuadra: bool,
 }
 
 #[derive(Debug)]
@@ -476,8 +529,26 @@ fn preparar_archivos(st: &MovimientosSessionState) -> Result<ArchivosPreparados,
         desc,
         nombre_asc,
         nombre_desc,
-        diferencia: calc.resultado.diferencia,
+        base_objetivo: calc.resultado.base_objetivo,
+        base_sua: calc.resultado.base_sua,
+        cuadra: calc.resultado.cuadra(),
     })
+}
+
+fn tiene_movimientos_incluidos(st: &MovimientosSessionState) -> bool {
+    calcular_en_vivo(st).is_some_and(|c| c.resultado.movimientos.iter().any(|m| m.incluido))
+}
+
+fn mensaje_guardado_saiia(destino: &Path, ajustados: &[String]) -> String {
+    if ajustados.is_empty() {
+        format!("SAIIA-01 guardado: {}.", destino.display())
+    } else {
+        format!(
+            "SAIIA-01 guardado: {}. Se redujo la letra de: {}.",
+            destino.display(),
+            ajustados.join(", ")
+        )
+    }
 }
 
 fn ejecutar_guardado_en_carpeta(
@@ -535,7 +606,7 @@ fn ejecutar_guardado_en_carpeta(
     }
 
     win.global::<AppData>().set_mov_confirmar_guardar(false);
-    crate::show_toast_message(win, &partes_msg.join(" · "));
+    mostrar_guardado_con_recordatorio(win, &format!("{}.", partes_msg.join(" · ")));
     crate::open_folder_in_os(&dir);
 }
 
@@ -584,31 +655,100 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
                 let nominas = fetch_nominas_reporte(&mut client, alcance)?;
                 let (percepcion_headers, percepciones_por_nomina) =
                     fetch_percepciones_por_nomina(&mut client, alcance)?;
-                let (meta, _) = fetch_reporte_header_y_periodo(&mut client, id_rev)?;
+                let (meta, periodo) = fetch_reporte_header_y_periodo(&mut client, id_rev)?;
+                let fin_revision = periodo.map(|(_, fin)| fin);
+                let filas_obras = client
+                    .query(
+                        "SELECT id, fecha_fin \
+                         FROM registros_obras \
+                         WHERE id_revision = $1 AND activa AND COALESCE(creado_usuario, false) AND fecha_fin IS NOT NULL",
+                        &[&id_rev],
+                    )
+                    .map_err(|e| crate::db::schema::format_pg_error(&e))?;
+                let mut fin_obras = HashMap::new();
+                for f in filas_obras {
+                    let id_obra: Uuid = f.get(0);
+                    if let Some(fecha_fin) = f.get::<_, Option<NaiveDate>>(1) {
+                        fin_obras.insert(id_obra, fecha_fin);
+                    }
+                }
                 let calendario = cargar_calendario(&mut client, alcance)?;
-                let codigo_subdelegacion: String = client
+                let fila_cat = client
                     .query_opt(
-                        "SELECT COALESCE(rp.codigo_subdelegacion, '') \
+                        "SELECT COALESCE(rp.codigo_subdelegacion, ''), r.id_registro_patronal, \
+                         rp.id_cliente, COALESCE(rp.domicilio, ''), COALESCE(rp.codigo_postal, ''), \
+                         COALESCE(rp.entidad, '') \
                          FROM revisiones r \
                          LEFT JOIN registros_patronales rp ON rp.id = r.id_registro_patronal \
                          WHERE r.id = $1",
                         &[&id_rev],
                     )
-                    .map_err(|e| crate::db::schema::format_pg_error(&e))?
-                    .map(|f| f.get::<_, String>(0))
+                    .map_err(|e| crate::db::schema::format_pg_error(&e))?;
+                let (
+                    codigo_subdelegacion,
+                    id_registro_patronal,
+                    id_cliente,
+                    rp_domicilio,
+                    rp_cp,
+                    rp_entidad,
+                ) = match fila_cat {
+                    Some(f) => (
+                        f.get::<_, String>(0),
+                        f.get::<_, Option<Uuid>>(1),
+                        f.get::<_, Option<Uuid>>(2),
+                        f.get::<_, String>(3),
+                        f.get::<_, String>(4),
+                        f.get::<_, String>(5),
+                    ),
+                    None => (
+                        String::new(),
+                        None,
+                        None,
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    ),
+                };
+
+                // Reutiliza el registro guardado y la propuesta de domicilio fiscal de CORP-02.
+                let reg_guardado = id_registro_patronal
+                    .and_then(|rp| corp02_datos::leer_registro(&mut client, rp).ok().flatten());
+                let fiscal = match reg_guardado.as_ref() {
+                    Some(g) if !g.fiscal.calle.trim().is_empty() => g.fiscal.clone(),
+                    _ => propuesta_fiscal(&rp_domicilio, &rp_cp, &rp_entidad),
+                };
+                let lugar = reg_guardado
+                    .as_ref()
+                    .map(|g| g.lugar.trim().to_string())
                     .unwrap_or_default();
+                let tiene_membrete = match id_cliente {
+                    Some(id) => match crate::membrete::existe(id) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            log::warn!("MOV AFIL: no se pudo verificar membrete del cliente {id}: {e}");
+                            false
+                        }
+                    },
+                    None => false,
+                };
 
                 let sdi_guardado = corp02_datos::leer_papel_sdi(&mut client, id_rev).ok().flatten();
                 let mov_guardado = corp02_datos::leer_movimientos(&mut client, id_rev).ok().flatten();
 
                 Ok(DatosMovimientosDb {
                     id_revision: id_rev,
+                    id_cliente,
+                    tiene_membrete,
                     meta,
+                    fiscal,
+                    lugar,
                     liquidaciones,
                     nominas,
                     percepcion_headers,
                     percepciones_por_nomina,
                     calendario,
+                    fin_revision,
+                    fin_obras,
                     codigo_subdelegacion,
                     sdi_guardado,
                     mov_guardado,
@@ -643,12 +783,17 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
                     let (subtitulo, calc) = {
                         let Ok(mut st) = sess.lock() else { return };
                         st.id_revision = Some(datos.id_revision);
+                        st.id_cliente = datos.id_cliente;
                         st.meta = datos.meta;
+                        st.fiscal = datos.fiscal;
+                        st.lugar = datos.lugar;
                         st.liquidaciones = datos.liquidaciones;
                         st.nominas = datos.nominas;
                         st.percepcion_headers = datos.percepcion_headers;
                         st.percepciones_por_nomina = datos.percepciones_por_nomina;
                         st.calendario = datos.calendario;
+                        st.fin_revision = datos.fin_revision;
+                        st.fin_obras = datos.fin_obras;
                         st.sdi_input = sdi_init.clone();
                         st.factor_input = factor_init;
                         st.sdi_por_persona = sdi_por_persona_init;
@@ -666,6 +811,8 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
                     d.set_mov_guia_input(guia_init.into());
                     d.set_mov_editar_abierto(false);
                     d.set_mov_confirmar_guardar(false);
+                    d.set_mov_tiene_membrete(datos.tiene_membrete);
+                    d.set_mov_usar_membrete(true);
                     if let (Ok(st), Some(c)) = (sess.lock(), calc) {
                         publicar_ui(win, &st, &c);
                     }
@@ -889,10 +1036,13 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
         };
         form_errors::limpiar(&win);
 
-        if prep.diferencia != Decimal::ZERO {
+        if !prep.cuadra {
+            let dif_sua = prep.base_sua - prep.base_objetivo;
             let msg = format!(
-                "La base no cuadra por {}. ¿Guardar de todos modos?",
-                fmt_dec(prep.diferencia)
+                "La base estimada en el SUA ({}) no cuadra con la base omitida ({}); diferencia: {}. ¿Guardar de todos modos?",
+                fmt_dec(prep.base_sua),
+                fmt_dec(prep.base_objetivo),
+                fmt_dec_con_signo(dif_sua),
             );
             let d = win.global::<AppData>();
             d.set_mov_confirmar_mensaje(msg.into());
@@ -934,6 +1084,170 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
         if let Some(win) = ui_weak_cn.upgrade() {
             win.global::<AppData>().set_mov_confirmar_guardar(false);
         }
+    });
+
+    // Exportar escrito «MOV AFIL» en Word (.docx)
+    let ui_weak_doc = main_window.as_weak();
+    let sess_doc = session.clone();
+    app_logic.on_movimientos_exportar_escrito(move || {
+        let Some(win) = ui_weak_doc.upgrade() else { return };
+        let (datos, out_file, usar_membrete, id_cliente) = {
+            let Ok(st) = sess_doc.lock() else { return };
+            let d = win.global::<AppData>();
+            form_errors::limpiar(&win);
+            let datos = DatosMovAfil {
+                subdelegacion: st.meta.subdelegacion.trim().to_string(),
+                razon_social: st.meta.cliente_nombre.trim().to_string(),
+                registro: st.meta.rp_registro.trim().to_string(),
+                rfc: st.meta.rfc.trim().to_string(),
+                folio: st.meta.revision_folio.trim().to_string(),
+                representante: st.meta.representante_legal.trim().to_string(),
+                fiscal: st.fiscal.clone(),
+                lugar: st.lugar.clone(),
+                fecha: Some(chrono::Local::now().date_naive()),
+            };
+            let faltan = datos.faltantes();
+            if !faltan.is_empty() {
+                form_errors::mostrar_error_general(
+                    &win,
+                    "Faltan datos para el escrito MOV AFIL",
+                    &format!(
+                        "No se puede generar el escrito MOV AFIL porque faltan los siguientes datos: {}.",
+                        faltan.join(", ")
+                    ),
+                );
+                return;
+            }
+            let out_file = temporales::subdir("reportes")
+                .join(movafil_escrito::nombre_archivo(&st.meta.revision_folio));
+            let usar_membrete = d.get_mov_tiene_membrete() && d.get_mov_usar_membrete();
+            (datos, out_file, usar_membrete, st.id_cliente)
+        };
+
+        ejecutar_con_avance(
+            &win,
+            "Generando escrito MOV AFIL",
+            "Construyendo documento Word…",
+            move || -> Result<PathBuf, String> {
+                let memb = if usar_membrete {
+                    let Some(id_cli) = id_cliente else {
+                        return Err("No se identificó el cliente para leer su membrete. Desmarca «Usar membrete del cliente» para generar el escrito sin encabezado.".to_string());
+                    };
+                    match crate::membrete::leer(id_cli) {
+                        Ok(Some(m)) => Some(m),
+                        Ok(None) => {
+                            return Err("El cliente ya no tiene membrete disponible. Desmarca «Usar membrete del cliente» para generar el escrito sin encabezado.".to_string());
+                        }
+                        Err(e) => {
+                            return Err(format!("No se pudo leer el membrete del cliente: {e}. Puedes desmarcar «Usar membrete del cliente» para generar el escrito sin encabezado."));
+                        }
+                    }
+                } else {
+                    None
+                };
+                movafil_escrito::exportar(&out_file, &datos, memb.as_ref())?;
+                Ok(out_file)
+            },
+            move |win, resultado| match resultado {
+                Ok(out_file) => match temporales::guardar_como(
+                    &out_file,
+                    "Guardar escrito MOV AFIL",
+                    FILTRO_WORD,
+                ) {
+                    Ok(Some(destino)) => {
+                        let _ = std::fs::remove_file(&out_file);
+                        crate::show_toast_message(
+                            win,
+                            &format!("Escrito Word guardado: {}", destino.display()),
+                        );
+                        if let Some(carpeta) = destino.parent() {
+                            crate::open_folder_in_os(carpeta);
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = std::fs::remove_file(&out_file);
+                        crate::show_toast_message(win, "No se guardó el escrito Word.");
+                    }
+                    Err(e) => {
+                        form_errors::mostrar_error_general(win, "No se pudo guardar el Word", &e);
+                    }
+                },
+                Err(e) => {
+                    form_errors::mostrar_error_general(win, "No se pudo generar el Word", &e);
+                }
+            },
+        );
+    });
+
+    // SAIIA-01 en PDF sobre el formato oficial (operados y erróneos los llena el IMSS)
+    let ui_weak_saiia = main_window.as_weak();
+    let sess_saiia = session.clone();
+    app_logic.on_movimientos_exportar_saiia(move || {
+        let Some(win) = ui_weak_saiia.upgrade() else { return };
+        form_errors::limpiar(&win);
+        let (datos, out_file) = {
+            let Ok(st) = sess_saiia.lock() else { return };
+            if !tiene_movimientos_incluidos(&st) {
+                form_errors::mostrar_error_general(
+                    &win,
+                    "No hay movimientos incluidos",
+                    "No se puede generar el SAIIA-01 porque no hay ningún movimiento incluido.",
+                );
+                return;
+            }
+            let datos = DatosSaiia {
+                delegacion: st.meta.delegacion.trim().to_string(),
+                subdelegacion: st.meta.subdelegacion.trim().to_string(),
+                razon_social: st.meta.cliente_nombre.trim().to_string(),
+                registro: st.meta.rp_registro.trim().to_string(),
+                representante: st.meta.representante_legal.trim().to_string(),
+                fecha: Some(chrono::Local::now().date_naive()),
+            };
+            let nombre = saiia01_pdf::nombre_archivo(&st.meta.revision_folio);
+            (datos, temporales::subdir("reportes").join(nombre))
+        };
+        let faltan = datos.faltantes();
+        if !faltan.is_empty() {
+            form_errors::mostrar_error_general(
+                &win,
+                "Faltan datos para el SAIIA-01",
+                &format!("Captura en Clientes o en Registros patronales: {}.", faltan.join(", ")),
+            );
+            return;
+        }
+        ejecutar_con_avance(
+            &win,
+            "Generando SAIIA-01",
+            "Llenando el formato oficial del IMSS…",
+            move || -> Result<(PathBuf, Vec<String>), String> {
+                let pdf = saiia01_pdf::generar(&datos)?;
+                if let Some(carpeta) = out_file.parent() {
+                    std::fs::create_dir_all(carpeta)
+                        .map_err(|e| format!("No se pudo crear la carpeta temporal: {e}"))?;
+                }
+                std::fs::write(&out_file, &pdf.bytes)
+                    .map_err(|e| format!("No se pudo escribir el archivo temporal: {e}"))?;
+                Ok((out_file, pdf.ajustados))
+            },
+            |win, resultado| match resultado {
+                Ok((out_file, ajustados)) => {
+                    let guardado = temporales::guardar_como(&out_file, "Guardar SAIIA-01", FILTRO_PDF);
+                    let _ = std::fs::remove_file(&out_file);
+                    match guardado {
+                        Ok(Some(destino)) => {
+                            let msg = mensaje_guardado_saiia(&destino, &ajustados);
+                            mostrar_guardado_con_recordatorio(win, &msg);
+                            if let Some(carpeta) = destino.parent() {
+                                crate::open_folder_in_os(carpeta);
+                            }
+                        }
+                        Ok(None) => crate::show_toast_message(win, "No se guardó el SAIIA-01."),
+                        Err(e) => form_errors::mostrar_error_general(win, "No se pudo guardar el SAIIA-01", &e),
+                    }
+                }
+                Err(e) => form_errors::mostrar_error_general(win, "No se pudo generar el SAIIA-01", &e),
+            },
+        );
     });
 }
 
@@ -989,6 +1303,11 @@ mod tests {
         assert_eq!(ok.materno, "GOMEZ");
         assert_eq!(ok.nombres, "LUIS ANGEL");
 
+        let enie = validar_nombre_editado("peña", "mu/oz", "iñigo #1").unwrap();
+        assert_eq!(enie.paterno, "PE#A");
+        assert_eq!(enie.materno, "MU#OZ");
+        assert_eq!(enie.nombres, "I#IGO #1");
+
         let e1 = validar_nombre_editado("", "GOMEZ", "LUIS").unwrap_err();
         assert!(e1.tiene("mov_edit_paterno"));
         assert!(!e1.tiene("mov_edit_nombres"));
@@ -1021,5 +1340,37 @@ mod tests {
             Err(ErrorPreparacion::General(msg)) => assert!(msg.contains("movimientos marcados")),
             otro => panic!("esperaba error general, obtuve {otro:?}"),
         }
+    }
+
+    #[test]
+    fn fmt_dec_con_signo_muestra_limites_sua() {
+        use std::str::FromStr;
+        assert_eq!(fmt_dec_con_signo(Decimal::from_str("0.00").unwrap()), "$0.00");
+        assert_eq!(fmt_dec_con_signo(Decimal::from_str("-0.00").unwrap()), "$0.00");
+        assert_eq!(fmt_dec_con_signo(Decimal::from_str("-0.01").unwrap()), "-$0.01");
+        assert_eq!(fmt_dec_con_signo(Decimal::from_str("10.00").unwrap()), "+$10.00");
+        assert_eq!(fmt_dec_con_signo(Decimal::from_str("10.01").unwrap()), "+$10.01");
+    }
+
+    #[test]
+    fn saiia_mensaje_incluye_ajustados_y_bloquea_sin_movimientos() {
+        let ruta = Path::new("SAIIA-01 42.pdf");
+        assert_eq!(
+            mensaje_guardado_saiia(ruta, &[]),
+            "SAIIA-01 guardado: SAIIA-01 42.pdf."
+        );
+        assert_eq!(
+            mensaje_guardado_saiia(ruta, &["delegación".into(), "razón social".into()]),
+            "SAIIA-01 guardado: SAIIA-01 42.pdf. Se redujo la letra de: delegación, razón social."
+        );
+
+        let vacio = MovimientosSessionState::default();
+        assert!(!tiene_movimientos_incluidos(&vacio));
+
+        let sin_movs = MovimientosSessionState {
+            id_revision: Some(Uuid::from_u128(1)),
+            ..Default::default()
+        };
+        assert!(!tiene_movimientos_incluidos(&sin_movs));
     }
 }

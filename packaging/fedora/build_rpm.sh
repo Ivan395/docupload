@@ -65,7 +65,7 @@ cp "$PROJECT_ROOT/ui/assets/app_icon_64.png" "$BUILD_DIR/SOURCES/"
 cp "$PROJECT_ROOT/ui/assets/app_icon_32.png" "$BUILD_DIR/SOURCES/"
 cp "$PROJECT_ROOT/ui/assets/app_icon.svg" "$BUILD_DIR/SOURCES/"
 # Ayudantes y unidades de systemd (sincronización cada 5 minutos e instalación de NordVPN)
-for f in instalar-dependencias.sh postinstalar.sh prequitar.sh docu-ffacd-sync.service docu-ffacd-sync.timer docu-ffacd-dependencias.service; do
+for f in instalar-dependencias.sh postinstalar.sh prequitar.sh docu-ffacd-sync.service docu-ffacd-sync.timer docu-ffacd-dependencias.service docu-ffacd-lector.service; do
     cp "$PROJECT_ROOT/packaging/linux/$f" "$BUILD_DIR/SOURCES/"
 done
 cp "$PROJECT_ROOT/packaging/fedora/docu_ffacd.spec" "$BUILD_DIR/SPECS/"

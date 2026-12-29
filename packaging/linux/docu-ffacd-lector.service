@@ -1,0 +1,24 @@
+[Unit]
+Description=DocUpload: descarga el lector de documentos escaneados
+Documentation=https://github.com/Ivan395/docupload
+# La carpeta lleva el número de versión del lector (VERSION_COMPONENTE en src/ocr/componente.rs).
+ConditionPathExists=!/var/lib/docu_ffacd/lector-ocr/1/manifiesto.json
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=1d
+StartLimitBurst=12
+
+[Service]
+Type=oneshot
+# Lo arranca el paquete al instalarse. Sin internet reintenta, y también al encender el equipo, hasta tenerlo.
+ExecStart=/usr/bin/docu_ffacd --instalar-lector
+# 3: se descargó, pero sus bibliotecas no cargan en este equipo; repetir no lo arregla.
+RestartPreventExitStatus=3
+Restart=on-failure
+RestartSec=5min
+TimeoutStartSec=45min
+UMask=0022
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

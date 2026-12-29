@@ -567,7 +567,7 @@ pub fn format_cred_line(cred: &SuaCredRecord) -> String {
     }; // 2
 
     let fecha = format_date_sua(cred.fecha, cred.mes_periodo, cred.anio_periodo); // 8
-    let tipo_desc = if matches!(cred.tipo_descuento, '1' | '2' | '3') {
+    let tipo_desc = if matches!(cred.tipo_descuento, '1'..='3') {
         cred.tipo_descuento
     } else {
         '2'
@@ -744,7 +744,7 @@ pub fn export_sua_files(
             }
         }
 
-        // Si el nombre aún contiene marcadores de pensión (p. ej. "P/CV TRIGAL MANGLE PERSONA"),
+        // Si el nombre aún contiene marcadores de pensión (p. ej. "P/CV BECERRA TAMEZ GUILLERMO"),
         // limpiarlo completamente y extraer el estatus de pensión
         let (clean_nombre, pension_from_name) = crate::cedulas::employees::clean_name_and_extract_pension(&best_nombre);
         best_nombre = clean_nombre;
@@ -1170,25 +1170,25 @@ mod tests {
         assert_eq!(n, "JUAN");
 
         // Casos con identificadores de pensión:
-        let (p, m, n) = parse_mexican_name("P/CV TRIGAL MANGLE PERSONA");
-        assert_eq!(p, "FLORES");
-        assert_eq!(m, "RUIZ");
+        let (p, m, n) = parse_mexican_name("P/CV BECERRA TAMEZ GUILLERMO");
+        assert_eq!(p, "BECERRA");
+        assert_eq!(m, "TAMEZ");
         assert_eq!(n, "GUILLERMO");
-        assert_eq!(format_sua_name_delimited("P/CV TRIGAL MANGLE PERSONA"), "TRIGAL$MANGLE$PERSONA");
+        assert_eq!(format_sua_name_delimited("P/CV BECERRA TAMEZ GUILLERMO"), "BECERRA$TAMEZ$GUILLERMO");
 
-        let (p, m, n) = parse_mexican_name("P/IV BRISA NOGAL PERSONA FICTICIA DE");
-        assert_eq!(p, "LAZARIN");
-        assert_eq!(m, "ALONZO");
-        assert_eq!(n, "RAMON MANUEL EPIGMENIO");
+        let (p, m, n) = parse_mexican_name("P/IV ESPINOZA COTA RAMON MANUEL");
+        assert_eq!(p, "ESPINOZA");
+        assert_eq!(m, "COTA");
+        assert_eq!(n, "RAMON MANUEL");
 
-        let (p, m, n) = parse_mexican_name("P/CV ROBLE YUNQUE PERSONA");
-        assert_eq!(p, "MARIN");
-        assert_eq!(m, "LOPEZ");
+        let (p, m, n) = parse_mexican_name("P/CV ARREOLA MEDINA ANDRES");
+        assert_eq!(p, "ARREOLA");
+        assert_eq!(m, "MEDINA");
         assert_eq!(n, "ANDRES");
 
-        let (p, m, n) = parse_mexican_name("TRIGAL MANGLE PERSONA P/CV");
-        assert_eq!(p, "FLORES");
-        assert_eq!(m, "RUIZ");
+        let (p, m, n) = parse_mexican_name("BECERRA TAMEZ GUILLERMO P/CV");
+        assert_eq!(p, "BECERRA");
+        assert_eq!(m, "TAMEZ");
         assert_eq!(n, "GUILLERMO");
     }
 
@@ -1197,9 +1197,9 @@ mod tests {
         let rec = SuaWorkerRecord {
             registro_patronal: "Y6312345101".into(),
             nss: "12345678901".into(),
-            rfc: "ROAE800101XYZ".into(),
-            curp: "ROAE800101HDFRNR06".into(), // CURP con dígito verificador RENAPO válido
-            nombre_completo: "RODRIGUEZ ALVAREZ ENRIQUE".into(),
+            rfc: "PAAE800101XYZ".into(),
+            curp: "PAAE800101HDFRLN00".into(), // CURP con dígito verificador RENAPO válido
+            nombre_completo: "PRUEBA ALVAREZ ENRIQUE".into(),
             pensionado: String::new(),
             fecha_alta: Some(NaiveDate::from_ymd_opt(2024, 9, 2).unwrap()),
             mes_periodo: 9,
@@ -1213,7 +1213,7 @@ mod tests {
 
         let line = format_aseg_line(&rec);
         assert_eq!(line.len(), 164, "Debe ser de exactamente 164 caracteres para SUA");
-        assert!(line.starts_with("Y631234510112345678901ROAE800101XYZROAE800101HDFRNR06"));
+        assert!(line.starts_with("Y631234510112345678901PAAE800101XYZPAAE800101HDFRLN00"));
         assert!(line.contains("02092024"));
         assert!(line.contains("0034850"));
         // Comprobar tipo trabajador '1', jornada '0' y tipo descuento '2'
@@ -1226,11 +1226,11 @@ mod tests {
     fn test_format_aseg_line_curp_en_blanco_si_no_se_determina() {
         // Caso: CURP vacía y movimiento ALTA como clave -> CURP en blanco (18 espacios) y RFC genérico XAXX010101000
         let rec = SuaWorkerRecord {
-            registro_patronal: "Z9900001100".into(),
-            nss: "99000000090".into(),
+            registro_patronal: "A0000101101".into(),
+            nss: "00098900186".into(),
             rfc: "XAXX010101000".into(),
             curp: "".into(),
-            nombre_completo: "ISLOTE OLMO PERSONA FICTICIA".into(),
+            nombre_completo: "IBARRA SALAS JOSE HUMBERTO".into(),
             pensionado: String::new(),
             fecha_alta: Some(NaiveDate::from_ymd_opt(2024, 9, 24).unwrap()),
             mes_periodo: 9,
@@ -1257,43 +1257,43 @@ mod tests {
     #[test]
     fn test_resolver_rfc_valido() {
         // Empleado con RFC vacío pero CURP válida: genera RFC oficial SAT de 13 caracteres
-        let rfc1 = resolver_rfc_valido("", "XEXX010101HNEXXXB1", "OLMO ALAMO PERSONA", "99000000140");
+        let rfc1 = resolver_rfc_valido("", "SAMT840512HCLLNM00", "SALAZAR MENA TOMAS", "00998400014");
         assert_eq!(rfc1.len(), 13);
-        assert!(rfc1.starts_with("XEXX010101"));
+        assert!(rfc1.starts_with("SAMT840512"));
 
         // Empleado sin CURP: genera RFC genérico XAXX010101000 aceptado por el SUA
-        let rfc2 = resolver_rfc_valido("", "", "OLMO ALAMO PERSONA", "99000000140");
+        let rfc2 = resolver_rfc_valido("", "", "SALAZAR MENA TOMAS", "00998400014");
         assert_eq!(rfc2, "XAXX010101000");
 
         // Empleado con RFC completo de 13 caracteres existente
-        let rfc3 = resolver_rfc_valido("XEXX010101ABC", "XEXX010101HNEXXXB1", "OLMO ALAMO PERSONA", "99000000140");
-        assert_eq!(rfc3, "XEXX010101ABC");
+        let rfc3 = resolver_rfc_valido("SAMT840512ABC", "SAMT840512HCLLNM00", "SALAZAR MENA TOMAS", "00998400014");
+        assert_eq!(rfc3, "SAMT840512ABC");
     }
 
     #[test]
     fn test_estado_y_clave_lugar_catalogo() {
         // Coahuila
-        let (edo, cve) = estado_y_clave_lugar_desde_curp("XEXX010101HNEXXXB1").unwrap();
+        let (edo, cve) = estado_y_clave_lugar_desde_curp("SAMT840512HCLLNM00").unwrap();
         assert_eq!(edo, "COAHUILA");
         assert_eq!(cve, "05");
 
         // CDMX
-        let (edo, cve) = estado_y_clave_lugar_desde_curp("XEXX010101HNEXXXF5").unwrap();
+        let (edo, cve) = estado_y_clave_lugar_desde_curp("SEVC850214MDFRGL09").unwrap();
         assert_eq!(edo, "CIUDAD DE MEXICO");
         assert_eq!(cve, "09");
 
         // Zacatecas
-        let (edo, cve) = estado_y_clave_lugar_desde_curp("XEXX010101HNEXXXH7").unwrap();
+        let (edo, cve) = estado_y_clave_lugar_desde_curp("LUBH930824HZSNRC00").unwrap();
         assert_eq!(edo, "ZACATECAS");
         assert_eq!(cve, "32");
 
         // Aguascalientes
-        let (edo, cve) = estado_y_clave_lugar_desde_curp("XEXX010101HNEXXXJ9").unwrap();
+        let (edo, cve) = estado_y_clave_lugar_desde_curp("PRUE990101HASRRR00").unwrap();
         assert_eq!(edo, "AGUASCALIENTES");
         assert_eq!(cve, "01");
 
         // Extranjero
-        let (edo, cve) = estado_y_clave_lugar_desde_curp("RUJA910101HNEXXX00").unwrap();
+        let (edo, cve) = estado_y_clave_lugar_desde_curp("PRUE910101HNEXXX00").unwrap();
         assert_eq!(edo, "EXTRANJERO");
         assert_eq!(cve, "33");
     }
@@ -1301,9 +1301,9 @@ mod tests {
     #[test]
     fn test_estado_y_clave_lugar_sin_entidad_valida_devuelve_none() {
         // Clave de entidad inexistente en el catálogo
-        assert_eq!(estado_y_clave_lugar_desde_curp("XEXX010101HXXXRN06"), None);
+        assert_eq!(estado_y_clave_lugar_desde_curp("SAMT840512HXXXNM00"), None);
         // CURP corta: no hay posiciones de entidad
-        assert_eq!(estado_y_clave_lugar_desde_curp("AOJD82"), None);
+        assert_eq!(estado_y_clave_lugar_desde_curp("SAMT84"), None);
         // CURP vacía (campo en blanco)
         assert_eq!(estado_y_clave_lugar_desde_curp(""), None);
     }
@@ -1314,7 +1314,7 @@ mod tests {
             registro_patronal: "Y6312345101".into(),
             nss: "12345678901".into(),
             rfc: "XAXX010101000".into(),
-            curp: "XEXX010101HXXXRN06".into(), // entidad inexistente
+            curp: "SAMT840512HXXXNM00".into(), // entidad inexistente
             nombre_completo: "SIN ENTIDAD PRUEBA".into(),
             pensionado: String::new(),
             fecha_alta: Some(NaiveDate::from_ymd_opt(2024, 9, 2).unwrap()),
@@ -1347,9 +1347,9 @@ mod tests {
         let rec = SuaWorkerRecord {
             registro_patronal: "Y6312345101".into(),
             nss: "12345678901".into(),
-            rfc: "ROAE800101XYZ".into(),
-            curp: "ROAE800101HDFRNR06".into(), // CURP con dígito verificador RENAPO válido
-            nombre_completo: "RODRIGUEZ ALVAREZ ENRIQUE".into(),
+            rfc: "PAAE800101XYZ".into(),
+            curp: "PAAE800101HDFRLN00".into(), // CURP con dígito verificador RENAPO válido
+            nombre_completo: "PRUEBA ALVAREZ ENRIQUE".into(),
             pensionado: String::new(),
             fecha_alta: Some(NaiveDate::from_ymd_opt(2024, 9, 2).unwrap()),
             mes_periodo: 9,
@@ -1513,7 +1513,7 @@ mod tests {
         );
         row.inc = 1.0;
         row.id_registro_obra = Some(uuid::Uuid::now_v7());
-        row.obra_numero = "C9000009".into();
+        row.obra_numero = "C0000107".into();
         row.dias_obra = 30;
 
         let res = export_sua_files(&temp_dir, "REV1", &[row], &[], "64000").expect("export should succeed");
@@ -1547,7 +1547,7 @@ mod tests {
             nss: "12345678901".into(),
             fecha_inicio: NaiveDate::from_ymd_opt(2024, 3, 18).unwrap(),
             fecha_fin: NaiveDate::from_ymd_opt(2024, 5, 15).unwrap(),
-            folio_obra: "C9000009".into(),
+            folio_obra: "C0000107".into(),
         };
         let line = format_movobra_line(&rec);
         assert_eq!(line.len(), 48);
@@ -1556,15 +1556,15 @@ mod tests {
         assert_eq!(&line[22..24], "30");
         assert_eq!(&line[24..32], "18032024");
         assert_eq!(&line[32..40], "15052024");
-        assert_eq!(&line[40..48], "C9000009");
+        assert_eq!(&line[40..48], "C0000107");
     }
 
     #[test]
     fn test_trabajador_vigente_no_genera_movimiento_08_espurio() {
         let temp_dir = std::env::temp_dir().join(format!("sua_test_vigente_{}", uuid::Uuid::now_v7()));
         let row = make_test_row(
-            "Z9900001100",
-            "99000000010",
+            "A0000101101",
+            "00907000228",
             "PEREZ JUAN",
             "09",
             2024,
@@ -1588,8 +1588,8 @@ mod tests {
     fn test_trabajador_con_baja_y_modificacion_salario() {
         let temp_dir = std::env::temp_dir().join(format!("sua_test_movs_{}", uuid::Uuid::now_v7()));
         let row1 = make_test_row(
-            "Z9900001100",
-            "99000000010",
+            "A0000101101",
+            "00907000228",
             "PEREZ JUAN",
             "08",
             2024,
@@ -1623,8 +1623,8 @@ mod tests {
     fn test_trabajador_con_mismo_sdi_no_genera_movimiento_07() {
         let temp_dir = std::env::temp_dir().join(format!("sua_test_sdi_igual_{}", uuid::Uuid::now_v7()));
         let row1 = make_test_row(
-            "Z9900001100",
-            "99000000050",
+            "A0000101101",
+            "00917100232",
             "PEREZ JUAN",
             "03",
             2024,
@@ -1653,8 +1653,8 @@ mod tests {
         // Empleado pensionado activo en la obra
         let mut row_pensionado_activo = make_test_row(
             "Y6312345101",
-            "32856401234",
-            "P/CV ROBLE YUNQUE PERSONA",
+            "00856500111",
+            "P/CV ARREOLA MEDINA ANDRES",
             "09",
             2026,
             Some(NaiveDate::from_ymd_opt(2026, 9, 1).unwrap()),
@@ -1668,11 +1668,11 @@ mod tests {
         row_pensionado_activo.obra_numero = "OBRA-NORTE".into();
         row_pensionado_activo.dias_obra = 30;
 
-        // Empleado pensionado que trabajó y luego fue dado de baja (ej. TRIGAL MANGLE PERSONA)
+        // Empleado pensionado que trabajó y luego fue dado de baja (ej. BECERRA TAMEZ GUILLERMO)
         let mut row_pensionado_alta = make_test_row(
             "Y6312345101",
-            "12846509871",
-            "P/CV TRIGAL MANGLE PERSONA",
+            "00806000097",
+            "P/CV BECERRA TAMEZ GUILLERMO",
             "09",
             2026,
             Some(NaiveDate::from_ymd_opt(2026, 9, 13).unwrap()),
@@ -1691,7 +1691,7 @@ mod tests {
         // Empleado normal (no pensionado)
         let row_normal = make_test_row(
             "Y6312345101",
-            "56987412301",
+            "00927200246",
             "GONZALEZ PEREZ JUAN CARLOS",
             "09",
             2026,
@@ -1723,8 +1723,8 @@ mod tests {
         }
 
         // Verificar que los nombres están delimitados correctamente para que el SUA los reconozca e indexe por apellido:
-        assert!(aseg_content.contains("TRIGAL$MANGLE$PERSONA"), "TRIGAL MANGLE PERSONA debe aparecer con su apellido paterno");
-        assert!(aseg_content.contains("ROBLE$YUNQUE$PERSONA"), "ROBLE YUNQUE PERSONA debe aparecer con su apellido paterno");
+        assert!(aseg_content.contains("BECERRA$TAMEZ$GUILLERMO"), "BECERRA TAMEZ GUILLERMO debe aparecer con su apellido paterno");
+        assert!(aseg_content.contains("ARREOLA$MEDINA$ANDRES"), "ARREOLA MEDINA ANDRES debe aparecer con su apellido paterno");
         assert!(aseg_content.contains("GONZALEZ$PEREZ$JUAN CARLOS"), "GONZALEZ PEREZ JUAN CARLOS debe aparecer con su apellido paterno");
 
         // 2. Verificar 2_AFIL
@@ -1742,7 +1742,7 @@ mod tests {
 
         // 3. Verificar 3_MOVOBRA
         let movobra_content = std::fs::read_to_string(temp_dir.join(&res.mov_obra_filename)).unwrap();
-        assert!(movobra_content.contains("32856401234"), "Debe contener al empleado asignado a obra");
+        assert!(movobra_content.contains("00856500111"), "Debe contener al empleado asignado a obra");
         // El folio se normaliza a 8 caracteres alfanuméricos (se elimina el guion): "OBRA-NORTE" -> "OBRANORT"
         assert!(movobra_content.contains("OBRANORT"), "Debe contener el folio de la obra");
         assert!(!temp_dir.join("MovObra.txt").exists(), "No debe generarse MovObra.txt sin numeración");
@@ -1757,21 +1757,21 @@ mod tests {
         let obra_id = uuid::Uuid::now_v7();
         let mock_obra = crate::db::reporte_liquidaciones::ObraOptionDb {
             id: obra_id,
-            numero: "C9000013".into(),
+            numero: "C0000111".into(),
             tipo_obra: "EDIFICACION".into(),
             fecha_inicio: Some(NaiveDate::from_ymd_opt(2024, 9, 2).unwrap()), // Inicia el 02/09/2024
             fecha_fin: Some(NaiveDate::from_ymd_opt(2024, 12, 31).unwrap()),
-            label: "C9000013 - EDIFICACION".into(),
+            label: "C0000111 - EDIFICACION".into(),
             creado_usuario: true,
             monto: 500000.0,
         };
 
-        // Caso 1: Trabajadora con BAJA en el mes (ej. Adriana Valeria el 23/04/2024)
+        // Caso 1: Trabajadora con BAJA en el mes (p. ej. el 23/04/2024)
         // En MovObra, la fecha fin NO debe ser 23/04/2024 sino 22/04/2024 para no chocar con el estatus BAJA de SUA.
         let mut row_adriana_dias = make_test_row(
-            "Z9900001100",
-            "99000000080",
-            "MANGLE LADERA PERSONA FICTICIA",
+            "A0000101101",
+            "00038300190",
+            "DUARTE ZEPEDA ADRIANA VALERIA",
             "04",
             2024,
             None,
@@ -1779,7 +1779,7 @@ mod tests {
             "",
         );
         row_adriana_dias.id_registro_obra = Some(uuid::Uuid::now_v7());
-        row_adriana_dias.obra_numero = "C9000012".into();
+        row_adriana_dias.obra_numero = "C0000110".into();
         row_adriana_dias.dias_obra = 23;
 
         let mut row_adriana_baja = row_adriana_dias.clone();
@@ -1787,39 +1787,39 @@ mod tests {
         row_adriana_baja.clave = "BAJA".into();
         row_adriana_baja.dias_obra = 0;
 
-        // Caso 2: Trabajador que causó BAJA en marzo y reingresa en septiembre (ej. Urdimbre Trigal Persona)
+        // Caso 2: Trabajador que causó BAJA en marzo y reingresa en septiembre
         // Sin clave explícita de "REIN" en septiembre, el sistema debe emitir automáticamente el movimiento 08
         // y en MovObra respetar la fecha de inicio de la obra (02/09/2024, no 01/09/2024).
-        let mut row_ruiz_baja = make_test_row(
-            "Z9900001100",
-            "99000000100",
-            "URDIMBRE TRIGAL PERSONA",
+        let mut row_guerra_baja = make_test_row(
+            "A0000101101",
+            "00139600209",
+            "GUERRA MONREAL RIGOBERTO",
             "03",
             2024,
             Some(NaiveDate::from_ymd_opt(2024, 3, 12).unwrap()),
             320.0,
             "BAJA",
         );
-        row_ruiz_baja.dias_obra = 0;
+        row_guerra_baja.dias_obra = 0;
 
-        let mut row_ruiz_sept = make_test_row(
-            "Z9900001100",
-            "99000000100",
-            "URDIMBRE TRIGAL PERSONA",
+        let mut row_guerra_sept = make_test_row(
+            "A0000101101",
+            "00139600209",
+            "GUERRA MONREAL RIGOBERTO",
             "09",
             2024,
             None,
             320.0,
             "",
         );
-        row_ruiz_sept.id_registro_obra = Some(obra_id);
-        row_ruiz_sept.obra_numero = "C9000013".into();
-        row_ruiz_sept.dias_obra = 29;
+        row_guerra_sept.id_registro_obra = Some(obra_id);
+        row_guerra_sept.obra_numero = "C0000111".into();
+        row_guerra_sept.dias_obra = 29;
 
         let res = export_sua_files(
             &temp_dir,
             "REV_VIG",
-            &[row_adriana_dias, row_adriana_baja, row_ruiz_baja, row_ruiz_sept],
+            &[row_adriana_dias, row_adriana_baja, row_guerra_baja, row_guerra_sept],
             &[mock_obra],
             "64000",
         )
@@ -1829,26 +1829,26 @@ mod tests {
         let movobra_content = std::fs::read_to_string(temp_dir.join(&res.mov_obra_filename)).unwrap();
         assert!(!temp_dir.join("MovObra.txt").exists(), "No debe generarse MovObra.txt sin numeración");
 
-        // Para Adriana: Fecha fin debe ser 22042024 (un día antes de su baja del 23/04/2024)
+        // Para la trabajadora dada de baja: Fecha fin debe ser 22042024 (un día antes del 23/04/2024)
         assert!(
-            movobra_content.contains("99000000080300104202422042024C9000012"),
-            "Adriana debe tener fecha fin 22/04/2024 (día previo a baja) y no 23/04/2024. Contenido:\n{}",
+            movobra_content.contains("00038300190300104202422042024C0000110"),
+            "La trabajadora debe tener fecha fin 22/04/2024 (día previo a baja) y no 23/04/2024. Contenido:\n{}",
             movobra_content
         );
 
-        // Para Ruiz: Fecha inicio debe ser 02092024 (inicio de la obra) y no 01092024
+        // Para Guerra: Fecha inicio debe ser 02092024 (inicio de la obra) y no 01092024
         assert!(
-            movobra_content.contains("99000000100300209202430092024C9000013"),
-            "Ruiz debe tener fecha inicio 02/09/2024 acorde al inicio de la obra. Contenido:\n{}",
+            movobra_content.contains("00139600209300209202430092024C0000111"),
+            "Guerra debe tener fecha inicio 02/09/2024 acorde al inicio de la obra. Contenido:\n{}",
             movobra_content
         );
 
         // 2. Verificar 3_MOVT
         let movt_content = std::fs::read_to_string(temp_dir.join(&res.movt_filename)).unwrap();
-        // Ruiz debe tener movimiento de Reingreso 08 en septiembre para reactivarse en SUA
+        // Guerra debe tener movimiento de Reingreso 08 en septiembre para reactivarse en SUA
         assert!(
-            movt_content.contains("990000001000801092024"),
-            "Ruiz debe tener movimiento 08 de reingreso en septiembre en MOVT. Contenido:\n{}",
+            movt_content.contains("001396002090801092024"),
+            "Guerra debe tener movimiento 08 de reingreso en septiembre en MOVT. Contenido:\n{}",
             movt_content
         );
 

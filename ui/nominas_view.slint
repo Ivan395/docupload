@@ -1,7 +1,8 @@
-import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
+import { ScrollView, LineEdit, ComboBox, CheckBox } from "std-widgets.slint";
 import { AppData, AppLogic, NominaRow, NominaPercepcionItem, NominaMesTotalItem, NominaEmpleadoDiaItem, NominaRegistroPatronalTotalItem, NominaEditableConceptoItem, NominaTemplateOptionItem, NominaFaltanteItem } from "models.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
 import { Corp02Modal } from "corp02_modal.slint";
+import { EscritosModal } from "escritos_modal.slint";
 import { MovimientosModal } from "movimientos_modal.slint";
 
 // Tarjeta de KPI del encabezado.
@@ -329,6 +330,32 @@ export component NominasView inherits Rectangle {
                     btn_corp02 := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { AppLogic.corp02_abrir(); }
+                    }
+                }
+
+                if AppData.selected_revision_id != "" : Rectangle {
+                    height: 38px;
+                    min-width: self.preferred-width;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_escritos.has-hover ? #0369a1 : #0284c7;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Escritos";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+
+                    btn_escritos := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.escritos_abrir(); }
                     }
                 }
 
@@ -2108,7 +2135,7 @@ export component NominasView inherits Rectangle {
 
             Rectangle {
                 width: Math.min(700px, parent.width - 40px);
-                height: Math.min(670px, parent.height - 40px);
+                height: Math.min(720px, parent.height - 40px);
                 border-radius: 12px;
                 background: #ffffff;
                 border-width: 1px;
@@ -2227,13 +2254,68 @@ export component NominasView inherits Rectangle {
                 }
 
                 // Resumen en vivo y avisos
-                ScrollView {
+                pt_scroll := ScrollView {
                     content-width: self.width;
                     vertical-stretch: 1;
 
                     VerticalLayout {
                         padding-right: 12px;
                         spacing: 12px;
+
+                        // Declaraciones opcionales sin movimientos (hojas I, O, Q y Q1–Q6)
+                        if AppData.papel_trabajo_incluir_ioq : Rectangle {
+                            background: #f8fafc;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #93c5fd;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 6px;
+
+                                Text {
+                                    text: "Hojas I, O y Q (Q1 a Q6)";
+                                    font-size: 12px;
+                                    font-weight: 800;
+                                    color: #1e3a8a;
+                                }
+
+                                Text {
+                                    text: "Declaran que no hubo finiquitos ni salarios topados, percepciones no integrables ni pagos a personas físicas.";
+                                    font-size: 11px;
+                                    font-weight: 500;
+                                    color: #64748b;
+                                    wrap: word-wrap;
+                                }
+
+                                if AppData.papel_trabajo_avisos_ioq.length > 0 : Rectangle {
+                                    background: #fef3c7;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: #fcd34d;
+
+                                    VerticalLayout {
+                                        padding: 8px;
+                                        spacing: 3px;
+
+                                        Text {
+                                            text: "Revisa antes de guardar";
+                                            font-size: 11px;
+                                            font-weight: 800;
+                                            color: #92400e;
+                                        }
+
+                                        for aviso_ioq in AppData.papel_trabajo_avisos_ioq : Text {
+                                            text: "• " + aviso_ioq;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: #92400e;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         if AppData.papel_trabajo_aviso_sdi_propio != "" : Rectangle {
                             background: #eff6ff;
@@ -2351,8 +2433,15 @@ export component NominasView inherits Rectangle {
 
                 // Botones de acción
                 HorizontalLayout {
-                    alignment: end;
                     spacing: 8px;
+
+                    CheckBox {
+                        horizontal-stretch: 1;
+                        cross-axis-self-alignment: center;
+                        text: "Agregar hojas I, O y Q sin movimientos";
+                        checked <=> AppData.papel_trabajo_incluir_ioq;
+                        toggled => { pt_scroll.content-y = 0px; }
+                    }
 
                     Rectangle {
                         height: 36px;
@@ -2413,6 +2502,9 @@ export component NominasView inherits Rectangle {
 
     // ─── 10. Modal de Cuotas y CORP-02 ───────────────────────────────────
     if AppData.corp02_mostrar : Corp02Modal { }
+
+    // ─── 10b. Modal de Escritos (complementaria y retomar) ───────────────
+    if AppData.escritos_mostrar : EscritosModal { }
 
     // ─── 11. Modal de Movimientos ASC/DESC ───────────────────────────────
     if AppData.mov_mostrar : MovimientosModal { }

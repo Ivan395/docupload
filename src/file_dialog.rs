@@ -291,7 +291,7 @@ fn env_path_no_vacia(nombre: &str) -> Option<PathBuf> {
 }
 
 /// Parsea una clave de `user-dirs.dirs` en Linux/Unix (p. ej. `XDG_DOWNLOAD_DIR="$HOME/Descargas"`).
-#[cfg(any(test, not(any(target_os = "windows", target_os = "macos"))))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn parse_xdg_dir_clave(contenido: &str, clave: &str, home: &Path) -> Option<PathBuf> {
     let prefijo = format!("{}=", clave);
     for linea in contenido.lines() {

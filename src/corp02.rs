@@ -120,6 +120,21 @@ impl DatosCorp02 {
         }
         falta
     }
+
+    /// Avisos informativos previos a los de cuotas: RFC, prefijo del folio y año del folio.
+    pub fn avisos(&self, prefijo_folio_esperado: &str, anio_solicitud: Option<i32>) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(aviso) = crate::cedulas::rfc_sat::aviso_rfc(&self.rfc) {
+            out.push(aviso);
+        }
+        if let Some(aviso) = crate::corp01::aviso_prefijo_folio(&self.folio, prefijo_folio_esperado) {
+            out.push(aviso);
+        }
+        if let Some(aviso) = crate::corp01::aviso_anio_folio(&self.folio, anio_solicitud) {
+            out.push(aviso);
+        }
+        out
+    }
 }
 
 /// Propuesta prudente para partir un domicilio en una sola línea (p. ej. «CALLE 126 COL. X»).
@@ -375,5 +390,51 @@ mod tests {
             d.en_linea(),
             "CALLE PRUEBA #126, COL. CENTRO, en SALTILLO, COAHUILA, C.P. 25000"
         );
+    }
+
+    #[test]
+    fn avisos_corp02_rfc_prefijo_y_anio_folio() {
+        // RFC moral válido calculado a mano: CPR010101AB4 (ver detalle en rfc_sat::tests).
+        let ok = DatosCorp02 {
+            rfc: "CPR010101AB4".into(),
+            folio: "0503/CCE/2026/0001s".into(),
+            ..Default::default()
+        };
+        assert!(ok.avisos("0503", Some(2026)).is_empty());
+        assert!(ok.avisos("0503", None).is_empty());
+
+        // CORP-02 de enero 2026 con folio y solicitud de 2025: sin aviso.
+        let folio_2025 = DatosCorp02 {
+            rfc: "XAXX010101000".into(),
+            folio: "0503/CCE/2025/0001s".into(),
+            ..Default::default()
+        };
+        assert!(folio_2025.avisos("0503", Some(2025)).is_empty());
+        assert!(folio_2025.avisos("0503", None).is_empty());
+
+        // Los tres avisos a la vez salen en orden: RFC, prefijo, año.
+        let mal = DatosCorp02 {
+            rfc: "CPR010101AB1".into(),
+            folio: "0999/CCE/2025/0001s".into(),
+            ..Default::default()
+        };
+        let av = mal.avisos("0503", Some(2026));
+        assert_eq!(
+            av,
+            vec![
+                "El RFC «CPR010101AB1» no pasa la comprobación del SAT: revisa que no haya un número en lugar de una letra (5 y S, 0 y O).",
+                "El folio «0999/CCE/2025/0001s» no inicia con el código de delegación y subdelegación esperado («0503»).",
+                "El folio «0999/CCE/2025/0001s» dice 2025, pero la solicitud es de 2026. Confirma el año.",
+            ]
+        );
+
+        // Sin prefijo conocido, exige 4 dígitos antes de la primera diagonal.
+        let sin_cod = DatosCorp02 {
+            rfc: String::new(),
+            folio: "ABC/CCE/2026/0001s".into(),
+            ..Default::default()
+        };
+        assert_eq!(sin_cod.avisos("", None).len(), 1);
+        assert!(sin_cod.avisos("", None)[0].contains("dos dígitos"));
     }
 }

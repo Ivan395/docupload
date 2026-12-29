@@ -585,6 +585,36 @@ fn reemplazar_exe_portable(zip_path: &Path, exe: &Path) -> Result<(), String> {
         let _ = fs::remove_file(&nuevo);
         return Err(format!("No se pudo colocar la nueva versión: {e}"));
     }
+    if let Some(carpeta) = exe.parent() {
+        if let Err(e) = extraer_bibliotecas_faltantes(zip_path, carpeta) {
+            log::warn!("No se pudieron colocar las bibliotecas de Visual C++: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Pone junto al ejecutable las `.dll` del paquete que falten (las usa el lector de escaneados).
+#[cfg(any(target_os = "windows", test))]
+fn extraer_bibliotecas_faltantes(zip_path: &Path, carpeta: &Path) -> Result<(), String> {
+    let archivo = File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(archivo).map_err(|e| e.to_string())?;
+    for i in 0..zip.len() {
+        let mut entrada = zip.by_index(i).map_err(|e| e.to_string())?;
+        // Solo el nombre del archivo: nunca se escribe fuera de `carpeta`.
+        let Some(nombre) = entrada.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_owned())) else {
+            continue;
+        };
+        let destino = carpeta.join(&nombre);
+        if entrada.is_dir() || !nombre.to_string_lossy().to_lowercase().ends_with(".dll") || destino.exists() {
+            continue;
+        }
+        let mut salida = File::create(&destino).map_err(|e| e.to_string())?;
+        if let Err(e) = std::io::copy(&mut entrada, &mut salida) {
+            drop(salida);
+            let _ = fs::remove_file(&destino);
+            return Err(e.to_string());
+        }
+    }
     Ok(())
 }
 
@@ -880,6 +910,32 @@ pub fn limpiar_restos_actualizacion() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_portatil_recibe_las_bibliotecas_que_le_faltan() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let ruta = tmp.path().join("paquete.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&ruta).unwrap());
+        for (nombre, datos) in [
+            ("docu_ffacd.exe", "programa"),
+            ("msvcp140.dll", "nueva"),
+            ("vcruntime140.dll", "nueva"),
+            ("../fuera.dll", "peligro"),
+        ] {
+            zip.start_file(nombre, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(datos.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let carpeta = tmp.path().join("app");
+        fs::create_dir(&carpeta).unwrap();
+        fs::write(carpeta.join("vcruntime140.dll"), "propia").unwrap();
+        extraer_bibliotecas_faltantes(&ruta, &carpeta).unwrap();
+        assert_eq!(fs::read_to_string(carpeta.join("msvcp140.dll")).unwrap(), "nueva");
+        assert_eq!(fs::read_to_string(carpeta.join("vcruntime140.dll")).unwrap(), "propia");
+        assert!(!carpeta.join("docu_ffacd.exe").exists());
+        assert!(!tmp.path().join("fuera.dll").exists());
+    }
 
     fn asset(nombre: &str) -> ReleaseAsset {
         ReleaseAsset {

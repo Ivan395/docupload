@@ -47,6 +47,7 @@ pub mod cedulas;
 pub mod db;
 mod deps_check;
 mod instancia;
+mod ocr;
 pub mod nominas;
 pub mod nominas_upload_view_logic;
 pub mod nominas_view_logic;
@@ -76,9 +77,13 @@ mod navegacion_logic;
 mod operacion_ui;
 mod papel_trabajo;
 mod papel_trabajo_excel;
+mod papel_trabajo_ioq;
 mod papel_trabajo_view_logic;
 pub mod movimientos_salario;
 mod movimientos_view_logic;
+pub mod movafil_escrito;
+pub mod escritos_revision;
+mod escritos_revision_view_logic;
 pub mod cuotas_diferencias;
 pub mod corp02;
 pub mod corp02_excel;
@@ -86,7 +91,19 @@ pub mod corp02_escrito;
 mod corp02_view_logic;
 pub mod corp01;
 pub mod corp01_pdf;
+pub mod corp01_escrito;
 mod corp01_view_logic;
+pub mod corp03_pdf;
+mod corp03_view_logic;
+pub mod integracion;
+pub mod papel_trabajo_h;
+pub mod mano_obra;
+pub mod mano_obra_tablas;
+pub mod plazos_tramite;
+mod plazos_view_logic;
+pub mod saiia01_pdf;
+pub mod seguimiento_excel;
+mod seguimiento_view_logic;
 pub mod membrete;
 mod membrete_view_logic;
 pub mod documentos;
@@ -1632,6 +1649,10 @@ fn spawn_nominas_worker(
     });
 }
 
+/// Bandera compartida para cancelar una lectura OCR o descarga del lector desde la interfaz.
+static CANCELAR_OCR_CEDULAS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn spawn_cedulas_worker(
     ui_weak: slint::Weak<MainWindow>,
     cedulas_paths: Vec<PathBuf>,
@@ -1650,6 +1671,7 @@ fn spawn_cedulas_worker(
         if app_data.get_cedulas_is_processing() {
             return;
         }
+        CANCELAR_OCR_CEDULAS.store(false, std::sync::atomic::Ordering::Relaxed);
         app_data.set_cedulas_is_processing(true);
         app_data.set_cedulas_ready_to_download(false);
         app_data.set_cedulas_progress_fraction(0.01);
@@ -1710,7 +1732,28 @@ fn spawn_cedulas_worker(
             }
         };
 
-        let res = cedulas::processor::process_cedulas(&cedulas_paths, &cedulas_out_path, &temp_dir, progress_cb);
+        let ui_for_ocr = ui_w.clone();
+        let avance_ocr = move |av: crate::ocr::AvanceOcr| {
+            let ui_event = ui_for_ocr.clone();
+            let msg = av.mensaje();
+            let frac = av.fraccion();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_event.upgrade() {
+                    let app_data = ui.global::<AppData>();
+                    app_data.set_cedulas_progress_fraction(frac);
+                    app_data.set_cedulas_progress_text(msg.into());
+                }
+            });
+        };
+
+        let res = cedulas::processor::process_cedulas_con(
+            &cedulas_paths,
+            &cedulas_out_path,
+            &temp_dir,
+            progress_cb,
+            &avance_ocr,
+            &CANCELAR_OCR_CEDULAS,
+        );
 
         let ui_event = ui_w.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -1777,13 +1820,21 @@ fn spawn_cedulas_worker(
                         app_data.set_unprocessed_items(ModelRc::new(VecModel::from(current_unproc)));
 
                         // Mismo aviso que en nóminas: si no se guardó en la base, se dice en pantalla (además del log).
-                        let mensaje_cedulas = match outcome.error_guardado {
+                        let mut mensaje_cedulas = match outcome.error_guardado {
                             Some(ref err) => format!(
                                 "¡Cédulas procesadas: {} válidas! (no se guardaron en la base de datos: {})",
                                 outcome.valid_count, err
                             ),
                             None => format!("¡Cédulas procesadas: {} válidas!", outcome.valid_count),
                         };
+                        if outcome.archivos_escaneados > 0 {
+                            let aviso_esc = if outcome.archivos_escaneados == 1 {
+                                "1 archivo se leyó de un escaneo".to_string()
+                            } else {
+                                format!("{} archivos se leyeron de un escaneo", outcome.archivos_escaneados)
+                            };
+                            mensaje_cedulas = format!("{mensaje_cedulas} · {aviso_esc}");
+                        }
                         show_toast_message(&ui, &mensaje_cedulas);
                         if let Some(ref p) = pool_for_update {
                             load_clientes_ui(&ui, p);
@@ -2186,6 +2237,31 @@ fn get_tokio_handle() -> &'static tokio::runtime::Handle {
     })
 }
 
+/// Muestra en la ventana de avance de Cédulas la descarga del lector o la página que se lee.
+fn avance_ocr_cedulas(ui: slint::Weak<MainWindow>) -> impl Fn(crate::ocr::AvanceOcr) + Send + Sync {
+    move |av| {
+        let descargando = matches!(av, crate::ocr::AvanceOcr::Descargando { .. });
+        let msg = av.mensaje();
+        let fraccion = av.fraccion();
+        let _ = ui.upgrade_in_event_loop(move |ui| {
+            let app_data = ui.global::<AppData>();
+            app_data.set_cedulas_view_ocr_activo(true);
+            app_data.set_cedulas_ocr_descargando(descargando);
+            app_data.set_progress_percentage(fraccion * 100.0);
+            app_data.set_cedulas_view_progress_fraction(fraccion);
+            app_data.set_cedulas_view_progress_text(msg.into());
+        });
+    }
+}
+
+fn apagar_avance_ocr_cedulas(ui: &slint::Weak<MainWindow>) {
+    let _ = ui.upgrade_in_event_loop(|ui| {
+        let app_data = ui.global::<AppData>();
+        app_data.set_cedulas_view_ocr_activo(false);
+        app_data.set_cedulas_ocr_descargando(false);
+    });
+}
+
 fn handle_cedulas_upload_and_inspect(
     ui_weak: slint::Weak<MainWindow>,
     session_clone: Arc<Mutex<CedulasViewState>>,
@@ -2216,6 +2292,7 @@ fn handle_cedulas_upload_and_inspect(
         return;
     };
 
+    CANCELAR_OCR_CEDULAS.store(false, std::sync::atomic::Ordering::Relaxed);
     let (prog_tx, mut prog_rx) = tokio::sync::mpsc::unbounded_channel::<CedulaProgressUpdate>();
     let ui_for_rx = ui_weak.clone();
 
@@ -2380,13 +2457,55 @@ fn handle_cedulas_upload_and_inspect(
                 continue;
             }
 
-            // Extraer metadatos para nombre estricto y validar si contiene trabajadores SUA/EMA
-            let (std_fname, anio_str, mes_str, _, _, is_valid_with_workers) =
-                crate::cedulas::view_logic::inspect_cedula_upload_naming(
-                    &item.local_path,
-                    &c_nom,
-                    &r_reg,
+            // Identificación por hash: omitir idénticos dentro del lote o ya cargados en la BD
+            let sha = crate::cedulas::almacen::sha256_hex(&data);
+            if let Some(primero) = hashes_lote.get(&sha) {
+                omitidos.push(format!("{}: idéntico a '{}' en esta misma selección", orig_display, primero));
+                continue;
+            }
+            if let (Some(conn), Some(id_rp)) = (conn_dedupe.as_mut(), id_rp_dedupe) {
+                let lote = crate::db::ingesta::ArchivoLote {
+                    nombre_original: orig_display.clone(),
+                    sha256: sha.clone(),
+                    tipo: "SUA".into(),
+                    // Aquí solo importa el hash; el periodo se conoce al leer el archivo.
+                    anio: 0,
+                    mes: 0,
+                    trabajadores: 0,
+                    paginas: None,
+                };
+                match crate::db::ingesta::clasificar_lote(&mut **conn, id_rp, std::slice::from_ref(&lote)) {
+                    Ok(estados) => {
+                        if let Some(crate::db::ingesta::EstadoArchivoLote::IdenticoYaCargado { nombre_previo, .. }) = estados.first() {
+                            omitidos.push(format!("{}: ya estaba cargado como '{}'", orig_display, nombre_previo));
+                            continue;
+                        }
+                    }
+                    Err(e) => log::warn!("No se pudo clasificar {} por hash en BD: {}", orig_display, e),
+                }
+            }
+            // Un escaneado se lee aquí, con avance y opción de cancelar, para conocer su periodo antes
+            // de guardarlo: así queda en la carpeta de su mes y se avisa si ese mes ya existe. La
+            // lectura queda en memoria y no se repite al procesar.
+            if crate::cedulas::pdf_extractor::pdf_tiene_paginas_escaneadas_bytes(&data).unwrap_or(false) {
+                let lectura = crate::cedulas::pdf_extractor::extraer_con_origen_opciones(
+                    &data,
+                    &avance_ocr_cedulas(ui_weak.clone()),
+                    &CANCELAR_OCR_CEDULAS,
                 );
+                apagar_avance_ocr_cedulas(&ui_weak);
+                let motivo = match lectura {
+                    Ok(t) => t.error_ocr,
+                    Err(e) => Some(e),
+                };
+                if let Some(motivo) = motivo {
+                    omitidos.push(format!("{orig_display}: es un escaneo y no se pudo leer. {motivo}"));
+                    continue;
+                }
+            }
+
+            let (std_fname, anio_str, mes_str, _, _, is_valid_with_workers) =
+                crate::cedulas::view_logic::inspect_cedula_upload_naming(&item.local_path, &c_nom, &r_reg);
 
             if !is_valid_with_workers {
                 // Archivo sin trabajadores o sin formato SUA/EMA válido (ej. resumen o comprobante):
@@ -2406,32 +2525,6 @@ fn handle_cedulas_upload_and_inspect(
                 continue;
             }
 
-            // Identificación por hash: omitir idénticos dentro del lote o ya cargados en la BD
-            let sha = crate::cedulas::almacen::sha256_hex(&data);
-            if let Some(primero) = hashes_lote.get(&sha) {
-                omitidos.push(format!("{}: idéntico a '{}' en esta misma selección", orig_display, primero));
-                continue;
-            }
-            if let (Some(conn), Some(id_rp)) = (conn_dedupe.as_mut(), id_rp_dedupe) {
-                let lote = crate::db::ingesta::ArchivoLote {
-                    nombre_original: orig_display.clone(),
-                    sha256: sha.clone(),
-                    tipo: "SUA".into(),
-                    anio: anio_str.parse::<i16>().unwrap_or(0),
-                    mes: crate::cedulas::business::month_to_num(&mes_str) as i16,
-                    trabajadores: 0,
-                    paginas: None,
-                };
-                match crate::db::ingesta::clasificar_lote(&mut **conn, id_rp, std::slice::from_ref(&lote)) {
-                    Ok(estados) => {
-                        if let Some(crate::db::ingesta::EstadoArchivoLote::IdenticoYaCargado { nombre_previo, .. }) = estados.first() {
-                            omitidos.push(format!("{}: ya estaba cargado como '{}'", orig_display, nombre_previo));
-                            continue;
-                        }
-                    }
-                    Err(e) => log::warn!("No se pudo clasificar {} por hash en BD: {}", orig_display, e),
-                }
-            }
             hashes_lote.insert(sha.clone(), orig_display.clone());
 
             let month_key = (anio_str.clone(), mes_str.clone());
@@ -2496,6 +2589,8 @@ fn handle_cedulas_upload_and_inspect(
                     if let Some(ui) = ui_weak.upgrade() {
                         let app_data = ui.global::<AppData>();
                         app_data.set_cedulas_view_is_processing(false);
+                        app_data.set_cedulas_view_ocr_activo(false);
+                        app_data.set_cedulas_ocr_descargando(false);
                         app_data.set_is_processing(false);
                         app_data.set_cedulas_view_progress_fraction(0.0);
                         app_data.set_cedulas_view_progress_text("".into());
@@ -2683,6 +2778,8 @@ fn handle_cedulas_upload_and_inspect(
                 if let Some(ui) = ui_error_up.upgrade() {
                     let app_data = ui.global::<AppData>();
                     app_data.set_cedulas_view_is_processing(false);
+                    app_data.set_cedulas_view_ocr_activo(false);
+                    app_data.set_cedulas_ocr_descargando(false);
                     show_toast_message(&ui, &msg);
                 }
             });
@@ -2742,7 +2839,10 @@ fn spawn_cedulas_view_worker(
             show_toast_message(&ui, "Por favor agrega al menos un archivo antes de procesar.");
             return;
         }
+        CANCELAR_OCR_CEDULAS.store(false, std::sync::atomic::Ordering::Relaxed);
         app_data.set_cedulas_view_is_processing(true);
+        app_data.set_cedulas_view_ocr_activo(false);
+        app_data.set_cedulas_ocr_descargando(false);
         if app_data.get_progress_percentage() < 45.0 {
             app_data.set_progress_percentage(45.0);
             app_data.set_cedulas_view_progress_fraction(0.45);
@@ -2928,7 +3028,9 @@ fn spawn_cedulas_view_worker(
             None
         };
 
-        match process_and_audit_cedulas(
+        let avance_ocr_view = avance_ocr_cedulas(ui_w.clone());
+
+        match process_and_audit_cedulas_con(
             &files_to_process,
             target_rfc_opt,
             target_nombre_opt,
@@ -2938,8 +3040,15 @@ fn spawn_cedulas_view_worker(
             &temp_excel,
             &temp_dir,
             progress_cb,
+            &avance_ocr_view,
+            &CANCELAR_OCR_CEDULAS,
         ) {
             Ok((audit_res, mut businesses, mut mismatch_report)) => {
+                let escaneados_sin_dudas = if mismatch_report.dudas_ocr.is_empty() {
+                    mismatch_report.archivos_escaneados
+                } else {
+                    0
+                };
                 // Resumen del lote: archivos que no se cargan (con su motivo) y avisos de periodo.
                 let mut resumen_lote: Vec<String> = mismatch_report
                     .items
@@ -2993,6 +3102,17 @@ fn spawn_cedulas_view_worker(
                             .filter(|a| a.archivos.iter().any(|f| nombres_nuevos_rev.contains(f)))
                             .cloned(),
                     );
+                    adv::agregar_dudas_ocr(
+                        &mut advertencias,
+                        mismatch_report
+                            .dudas_ocr
+                            .iter()
+                            .filter(|a| {
+                                nombres_nuevos_rev.is_empty()
+                                    || a.archivos.iter().any(|f| nombres_nuevos_rev.contains(f))
+                            })
+                            .cloned(),
+                    );
                     let advertencias = adv::numerar(advertencias);
 
                     if !advertencias.is_empty() {
@@ -3012,6 +3132,8 @@ fn spawn_cedulas_view_worker(
                             if let Some(ui) = ui_pausa.upgrade() {
                                 let app_data = ui.global::<AppData>();
                                 app_data.set_cedulas_view_is_processing(false);
+                                app_data.set_cedulas_view_ocr_activo(false);
+                                app_data.set_cedulas_ocr_descargando(false);
                                 app_data.set_is_processing(false);
                             }
                         });
@@ -3424,6 +3546,7 @@ fn spawn_cedulas_view_worker(
                             app_data.set_progress_percentage(0.0);
                             app_data.set_current_file_name("".into());
 
+                            let (titulo, mensaje) = mismatch_report.titulo_y_mensaje();
                             let ui_items: Vec<crate::MismatchDetailItem> = mismatch_report.items.into_iter().map(|it| crate::MismatchDetailItem {
                                 filename: it.filename.into(),
                                 tipo_error: it.error_type.into(),
@@ -3436,10 +3559,8 @@ fn spawn_cedulas_view_worker(
                             app_data.set_cedulas_mismatch_expected_rfc(mismatch_report.expected_rfc.into());
                             app_data.set_cedulas_mismatch_expected_rp(mismatch_report.expected_rp.into());
                             app_data.set_cedulas_mismatch_expected_cliente(mismatch_report.expected_cliente.into());
-                            app_data.set_cedulas_mismatch_title("Inconsistencias detectadas en Cédulas".into());
-                            app_data.set_cedulas_mismatch_mensaje(
-                                "Los archivos de cédulas seleccionados no corresponden con el Registro Patronal o RFC de la empresa registrada en esta revisión (se enviaron a la papelera Trash).".into()
-                            );
+                            app_data.set_cedulas_mismatch_title(titulo.into());
+                            app_data.set_cedulas_mismatch_mensaje(mensaje.into());
                             app_data.set_show_cedulas_client_mismatch_modal(true);
                             return;
                         }
@@ -3486,6 +3607,8 @@ fn spawn_cedulas_view_worker(
                             app_data.set_reporte_show_missing_cedulas_details(false);
                         }
                         app_data.set_cedulas_view_is_processing(false);
+                        app_data.set_cedulas_view_ocr_activo(false);
+                        app_data.set_cedulas_ocr_descargando(false);
                         app_data.set_cedulas_view_state(2);
                         app_data.set_cedulas_view_progress_fraction(1.0);
                         app_data.set_cedulas_view_progress_text("¡Procesamiento y guardado completado!".into());
@@ -3617,12 +3740,20 @@ fn spawn_cedulas_view_worker(
                             app_data.set_show_cedulas_success_modal(true);
                         }
 
-                        let msg = if db_saved_summary.is_empty() {
-                            "Cédulas analizadas con éxito (modo sin BD conectada)."
+                        let mut msg = if db_saved_summary.is_empty() {
+                            "Cédulas analizadas con éxito (modo sin BD conectada).".to_string()
                         } else {
-                            &db_saved_summary
+                            db_saved_summary.clone()
                         };
-                        show_toast_message(&ui, msg);
+                        if escaneados_sin_dudas > 0 {
+                            let aviso_esc = if escaneados_sin_dudas == 1 {
+                                "1 archivo se leyó de un escaneo".to_string()
+                            } else {
+                                format!("{escaneados_sin_dudas} archivos se leyeron de un escaneo")
+                            };
+                            msg = format!("{msg} · {aviso_esc}");
+                        }
+                        show_toast_message(&ui, &msg);
                     }
                 });
             }
@@ -3641,7 +3772,8 @@ fn spawn_cedulas_view_worker(
                     let _ = docu_local::fs_util::eliminar_archivo_seguro(p);
                 }
                 // Mover a Trash en RustFS todos los archivos que no se pudieron procesar
-                for bad_item in &mismatch_report.items {
+                // (los que solo fallaron al leerse no: pudieron ser del lector, no del archivo)
+                for bad_item in mismatch_report.items.iter().filter(|i| !i.es_falla_de_lectura()) {
                     if let Err(e) = crate::rustfs::move_file_to_trash(
                         &client_nombre,
                         &rp_for_rustfs,
@@ -3667,6 +3799,8 @@ fn spawn_cedulas_view_worker(
                     if let Some(ui) = ui_err.upgrade() {
                         let app_data = ui.global::<AppData>();
                         app_data.set_cedulas_view_is_processing(false);
+                        app_data.set_cedulas_view_ocr_activo(false);
+                        app_data.set_cedulas_ocr_descargando(false);
                         app_data.set_is_processing(false);
                         app_data.set_cedulas_view_progress_fraction(0.0);
                         app_data.set_cedulas_view_progress_text("".into());
@@ -3678,6 +3812,7 @@ fn spawn_cedulas_view_worker(
                                 let mut sess = session_err.lock().unwrap_or_else(|e| e.into_inner());
                                 reset_cedulas_ui_to_state_zero(&ui, &mut sess);
                             }
+                            let (titulo, mensaje) = mismatch_report.titulo_y_mensaje();
                             let ui_items: Vec<crate::MismatchDetailItem> = mismatch_report.items.into_iter().map(|it| crate::MismatchDetailItem {
                                 filename: it.filename.into(),
                                 tipo_error: it.error_type.into(),
@@ -3690,10 +3825,8 @@ fn spawn_cedulas_view_worker(
                             app_data.set_cedulas_mismatch_expected_rfc(mismatch_report.expected_rfc.into());
                             app_data.set_cedulas_mismatch_expected_rp(mismatch_report.expected_rp.into());
                             app_data.set_cedulas_mismatch_expected_cliente(mismatch_report.expected_cliente.into());
-                            app_data.set_cedulas_mismatch_title("Inconsistencias detectadas en Cédulas".into());
-                            app_data.set_cedulas_mismatch_mensaje(
-                                "Los archivos de cédulas seleccionados no corresponden con el Registro Patronal o RFC de la empresa registrada (se enviaron a la papelera Trash).".into()
-                            );
+                            app_data.set_cedulas_mismatch_title(titulo.into());
+                            app_data.set_cedulas_mismatch_mensaje(mensaje.into());
                             app_data.set_show_cedulas_client_mismatch_modal(true);
                         } else {
                             app_data.set_system_error_modal_title("Error al Procesar las Cédulas".into());
@@ -3710,6 +3843,8 @@ fn spawn_cedulas_view_worker(
                 if let Some(ui) = ui_error_view.upgrade() {
                     let app_data = ui.global::<AppData>();
                     app_data.set_cedulas_view_is_processing(false);
+                    app_data.set_cedulas_view_ocr_activo(false);
+                    app_data.set_cedulas_ocr_descargando(false);
                     show_toast_message(&ui, &msg);
                 }
             });
@@ -4131,7 +4266,97 @@ fn ensure_linux_desktop_integration() {
     }
 }
 
+/// Conecta `DateHelper`: lectura, fecha de hoy y máscara de los campos de fecha.
+pub(crate) fn registrar_ayudas_fecha(win: &MainWindow) {
+    let date_helper = win.global::<DateHelper>();
+    date_helper.on_parse_date(|s| {
+        if let Some(d) = parse_date_opt(s.as_str()) {
+            use chrono::Datelike;
+            DateDmy {
+                day: d.day() as i32,
+                month: d.month() as i32,
+                year: d.year() as i32,
+                valid: true,
+            }
+        } else {
+            use chrono::Datelike;
+            let today = chrono::Local::now().date_naive();
+            DateDmy {
+                day: today.day() as i32,
+                month: today.month() as i32,
+                year: today.year() as i32,
+                valid: false,
+            }
+        }
+    });
+
+    date_helper.on_get_today(|| {
+        use chrono::Datelike;
+        let today = chrono::Local::now().date_naive();
+        DateDmy {
+            day: today.day() as i32,
+            month: today.month() as i32,
+            year: today.year() as i32,
+            valid: true,
+        }
+    });
+
+    date_helper.on_format_date_mask(|s| {
+        let s_str = s.trim();
+        if s_str.is_empty() {
+            return slint::SharedString::default();
+        }
+        let digits: String = s_str.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            return slint::SharedString::default();
+        }
+        let res = match digits.len() {
+            0 => String::new(),
+            1 => {
+                if s_str.ends_with('/') {
+                    format!("0{}/", digits)
+                } else {
+                    digits
+                }
+            }
+            2 => {
+                if s_str.ends_with('/') || s_str.len() == 2 {
+                    format!("{}/", digits)
+                } else {
+                    digits
+                }
+            }
+            3 => {
+                if s_str.ends_with('/') && s_str.len() == 4 {
+                    format!("{}/0{}/", &digits[0..2], &digits[2..3])
+                } else {
+                    format!("{}/{}", &digits[0..2], &digits[2..3])
+                }
+            }
+            4 => {
+                if s_str.ends_with('/') || s_str.len() <= 5 {
+                    format!("{}/{}/", &digits[0..2], &digits[2..4])
+                } else {
+                    format!("{}/{}", &digits[0..2], &digits[2..4])
+                }
+            }
+            5..=8 => {
+                format!("{}/{}/{}", &digits[0..2], &digits[2..4], &digits[4..])
+            }
+            _ => {
+                format!("{}/{}/{}", &digits[0..2], &digits[2..4], &digits[4..8])
+            }
+        };
+        res.into()
+    });
+}
+
 fn main() -> Result<(), slint::PlatformError> {
+    // `--ocr-trabajador`: subproceso aislado del lector OCR, antes de fuentes, logs, red, base,
+    // ventana e instancia única.
+    if std::env::args().nth(1).as_deref() == Some("--ocr-trabajador") {
+        std::process::exit(crate::ocr::trabajador::ejecutar());
+    }
     // Antes de crear ventanas e hilos: Slint lee SLINT_FONT_PATH una sola vez.
     fuentes_simbolos::registrar_respaldo_de_simbolos();
     std::panic::set_hook(Box::new(|info| {
@@ -4165,6 +4390,10 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(codigo) = crate::sync_local::ejecutar_desde_argumentos(&argumentos) {
         std::process::exit(codigo);
     }
+    // `--instalar-lector` (lo usan los instaladores): deja el lector de escaneados listo para todo el equipo.
+    if let Some(codigo) = crate::ocr::instalar_desde_argumentos(&argumentos) {
+        std::process::exit(codigo);
+    }
     // Una sola ventana por usuario: si ya hay una abierta, se avisa y se termina.
     if !crate::instancia::tomar() {
         rfd::MessageDialog::new()
@@ -4188,6 +4417,7 @@ fn main() -> Result<(), slint::PlatformError> {
     crate::sync_local::iniciar_en_segundo_plano();
     crate::sync_local::iniciar_escucha_permisos_tiempo_real();
     crate::deps_check::verificar_dependencias_sistema();
+    crate::ocr::preparar_lector_en_segundo_plano();
     let _ = slint::set_xdg_app_id("docu_ffacd");
     let main_window = MainWindow::new()?;
     main_window.global::<AppData>().set_update_current_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
@@ -4213,90 +4443,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let last_cedulas_download_dir = Arc::new(Mutex::new(Option::<PathBuf>::None));
     let app_logic = main_window.global::<AppLogic>();
 
-    // --- DateHelper para Mini Calendarios ---
-    {
-        let date_helper = main_window.global::<DateHelper>();
-        date_helper.on_parse_date(|s| {
-            if let Some(d) = parse_date_opt(s.as_str()) {
-                use chrono::Datelike;
-                DateDmy {
-                    day: d.day() as i32,
-                    month: d.month() as i32,
-                    year: d.year() as i32,
-                    valid: true,
-                }
-            } else {
-                use chrono::Datelike;
-                let today = chrono::Local::now().date_naive();
-                DateDmy {
-                    day: today.day() as i32,
-                    month: today.month() as i32,
-                    year: today.year() as i32,
-                    valid: false,
-                }
-            }
-        });
-
-        date_helper.on_get_today(|| {
-            use chrono::Datelike;
-            let today = chrono::Local::now().date_naive();
-            DateDmy {
-                day: today.day() as i32,
-                month: today.month() as i32,
-                year: today.year() as i32,
-                valid: true,
-            }
-        });
-
-        date_helper.on_format_date_mask(|s| {
-            let s_str = s.trim();
-            if s_str.is_empty() {
-                return slint::SharedString::default();
-            }
-            let digits: String = s_str.chars().filter(|c| c.is_ascii_digit()).collect();
-            if digits.is_empty() {
-                return slint::SharedString::default();
-            }
-            let res = match digits.len() {
-                0 => String::new(),
-                1 => {
-                    if s_str.ends_with('/') {
-                        format!("0{}/", digits)
-                    } else {
-                        digits
-                    }
-                }
-                2 => {
-                    if s_str.ends_with('/') || s_str.len() == 2 {
-                        format!("{}/", digits)
-                    } else {
-                        digits
-                    }
-                }
-                3 => {
-                    if s_str.ends_with('/') && s_str.len() == 4 {
-                        format!("{}/0{}/", &digits[0..2], &digits[2..3])
-                    } else {
-                        format!("{}/{}", &digits[0..2], &digits[2..3])
-                    }
-                }
-                4 => {
-                    if s_str.ends_with('/') || s_str.len() <= 5 {
-                        format!("{}/{}/", &digits[0..2], &digits[2..4])
-                    } else {
-                        format!("{}/{}", &digits[0..2], &digits[2..4])
-                    }
-                }
-                5..=8 => {
-                    format!("{}/{}/{}", &digits[0..2], &digits[2..4], &digits[4..])
-                }
-                _ => {
-                    format!("{}/{}/{}", &digits[0..2], &digits[2..4], &digits[4..8])
-                }
-            };
-            res.into()
-        });
-    }
+    registrar_ayudas_fecha(&main_window);
 
     // La base local se abre aquí solo si ya existe; si falta, se prepara en un hilo de trabajo (ver
     // `abrir_base_en_segundo_plano`) para que la ventana aparezca enseguida.
@@ -4951,6 +5098,27 @@ fn main() -> Result<(), slint::PlatformError> {
                 &format!("Iniciando procesamiento de {} archivos de cédula", paths.len()),
             );
             spawn_cedulas_worker(ui_weak.clone(), paths, last_ced_clone.clone(), pool_clone.clone());
+        });
+    }
+
+    // Cancelar lectura OCR o descarga del lector desde la vista de Cédulas / Inicio
+    {
+        let ui_weak = main_window.as_weak();
+        app_logic.on_cancelar_ocr_cedulas(move || {
+            CANCELAR_OCR_CEDULAS.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(ui) = ui_weak.upgrade() {
+                let app_data = ui.global::<AppData>();
+                if app_data.get_cedulas_view_is_processing() {
+                    app_data.set_cedulas_view_progress_text(
+                        "Cancelando lectura del escaneado…".into(),
+                    );
+                }
+                if app_data.get_cedulas_is_processing() {
+                    app_data.set_cedulas_progress_text(
+                        "Cancelando lectura del escaneado…".into(),
+                    );
+                }
+            }
         });
     }
 
@@ -5760,11 +5928,19 @@ fn main() -> Result<(), slint::PlatformError> {
                                 app_data.set_rev_form_fecha_max_entrega_rev(format_date_opt(f_max_rev).into());
 
                                 app_data.set_rev_form_fecha_entrega_rev(format_date_opt(r.fecha_entrega_revision).into());
-                                let f_max_imss = if let Some(d_rev) = r.fecha_entrega_revision {
-                                    Some(add_business_days(d_rev, 120, Some(&*holidays_set)))
-                                } else {
-                                    r.fecha_maxima_entrega_imss
-                                };
+                                let entrega_comp = Uuid::parse_str(app_data.get_rev_form_id().trim())
+                                    .ok()
+                                    .and_then(|id_rev| {
+                                        crate::plazos_tramite::leer_guardados(&mut client, id_rev)
+                                            .ok()
+                                            .and_then(|g| g.entrega_complementaria)
+                                    });
+                                let f_max_imss = crate::plazos_tramite::limite_revision_imss(
+                                    r.fecha_entrega_revision,
+                                    entrega_comp,
+                                    &*holidays_set,
+                                )
+                                .or(r.fecha_maxima_entrega_imss);
                                 app_data.set_rev_form_fecha_max_entrega_imss(format_date_opt(f_max_imss).into());
 
                                 app_data.set_rev_form_pidio_prorroga(r.pidio_prorroga);
@@ -6140,15 +6316,29 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let ui_weak = main_window.as_weak();
+        let pool_clone = db_pool.clone();
         let holidays_clone = imss_inhabiles.clone();
         app_logic.on_on_fecha_entrega_rev_changed(move |date_str| {
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
-                if let Some(d) = parse_date_opt(date_str.as_str()) {
-                    let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
-                    // 120 días hábiles para Fecha Máxima Entrega IMSS (sin fines de semana ni días festivos)
-                    let max_ent_imss = add_business_days(d, 120, Some(&*holidays_set));
-                    app_data.set_rev_form_fecha_max_entrega_imss(format_date_opt(Some(max_ent_imss)).into());
+                let entrega_rev = parse_date_opt(date_str.as_str());
+                let entrega_comp = Uuid::parse_str(app_data.get_rev_form_id().trim())
+                    .ok()
+                    .and_then(|id_rev| {
+                        let pool = crate::db::get_global_pool().or_else(|| pool_clone.clone())?;
+                        let mut client = pool.get().ok()?;
+                        crate::plazos_tramite::leer_guardados(&mut client, id_rev)
+                            .ok()
+                            .and_then(|g| g.entrega_complementaria)
+                    });
+                let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
+                let max_ent_imss = crate::plazos_tramite::limite_revision_imss(
+                    entrega_rev,
+                    entrega_comp,
+                    &*holidays_set,
+                );
+                if let Some(f) = max_ent_imss {
+                    app_data.set_rev_form_fecha_max_entrega_imss(format_date_opt(Some(f)).into());
                 } else {
                     app_data.set_rev_form_fecha_max_entrega_imss("".into());
                 }
@@ -7068,7 +7258,11 @@ fn main() -> Result<(), slint::PlatformError> {
                                     app_data.set_new_cliente_razon_social("".into());
                                     app_data.set_new_cliente_representante_legal("".into());
                                     app_data.set_new_cliente_curp("".into());
-                                    show_toast_message(&ui, &format!("Cliente '{}' registrado exitosamente.", new_cli.nombre));
+                                    let msg = match crate::cedulas::rfc_sat::aviso_rfc(rfc.as_str()) {
+                                        Some(aviso) => format!("Cliente '{}' registrado. ⚠️ {}", new_cli.nombre, aviso),
+                                        None => format!("Cliente '{}' registrado exitosamente.", new_cli.nombre),
+                                    };
+                                    show_toast_message(&ui, &msg);
                                     load_clientes_ui(&ui, pool);
                                     update_global_stats(&ui, pool);
                                 }
@@ -7303,6 +7497,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                     load_clientes_ui(&ui, pool);
                                     update_global_stats(&ui, pool);
 
+                                    let aviso_rfc = crate::cedulas::rfc_sat::aviso_rfc(rfc.as_str());
                                     let pendiente = Uuid::parse_str(id.as_str())
                                         .ok()
                                         .map(|u| (u, membrete_view_logic::tomar_pendiente(&memb_sess_inner, u)));
@@ -7317,14 +7512,22 @@ fn main() -> Result<(), slint::PlatformError> {
                                                 move |ui| {
                                                     membrete_view_logic::al_cerrar(ui, &memb_fin);
                                                     ui.global::<AppData>().set_show_edit_cliente_modal(false);
-                                                    show_toast_message(ui, "Cliente y membrete actualizados exitosamente.");
+                                                    let msg = match aviso_rfc {
+                                                        Some(aviso) => format!("Cliente y membrete actualizados. ⚠️ {aviso}"),
+                                                        None => "Cliente y membrete actualizados exitosamente.".to_string(),
+                                                    };
+                                                    show_toast_message(ui, &msg);
                                                 },
                                             );
                                         }
                                         _ => {
                                             membrete_view_logic::al_cerrar(&ui, &memb_sess_inner);
                                             ui.global::<AppData>().set_show_edit_cliente_modal(false);
-                                            show_toast_message(&ui, "Cliente actualizado exitosamente.");
+                                            let msg = match aviso_rfc {
+                                                Some(aviso) => format!("Cliente actualizado. ⚠️ {aviso}"),
+                                                None => "Cliente actualizado exitosamente.".to_string(),
+                                            };
+                                            show_toast_message(&ui, &msg);
                                         }
                                     }
                                 }
@@ -8717,8 +8920,13 @@ fn main() -> Result<(), slint::PlatformError> {
     papel_trabajo_view_logic::wire_papel_trabajo_callbacks(&main_window, db_pool.clone());
     // 57a2. Callbacks del modal de Cuotas y CORP-02
     corp02_view_logic::wire_corp02_callbacks(&main_window, db_pool.clone());
+    // 57a2a. Callbacks del modal de Escritos (complementaria y retomar)
+    escritos_revision_view_logic::wire_escritos_callbacks(&main_window, db_pool.clone(), imss_inhabiles.clone());
     // 57a2b. Callbacks del modal de Solicitud CORP-01
     corp01_view_logic::wire_corp01_callbacks(&main_window, db_pool.clone());
+    corp03_view_logic::wire_corp03_callbacks(&main_window, db_pool.clone());
+    plazos_view_logic::wire_plazos_callbacks(&main_window, db_pool.clone());
+    seguimiento_view_logic::wire_seguimiento_callbacks(&main_window, db_pool.clone());
     // 57a2c. Callbacks del modal de Documentos por revisión y cliente
     documentos_view_logic::wire_documentos_callbacks(&main_window, db_pool.clone());
     // 57a3. Callbacks del modal de Movimientos ASC/DESC
@@ -9008,6 +9216,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     let resultado = main_window.run();
+    crate::ocr::cerrar_trabajador();
     // Cerrar la base antes de salir: un hilo de sqlx que la libera durante la salida del proceso puede fallar.
     crate::db::cerrar_global_pool();
     crate::temporales::limpiar();

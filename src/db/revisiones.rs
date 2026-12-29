@@ -67,21 +67,21 @@ pub struct ConceptoOption {
     pub nombre: String,
 }
 
+/// Rechaza años que solo salen de un error al teclear: «25/12/26» se leería como el año 26 y «1220» como tal.
+pub fn anio_posible(fecha: NaiveDate) -> bool {
+    use chrono::Datelike;
+    (1940..=2100).contains(&fecha.year())
+}
+
 pub fn parse_date_opt(s: &str) -> Option<NaiveDate> {
     let trimmed = s.trim();
     if trimmed.is_empty() || trimmed == "-- / -- / ----" || trimmed == "----/--/--" {
         return None;
     }
-    if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%d/%m/%Y") {
-        return Some(d);
-    }
-    if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        return Some(d);
-    }
-    if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%d-%m-%Y") {
-        return Some(d);
-    }
-    None
+    ["%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"]
+        .iter()
+        .find_map(|formato| NaiveDate::parse_from_str(trimmed, formato).ok())
+        .filter(|d| anio_posible(*d))
 }
 
 /// ¿Ya pasó la fecha máxima de entrega? Vencida desde el día siguiente a la fecha; sin fecha, no.
@@ -1369,5 +1369,13 @@ mod tests {
         };
         assert_eq!(opt_capturado, Some("0503/CCE/2026/0153S".to_string()));
     }
-}
 
+    #[test]
+    fn fecha_con_anio_imposible_no_se_acepta() {
+        assert_eq!(parse_date_opt("25/12/2026"), NaiveDate::from_ymd_opt(2026, 12, 25));
+        assert_eq!(parse_date_opt("25-12-2026"), NaiveDate::from_ymd_opt(2026, 12, 25));
+        for mala in ["25/12/26", "02/05/1220", "25/12/20266", "31/02/2026"] {
+            assert_eq!(parse_date_opt(mala), None, "{mala}");
+        }
+    }
+}

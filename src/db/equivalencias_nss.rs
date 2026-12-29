@@ -150,11 +150,11 @@ mod tests {
 
     #[test]
     fn normaliza_guiones_y_valida_digito_verificador() {
-        assert_eq!(normalizar_nss_alterno("99-00-00-0002-0").unwrap(), "99000000020");
-        assert_eq!(normalizar_nss_alterno(" 99000000180 ").unwrap(), "99000000180");
-        assert!(normalizar_nss_alterno("02176471172").is_err(), "dígito verificador incorrecto");
-        assert!(normalizar_nss_alterno("0217647117").is_err(), "10 dígitos");
-        assert!(normalizar_nss_alterno("0217647117A").is_err(), "letras");
+        assert_eq!(normalizar_nss_alterno("00-17-64-0016-6").unwrap(), "00176400166");
+        assert_eq!(normalizar_nss_alterno(" 00826400152 ").unwrap(), "00826400152");
+        assert!(normalizar_nss_alterno("00176400167").is_err(), "dígito verificador incorrecto");
+        assert!(normalizar_nss_alterno("0017640016").is_err(), "10 dígitos");
+        assert!(normalizar_nss_alterno("0017640016A").is_err(), "letras");
         assert!(normalizar_nss_alterno("").is_err());
     }
 
@@ -182,8 +182,8 @@ mod tests {
             &[&id_cliente, &format!("CLIENTE PRUEBA EQUIV {}", Uuid::now_v7())],
         )
         .expect("cliente de prueba");
-        let (sergio, otro) = (Uuid::now_v7(), Uuid::now_v7());
-        for (id, nombre, nss) in [(sergio, "PRUEBA SERGIO", "99000000180"), (otro, "PRUEBA OTRO", "99000000190")] {
+        let (primero, otro) = (Uuid::now_v7(), Uuid::now_v7());
+        for (id, nombre, nss) in [(primero, "PRUEBA PRIMERO", "00826400152"), (otro, "PRUEBA OTRO", "00018100123")] {
             tx.execute(
                 "INSERT INTO empleados (id, id_cliente, nombre, nss) VALUES ($1, $2, $3, $4)",
                 &[&id, &id_cliente, &nombre, &nss],
@@ -191,25 +191,25 @@ mod tests {
             .expect("empleado de prueba");
         }
 
-        assert_eq!(agregar_equivalencia(&mut tx, sergio, "99-00-00-0002-0", " cédula IMSS ").unwrap(), "99000000020");
-        let lista = listar_equivalencias(&mut tx, sergio).unwrap();
+        assert_eq!(agregar_equivalencia(&mut tx, primero, "00-17-64-0016-6", " cédula IMSS ").unwrap(), "00176400166");
+        let lista = listar_equivalencias(&mut tx, primero).unwrap();
         assert_eq!(lista.len(), 1);
-        assert_eq!(lista[0].nss_alterno, "99000000020");
+        assert_eq!(lista[0].nss_alterno, "00176400166");
         assert_eq!(lista[0].motivo, "cédula IMSS");
 
         // Rechazos
-        let e = agregar_equivalencia(&mut tx, sergio, "99000000020", "").unwrap_err();
+        let e = agregar_equivalencia(&mut tx, primero, "00176400166", "").unwrap_err();
         assert!(e.contains("ya está registrado"), "{e}");
-        let e = agregar_equivalencia(&mut tx, otro, "99000000020", "").unwrap_err();
-        assert!(e.contains("PRUEBA SERGIO"), "{e}");
-        let e = agregar_equivalencia(&mut tx, sergio, "99000000180", "").unwrap_err();
+        let e = agregar_equivalencia(&mut tx, otro, "00176400166", "").unwrap_err();
+        assert!(e.contains("PRUEBA PRIMERO"), "{e}");
+        let e = agregar_equivalencia(&mut tx, primero, "00826400152", "").unwrap_err();
         assert!(e.contains("NSS principal"), "{e}");
-        let e = agregar_equivalencia(&mut tx, sergio, "99000000190", "").unwrap_err();
+        let e = agregar_equivalencia(&mut tx, primero, "00018100123", "").unwrap_err();
         assert!(e.contains("Fusiona primero"), "{e}");
 
         assert!(eliminar_equivalencia(&mut tx, lista[0].id).unwrap());
         assert!(!eliminar_equivalencia(&mut tx, lista[0].id).unwrap());
-        assert!(listar_equivalencias(&mut tx, sergio).unwrap().is_empty());
+        assert!(listar_equivalencias(&mut tx, primero).unwrap().is_empty());
 
         let _ = tx.rollback();
     }

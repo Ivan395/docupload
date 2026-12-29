@@ -1,4 +1,4 @@
-//! Capa local de DocUpload (migración a operación 100 % local, ver "Analisis de migracion local.md").
+//! Capa local de DocUpload (migración a operación 100 % local).
 //!
 //! - [`runtime`]: runtime Tokio global para usar `sqlx` desde los hilos síncronos de la app (7.2).
 //! - [`sqlite`]: apertura de la base SQLite cifrada con SQLCipher, pragmas y verificación del cifrado (7.1).

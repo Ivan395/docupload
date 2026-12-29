@@ -863,15 +863,29 @@ export component CedulaCuotasView inherits Rectangle {
                                             HorizontalLayout {
                                                 width: 280px;
                                                 spacing: 6px;
-                                                alignment: center;
-                                                Text { text: item.file_type == "PDF Vectorial IMSS" ? "📄" : "🗂"; font-size: 13px; vertical-alignment: center; }
+                                                alignment: start;
                                                 Text {
-                                                    text: item.filename;
-                                                    font-size: 11px;
-                                                    font-weight: 600;
-                                                    color: #1e293b;
-                                                    overflow: elide;
+                                                    text: item.file_type == "PDF Vectorial IMSS" ? "📄" : (item.status_badge == "Escaneado" ? "📷" : "🗂");
+                                                    font-size: 13px;
                                                     vertical-alignment: center;
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    spacing: 1px;
+                                                    Text {
+                                                        text: item.filename;
+                                                        font-size: 11px;
+                                                        font-weight: 600;
+                                                        color: #1e293b;
+                                                        overflow: elide;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    if item.status_badge == "Escaneado" && item.warning_msg != "" : Text {
+                                                        text: item.warning_msg;
+                                                        font-size: 9.5px;
+                                                        color: #1d4ed8;
+                                                        overflow: elide;
+                                                    }
                                                 }
                                             }
 
@@ -884,18 +898,23 @@ export component CedulaCuotasView inherits Rectangle {
                                                 height: 24px;
                                                 y: (parent.height - self.height) / 2;
                                                 border-radius: 4px;
-                                                background: item.status_is_valid ? #ecfdf5 : #fef2f2;
+                                                background: item.status_badge == "Escaneado" ? #eff6ff : (item.status_is_valid ? #ecfdf5 : #fef2f2);
                                                 HorizontalLayout {
                                                     padding-left: 6px;
                                                     padding-right: 6px;
                                                     spacing: 4px;
                                                     alignment: center;
-                                                    Text { text: "•"; font-size: 12px; color: item.status_is_valid ? #059669 : #dc2626; vertical-alignment: center; }
+                                                    Text {
+                                                        text: "•";
+                                                        font-size: 12px;
+                                                        color: item.status_badge == "Escaneado" ? #1d4ed8 : (item.status_is_valid ? #059669 : #dc2626);
+                                                        vertical-alignment: center;
+                                                    }
                                                     Text {
                                                         text: item.status_badge;
                                                         font-size: 10px;
                                                         font-weight: 700;
-                                                        color: item.status_is_valid ? #059669 : #dc2626;
+                                                        color: item.status_badge == "Escaneado" ? #1d4ed8 : (item.status_is_valid ? #059669 : #dc2626);
                                                         vertical-alignment: center;
                                                     }
                                                 }
@@ -2817,7 +2836,7 @@ export component CedulaCuotasView inherits Rectangle {
 
         Rectangle {
             width: 540px;
-            height: 245px;
+            height: AppData.cedulas_view_ocr_activo ? 280px : 245px;
             border-radius: 16px;
             background: #ffffff;
             border-width: 1px;
@@ -2863,19 +2882,24 @@ export component CedulaCuotasView inherits Rectangle {
                             alignment: center;
 
                             Text {
-                                text: "Procesando Cédulas de Cuotas SUA / EMA";
+                                text: AppData.cedulas_ocr_descargando
+                                    ? "Descargando el lector de escaneados"
+                                    : "Procesando Cédulas de Cuotas SUA / EMA";
                                 font-size: 15px;
                                 font-weight: 800;
                                 color: #1e3a8a;
                             }
 
                             Text {
-                                text: AppData.total_files_count > 0
-                                    ? "Procesando " + AppData.processed_count + " de " + AppData.total_files_count + " archivos..."
-                                    : "Preparando lote de archivos para extracción...";
+                                text: AppData.cedulas_view_ocr_activo && AppData.cedulas_view_progress_text != ""
+                                    ? AppData.cedulas_view_progress_text
+                                    : (AppData.total_files_count > 0
+                                        ? "Procesando " + AppData.processed_count + " de " + AppData.total_files_count + " archivos..."
+                                        : "Preparando lote de archivos para extracción...");
                                 font-size: 12.5px;
                                 font-weight: 700;
                                 color: #334155;
+                                wrap: word-wrap;
                             }
                         }
                     }
@@ -2932,15 +2956,44 @@ export component CedulaCuotasView inherits Rectangle {
                             cross-axis-alignment: center;
 
                             Text {
-                                text: AppData.current_file_name != ""
-                                    ? "Extrayendo y guardando: " + AppData.current_file_name
-                                    : (AppData.cedulas_view_progress_text != "" ? AppData.cedulas_view_progress_text : "Iniciando motor documental...");
+                                text: AppData.cedulas_view_ocr_activo && AppData.cedulas_view_progress_text != ""
+                                    ? AppData.cedulas_view_progress_text
+                                    : (AppData.current_file_name != ""
+                                        ? "Extrayendo y guardando: " + AppData.current_file_name
+                                        : (AppData.cedulas_view_progress_text != "" ? AppData.cedulas_view_progress_text : "Iniciando motor documental..."));
                                 font-size: 11.5px;
                                 font-weight: 600;
                                 color: #475569;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
+                        }
+                    }
+                }
+
+                if AppData.cedulas_view_ocr_activo : HorizontalLayout {
+                    alignment: end;
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: btn_cancel_ocr.has-hover ? #fee2e2 : #ffffff;
+                        border-width: 1px;
+                        border-color: #fca5a5;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: center;
+                            Text {
+                                text: "Cancelar";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: #b91c1c;
+                                vertical-alignment: center;
+                            }
+                        }
+                        btn_cancel_ocr := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.cancelar_ocr_cedulas(); }
                         }
                     }
                 }

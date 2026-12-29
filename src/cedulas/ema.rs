@@ -46,7 +46,7 @@ pub fn is_ema_document(text: &str) -> bool {
 
 /// Extrae el Registro Patronal de un documento EMA (11 caracteres alfanuméricos)
 /// En el IMSS EMA viene típicamente formateado en 4 segmentos como:
-/// "A36 - 73455 - 10 - 3 R.F.C. XXX010101000" o "Z99-00001-10-0"
+/// "A00 - 00101 - 10 - 1 R.F.C. NDP200510T3A" o "A00-00101-10-1"
 pub fn extract_ema_rp(raw_text: &str) -> Option<String> {
     // 1. Limitar la búsqueda al encabezado (antes del detalle de trabajadores) para evitar movimientos o claves de baja
     let header_text = if let Some(pos) = raw_text.to_uppercase().find("DETALLE DE TRABAJADORES") {
@@ -500,8 +500,8 @@ pub fn parse_ema_employees(raw_text: &str, mes: &str, anio: &str) -> Vec<Employe
         }
 
         // 1. Detectar si la línea es el encabezado de un asegurado:
-        // En la EMA el NSS viene al inicio como "32 99 82 5338 2" (5 bloques de dígitos que suman 11)
-        // o con guiones "99-00-00-0014-0" o continuo "99000000140".
+        // En la EMA el NSS viene al inicio como "00 99 84 0001 4" (5 bloques de dígitos que suman 11)
+        // o con guiones "00-99-84-0001-4" o continuo "00998400014".
         // Al final de la línea viene la CURP (18 caracteres alfanuméricos válidos).
         let tokens: Vec<&str> = line.split_whitespace().collect();
         if tokens.len() >= 3 {
@@ -634,9 +634,9 @@ mod tests {
 Propuesta de Cédula de Determinación de Cuotas IMSS
 Del 05-ESTATAL COAHUILA
 Subdel 03-SALTILLO
-INDUSTRIAS EJEMPLO DEL NORTE SA DE CV
-A36 - 73455 - 10 - 3 R.F.C. XXX010101000
-CERRO DE LA CAPILLA 128 VILLAS DE GUADAL SALTILLO
+NORTEÑA DE PRUEBA SA DE CV
+A00 - 00101 - 10 - 1 R.F.C. NDP200510T3A
+CALLE EJEMPLO 100 COL CENTRO PRUEBA
 COAHUILA DE ZARAGOZA
 C.P. 25294 MPIO. A36 SEC. NOT. 27
 4101 CONSTRUCCION DE INMUEBLES COMERCIAL
@@ -654,12 +654,12 @@ CLASE RT
 DETALLE DE TRABAJADORES
 N° de Seguridad Social Apellidos y Nombre(s) del Asegurado CURP
 MOVIMIENTOS CUOTAS ENFERMEDADES Y MATERNIDAD
-32 99 82 5338 2 OLMO ALAMO PERSONA XEXX010101HNEXXXB1
+00 99 84 0001 4 SALAZAR MENA TOMAS SAMT840512HCLLNM00
 4 31 292.54 686.60 0.00 0.00 63.48 22.67 95.22 34.01 688.20 158.70 56.68 90.69 1,896.25
-02 24 01 9925 3 FRESNO ROBLE PERSONA FICTICIA XEXX010101HNEXXXA0
+00 18 97 0002 4 OLVERA CAMPOS SOFIA OECS970418MCLLMF08
 4 MS 02-01-2025 30 292.54 664.45 0.00 0.00 61.43 21.94 92.15 32.91 666.00 153.58 54.85 87.76 1,835.07
 4 1 261.20 22.15 0.00 0.00 1.95 0.70 2.93 1.05 19.82 4.57 1.63 2.61 57.41
-18 15 96 2914 8 PINAR HIEDRA PERSONA XEXX010101HNEXXXQ6
+00 14 93 0003 0 LUNA BARRIOS HECTOR LUBH930824HZSNRC00
 0 B 01-01-2025 0 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00
 "#;
 
@@ -671,43 +671,43 @@ MOVIMIENTOS CUOTAS ENFERMEDADES Y MATERNIDAD
     #[test]
     fn test_extract_ema_metadata() {
         let rp = extract_ema_rp(SAMPLE_EMA_TEXT);
-        assert_eq!(rp.as_deref(), Some("Z9900001100"));
+        assert_eq!(rp.as_deref(), Some("A0000101101"));
 
         let rfc = extract_ema_rfc(SAMPLE_EMA_TEXT);
-        assert_eq!(rfc.as_deref(), Some("XXX010101000"));
+        assert_eq!(rfc.as_deref(), Some("NDP200510T3A"));
 
         let (mes, anio) = extract_ema_period(SAMPLE_EMA_TEXT);
         assert_eq!(mes.as_deref(), Some("ENERO"));
         assert_eq!(anio.as_deref(), Some("2025"));
 
-        let fname = extract_ema_postgres_filename(SAMPLE_EMA_TEXT, "Z9900001100");
-        assert_eq!(fname.as_deref(), Some("Cédula SUA Z9900001100 - ENERO.pdf"));
+        let fname = extract_ema_postgres_filename(SAMPLE_EMA_TEXT, "A0000101101");
+        assert_eq!(fname.as_deref(), Some("Cédula SUA A0000101101 - ENERO.pdf"));
     }
 
     #[test]
     fn test_parse_ema_workers() {
         let (biz, emps) = parse_ema_document(SAMPLE_EMA_TEXT, "test.pdf").expect("Error parsing EMA");
-        assert_eq!(biz.registro_patronal.as_deref(), Some("Z9900001100"));
-        assert_eq!(biz.razon_social.as_deref(), Some("INDUSTRIAS EJEMPLO DEL NORTE SA DE CV"));
+        assert_eq!(biz.registro_patronal.as_deref(), Some("A0000101101"));
+        assert_eq!(biz.razon_social.as_deref(), Some("NORTEÑA DE PRUEBA SA DE CV"));
         assert_eq!(biz.delegacion.as_deref(), Some("ESTATAL COAHUILA"));
         assert_eq!(biz.subdelegacion.as_deref(), Some("SALTILLO"));
         assert_eq!(biz.prima.as_deref(), Some("7.58875"));
 
         assert_eq!(emps.len(), 3);
 
-        // Trabajador 1: OLMO ALAMO PERSONA
+        // Trabajador 1: SALAZAR MENA TOMAS
         let w1 = &emps[0];
-        assert_eq!(w1.nombre.as_deref(), Some("OLMO ALAMO PERSONA"));
-        assert_eq!(w1.no_seguro_social.as_deref(), Some("99000000140"));
-        assert_eq!(w1.curp.as_deref(), Some("XEXX010101HNEXXXB1"));
+        assert_eq!(w1.nombre.as_deref(), Some("SALAZAR MENA TOMAS"));
+        assert_eq!(w1.no_seguro_social.as_deref(), Some("00998400014"));
+        assert_eq!(w1.curp.as_deref(), Some("SAMT840512HCLLNM00"));
         assert_eq!(w1.data_employee.len(), 1);
         assert_eq!(w1.data_employee[0].dias, Some(31.0));
         assert_eq!(w1.data_employee[0].sdi, Some(292.54));
         assert_eq!(w1.data_employee[0].subtotal, Some(1896.25));
 
-        // Trabajador 2: FRESNO ROBLE PERSONA FICTICIA (2 movimientos)
+        // Trabajador 2: OLVERA CAMPOS SOFIA (2 movimientos)
         let w2 = &emps[1];
-        assert_eq!(w2.nombre.as_deref(), Some("FRESNO ROBLE PERSONA FICTICIA"));
+        assert_eq!(w2.nombre.as_deref(), Some("OLVERA CAMPOS SOFIA"));
         assert_eq!(w2.data_employee.len(), 2);
         assert_eq!(w2.data_employee[0].clave.as_deref(), Some("m/s"));
         assert_eq!(w2.data_employee[0].dias, Some(30.0));
@@ -715,9 +715,9 @@ MOVIMIENTOS CUOTAS ENFERMEDADES Y MATERNIDAD
         assert_eq!(w2.data_employee[1].dias, Some(1.0));
         assert_eq!(w2.data_employee[1].subtotal, Some(57.41));
 
-        // Trabajador 3: PINAR HIEDRA PERSONA (Baja)
+        // Trabajador 3: LUNA BARRIOS HECTOR (Baja)
         let w3 = &emps[2];
-        assert_eq!(w3.nombre.as_deref(), Some("PINAR HIEDRA PERSONA"));
+        assert_eq!(w3.nombre.as_deref(), Some("LUNA BARRIOS HECTOR"));
         assert_eq!(w3.data_employee.len(), 1);
         assert_eq!(w3.data_employee[0].clave.as_deref(), Some("baja"));
         assert_eq!(w3.data_employee[0].dias, Some(0.0));
@@ -726,7 +726,7 @@ MOVIMIENTOS CUOTAS ENFERMEDADES Y MATERNIDAD
     /// Texto base de una cédula bimestral sintética; cada marcador se inserta debajo.
     fn texto_bimestral_con(marcador: &str) -> String {
         format!(
-            "Sistema Único de Autodeterminación\n{marcador}\nRegistro patronal Z99 00001 10 0\nDETALLE DE TRABAJADORES\n"
+            "Sistema Único de Autodeterminación\n{marcador}\nRegistro patronal A00 00101 10 1\nDETALLE DE TRABAJADORES\n"
         )
     }
 
