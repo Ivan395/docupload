@@ -239,7 +239,7 @@ pub fn clean_actividad(s: &str) -> String {
     text.trim_end_matches([',', '/', '-', ':', ';', '.']).trim().to_uppercase()
 }
 
-#[derive(Default, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct Business {
     pub registro_patronal: Option<String>,
     pub razon_social: Option<String>,

@@ -70,7 +70,7 @@ struct Escena {
 }
 
 /// Escenas de permisos, asignación, reporte y fases de revisión. Se capturan en cada tamaño, igual que las vistas.
-const ESCENAS: [Escena; 38] = [
+const ESCENAS: &[Escena] = &[
     Escena { nombre: "permisos_solicitudes", vista: 12, preparar: escena_permisos_solicitudes },
     Escena { nombre: "permisos_otorgados", vista: 12, preparar: escena_permisos_otorgados },
     Escena { nombre: "permisos_recibidos", vista: 12, preparar: escena_permisos_recibidos },
@@ -84,6 +84,7 @@ const ESCENAS: [Escena; 38] = [
     Escena { nombre: "revisiones_confirmar_fase", vista: 3, preparar: escena_revisiones_confirmar_fase },
     Escena { nombre: "nominas_por_procesar", vista: 10, preparar: escena_nominas_por_procesar },
     Escena { nombre: "papel_trabajo", vista: 9, preparar: escena_papel_trabajo },
+    Escena { nombre: "papel_trabajo_ioq", vista: 9, preparar: escena_papel_trabajo_ioq },
     Escena { nombre: "nominas_revision", vista: 9, preparar: escena_nominas_revision },
     Escena { nombre: "corp02_cuotas", vista: 9, preparar: escena_corp02_cuotas },
     Escena { nombre: "corp02_vacio", vista: 9, preparar: escena_corp02_vacio },
@@ -92,9 +93,17 @@ const ESCENAS: [Escena; 38] = [
     Escena { nombre: "corp01_datos", vista: 3, preparar: escena_corp01_datos },
     Escena { nombre: "corp01_errores", vista: 3, preparar: escena_corp01_errores },
     Escena { nombre: "corp01_vista_previa", vista: 3, preparar: escena_corp01_vista_previa },
+    Escena { nombre: "corp01_membrete", vista: 3, preparar: escena_corp01_membrete },
     Escena { nombre: "cliente_editar_sin_membrete", vista: 1, preparar: escena_cliente_editar_sin_membrete },
     Escena { nombre: "cliente_editar_con_membrete", vista: 1, preparar: escena_cliente_editar_con_membrete },
     Escena { nombre: "corp02_membrete", vista: 9, preparar: escena_corp02_membrete },
+    Escena { nombre: "escritos_complementaria", vista: 9, preparar: escena_escritos_complementaria },
+    Escena { nombre: "escritos_retomar", vista: 9, preparar: escena_escritos_retomar },
+    Escena { nombre: "corp03_datos", vista: 3, preparar: escena_corp03_datos },
+    Escena { nombre: "corp03_errores", vista: 3, preparar: escena_corp03_errores },
+    Escena { nombre: "plazos_tramite", vista: 3, preparar: escena_plazos_tramite },
+    Escena { nombre: "seguimiento_vacio", vista: 8, preparar: escena_seguimiento_vacio },
+    Escena { nombre: "seguimiento_resumen", vista: 8, preparar: escena_seguimiento_resumen },
     Escena { nombre: "movimientos", vista: 9, preparar: escena_movimientos },
     Escena { nombre: "movimientos_pocos", vista: 9, preparar: escena_movimientos_pocos },
     Escena { nombre: "movimientos_editar", vista: 9, preparar: escena_movimientos_editar },
@@ -103,6 +112,7 @@ const ESCENAS: [Escena; 38] = [
     Escena { nombre: "asig_obra", vista: 7, preparar: escena_asig_obra },
     Escena { nombre: "cedulas_detalle", vista: 6, preparar: escena_cedulas_detalle },
     Escena { nombre: "cedulas_omitidos", vista: 6, preparar: escena_cedulas_omitidos },
+    Escena { nombre: "carga_adv_ocr", vista: 6, preparar: escena_carga_adv_ocr },
     Escena { nombre: "documentos_revision", vista: 3, preparar: escena_documentos_revision },
     Escena { nombre: "documentos_vacio", vista: 3, preparar: escena_documentos_vacio },
     Escena { nombre: "documentos_quitar", vista: 3, preparar: escena_documentos_quitar },
@@ -154,7 +164,7 @@ fn permiso(id: &str, revision: &str, estado: &str, tipo: &str) -> PermisoUi {
         revision: revision.into(),
         registro_patronal: "A4455667788".into(),
         cliente: "CONSTRUCTORA DEMO DEL NORTE SA DE CV".into(),
-        dueno: "Anakaren Montserrat Beltran Sifuentes".into(),
+        dueno: "Valeria Montes Prado".into(),
         tipo: tipo.into(),
         estado: estado.into(),
         creado: "21/12/2026 09:14".into(),
@@ -186,7 +196,7 @@ fn llenar_datos(w: &MainWindow) {
     let a = w.global::<AppData>();
     a.set_selected_cliente_nombre("CONSTRUCTORA DEMO DEL NORTE SA DE CV".into());
     a.set_selected_cliente_rfc("CDN150320AB7".into());
-    a.set_analista_actual_nombre("Anakaren Montserrat Beltran Sifuentes".into());
+    a.set_analista_actual_nombre("Valeria Montes Prado".into());
     a.set_db_connected(true);
     a.set_db_preparando(false);
     a.set_db_status_text("Datos en este equipo".into());
@@ -259,7 +269,7 @@ fn llenar_datos(w: &MainWindow) {
             estado_texto: if i % 3 != 0 { "ACTIVO".into() } else { "BAJA".into() },
             estado_es_baja: i % 3 == 0,
             obras_actuales: 1,
-            ultima_obra: "C1229535".into(),
+            ultima_obra: "C0000199".into(),
             ..Default::default()
         })
         .collect();
@@ -307,7 +317,7 @@ fn llenar_permisos(a: &AppData) {
     // Pendientes enviadas: solicitud propia a otra dueña.
     let enviados = vec![PermisoUi {
         dueno: "Ana Patricia Ruiz Gómez".into(),
-        solicitante: "Anakaren Montserrat Beltran Sifuentes".into(),
+        solicitante: "Valeria Montes Prado".into(),
         obra_numero: "C1229500".into(),
         motivo: "Solicito el permiso para ajustar los días de la obra C1229500 en la cédula de noviembre.".into(),
         creado: "20/12/2026 16:40".into(),
@@ -370,7 +380,7 @@ fn llenar_permisos(a: &AppData) {
     // Recibidos: permisos que me concedieron otras dueñas.
     let recibidos = vec![
         PermisoUi {
-            dueno: "Anakaren Montserrat Beltran Sifuentes".into(),
+            dueno: "Valeria Montes Prado".into(),
             obra_numero: "C1229502".into(),
             inicia: "01/12/2026 08:00".into(),
             expira: "31/12/2026 18:00".into(),
@@ -385,7 +395,7 @@ fn llenar_permisos(a: &AppData) {
             ..permiso("r2", "0503/CCE/2026/0224S", "PROGRAMADO", "TEMPORAL")
         },
         PermisoUi {
-            dueno: "Anakaren Montserrat Beltran Sifuentes".into(),
+            dueno: "Valeria Montes Prado".into(),
             inicia: "01/11/2026 08:00".into(),
             revocado: "18/12/2026 10:00".into(),
             ..permiso("r3", "0503/CCE/2026/0221S", "REVOCADO", "TEMPORAL")
@@ -409,7 +419,7 @@ fn llenar_permisos(a: &AppData) {
     a.set_permiso_aprob_fin_hora("18:00".into());
 
     // Modales de la revisión abierta (view 4 y revisión seleccionada).
-    a.set_revision_dueno_nombre("Anakaren Montserrat Beltran Sifuentes".into());
+    a.set_revision_dueno_nombre("Valeria Montes Prado".into());
     a.set_selected_revision_nombre("0503/CCE/2026/0220S".into());
     a.set_solicitud_obras(lista(&["Toda la revisión", "C1229500", "C1229501", "C1229502"]));
     a.set_compartir_analistas(lista(&[
@@ -502,6 +512,7 @@ fn llenar_resumen_nominas(a: &AppData) {
 
 /// Vuelve al estado de llenar_datos en lo que tocan las escenas, para que una no herede a la anterior.
 fn limpiar_escena(a: &AppData) {
+    a.set_show_carga_adv_modal(false);
     a.set_form_errors(ModelRc::default());
     a.set_db_connected(true);
     a.set_db_preparando(false);
@@ -522,7 +533,13 @@ fn limpiar_escena(a: &AppData) {
     a.set_corp02_mostrar(false);
     a.set_corp02_tiene_membrete(false);
     a.set_corp02_usar_membrete(true);
+    a.set_escritos_mostrar(false);
+    a.set_escritos_tiene_membrete(false);
+    a.set_escritos_usar_membrete(true);
     a.set_corp01_mostrar(false);
+    a.set_corp03_mostrar(false);
+    a.set_seguimiento_mostrar(false);
+    a.set_plazos_mostrar(false);
     a.set_show_edit_cliente_modal(false);
     a.set_edit_cliente_membrete_tiene(false);
     a.set_edit_cliente_membrete_cargando(false);
@@ -597,6 +614,12 @@ fn escena_modal_solicitar(a: &AppData) {
     a.set_show_solicitar_permiso(true);
 }
 
+/// Papel de trabajo con la casilla de las hojas I, O y Q marcada: explicación y avisos arriba.
+fn escena_papel_trabajo_ioq(a: &AppData) {
+    escena_papel_trabajo(a);
+    a.set_papel_trabajo_incluir_ioq(true);
+}
+
 fn escena_papel_trabajo(a: &AppData) {
     a.set_papel_trabajo_subtitulo("CONSTRUCTORA DE PRUEBA SA DE CV · 0000/PRU/2026/0001 · 01/06/2026 AL 13/11/2026".into());
     a.set_papel_trabajo_sdi_input("350".into());
@@ -610,6 +633,8 @@ fn escena_papel_trabajo(a: &AppData) {
     a.set_papel_trabajo_sdi_necesario_str("$330.01".into());
     a.set_papel_trabajo_otras_percepciones_str("$975.80".into());
     a.set_papel_trabajo_avisos(lista(&["Las nóminas cubren 300 días y las cédulas 321: revisa los faltantes antes de usar la base omitida."]));
+    a.set_papel_trabajo_incluir_ioq(false);
+    a.set_papel_trabajo_avisos_ioq(lista(&["Hoja O sin leyenda (queda en blanco para llenarla) porque la nómina incluye: Prima de vacaciones a tiempo."]));
     a.set_papel_trabajo_mostrar(true);
 }
 
@@ -842,6 +867,8 @@ fn preparar_corp01_base(a: &AppData) {
     a.set_corp01_prima(d.prima.into());
     a.set_corp01_lugar(d.lugar.into());
     a.set_corp01_fecha("23/12/2026".into());
+    a.set_corp01_tiene_membrete(false);
+    a.set_corp01_usar_membrete(true);
 }
 
 fn escena_corp01_datos(a: &AppData) {
@@ -878,6 +905,12 @@ fn escena_corp01_vista_previa(a: &AppData) {
     )));
     a.set_corp01_paso(1);
     a.set_corp01_mostrar(true);
+}
+
+fn escena_corp01_membrete(a: &AppData) {
+    escena_corp01_datos(a);
+    a.set_corp01_tiene_membrete(true);
+    a.set_corp01_usar_membrete(true);
 }
 
 fn preparar_editar_cliente_base(a: &AppData) {
@@ -941,6 +974,213 @@ fn escena_corp02_membrete(a: &AppData) {
     escena_corp02_datos(a);
     a.set_corp02_tiene_membrete(true);
     a.set_corp02_usar_membrete(true);
+}
+
+fn preparar_escritos_base(a: &AppData) {
+    a.set_escritos_subtitulo("EMPRESA DE PRUEBA SA DE CV · 0000/PRU/2026/0042".into());
+    a.set_escritos_razon_social("EMPRESA DE PRUEBA SA DE CV".into());
+    a.set_escritos_registro("A0000000101".into());
+    a.set_escritos_folio("0000/PRU/2026/0042".into());
+    a.set_escritos_subdelegacion("SALTILLO".into());
+    a.set_escritos_domicilio("CALLE PRUEBA #126, Col. CENTRO, en SALTILLO, COAHUILA, C.P. 25000".into());
+    a.set_escritos_tiene_membrete(true);
+    a.set_escritos_usar_membrete(true);
+}
+
+fn escena_escritos_complementaria(a: &AppData) {
+    use crate::escritos_revision::{
+        aviso_para_documento, es_documento_critico, EstadoDocumento, DOCUMENTOS_COMPLEMENTARIA,
+    };
+    preparar_escritos_base(a);
+    let filas: Vec<EscritoDocumentoFila> = DOCUMENTOS_COMPLEMENTARIA
+        .iter()
+        .enumerate()
+        .map(|(i, nombre)| {
+            let estado = match i {
+                0 | 5 => EstadoDocumento::Impreso,
+                1 => EstadoDocumento::NoSeManeja,
+                2 | 7 | 10 | 11 => EstadoDocumento::Digital,
+                _ => EstadoDocumento::NoSeRequirio,
+            };
+            EscritoDocumentoFila {
+                nombre: (*nombre).into(),
+                estado_idx: estado.indice(),
+                es_critico: es_documento_critico(i),
+                aviso: aviso_para_documento(i, estado).unwrap_or("").into(),
+            }
+        })
+        .collect();
+    a.set_escritos_tab(0);
+    a.set_escritos_documentos(ModelRc::new(VecModel::from(filas)));
+    a.set_escritos_otro_doc("Carta aclaratoria de obra".into());
+    a.set_escritos_otro_estado(EstadoDocumento::Impreso.indice());
+    a.set_escritos_mostrar(true);
+}
+
+fn escena_escritos_retomar(a: &AppData) {
+    preparar_escritos_base(a);
+    a.set_escritos_tab(1);
+    a.set_escritos_retomar_oficio("0503/CORR/2026/0012".into());
+    a.set_escritos_retomar_fecha("15/10/2026".into());
+    a.set_escritos_retomar_notificacion("20/10/2026".into());
+    a.set_escritos_retomar_importe("14,820.50".into());
+    let fecha = |a, m, d| chrono::NaiveDate::from_ymd_opt(a, m, d).unwrap();
+    a.set_escritos_retomar_plazo(
+        crate::escritos_revision::aviso_plazo_retomar(fecha(2026, 10, 20), fecha(2026, 12, 28))
+            .unwrap_or_default()
+            .into(),
+    );
+    a.set_escritos_mostrar(true);
+}
+
+fn escena_corp03_datos(a: &AppData) {
+    a.set_corp03_subtitulo("CONSTRUCTORA DEMO DEL NORTE SA DE CV · 0503/CCE/2026/0220S".into());
+    a.set_corp03_razon_social("CONSTRUCTORA DEMO DEL NORTE SA DE CV".into());
+    a.set_corp03_registro("A0000000101".into());
+    a.set_corp03_rfc("XAXX010101000".into());
+    a.set_corp03_folio("0503/CCE/2026/0220S".into());
+    a.set_corp03_domicilio(
+        "AVENIDA DE LOS INSURGENTES NORTE 12345 INT. 4B, COLONIA PARQUE INDUSTRIAL, SALTILLO, COAHUILA, C.P. 25000".into(),
+    );
+    a.set_corp03_representante("MARÍA FERNANDA GÓMEZ RUIZ DE LA PEÑA".into());
+    a.set_corp03_telefono("844 000 00 00".into());
+    a.set_corp03_correo("despacho@ejemplo.com".into());
+    a.set_corp03_motivo("RECOPILACIÓN DE INFORMACIÓN".into());
+    a.set_corp03_lugar("SALTILLO, COAHUILA".into());
+    a.set_corp03_fecha("28/12/2026".into());
+    a.set_corp03_avisos(lista(&[
+        "El plazo de 40 días hábiles venció el 11/12/2026; la prórroga se pide antes de que venza",
+        "Solo se permite una prórroga por corrección",
+    ]));
+    a.set_corp03_mostrar(true);
+}
+
+fn escena_corp03_errores(a: &AppData) {
+    escena_corp03_datos(a);
+    a.set_corp03_telefono("".into());
+    a.set_corp03_motivo("".into());
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.requerido("corp03_telefono", "", "El teléfono");
+    e.requerido("corp03_motivo", "", "El motivo de la prórroga");
+    a.set_form_errors(crate::form_errors::modelo(&e));
+    a.set_form_error_titulo("Revisa los datos del formulario".into());
+    a.set_form_error_general(e.resumen().into());
+}
+
+fn escena_plazos_tramite(a: &AppData) {
+    use std::collections::BTreeMap;
+    let f = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+    let rev = crate::plazos_tramite::FechasRevision {
+        fecha_entrega_imss: Some(f(2026, 1, 15)),
+        fecha_aprobacion_imss: Some(f(2026, 2, 10)),
+        fecha_entrega_revision: Some(f(2026, 4, 15)),
+        pidio_prorroga: false,
+        fecha_aprobacion_prorroga: None,
+        espontanea: true,
+    };
+    let guardados = crate::plazos_tramite::PlazosGuardados {
+        notificacion_invitacion: Some(f(2026, 1, 5)),
+        notificacion_complementaria: Some(f(2026, 9, 7)),
+        entrega_complementaria: Some(f(2026, 9, 25)),
+        notificacion_oficio_diferencias: Some(f(2026, 10, 1)),
+        notificacion_no_validacion: Some(f(2026, 10, 20)),
+        entrega_escrito_retomar: None,
+        registro_siroc: BTreeMap::from([
+            ("ob-1".into(), f(2026, 2, 9)),
+            ("ob-2".into(), f(2026, 3, 25)),
+        ]),
+    };
+    let obras = vec![
+        crate::plazos_tramite::ObraPlazo {
+            id: "ob-1".into(),
+            numero: "OBR-100".into(),
+            fecha_inicio: Some(f(2026, 1, 30)),
+            fecha_fin: Some(f(2026, 6, 30)),
+        },
+        crate::plazos_tramite::ObraPlazo {
+            id: "ob-2".into(),
+            numero: "OBR-200".into(),
+            fecha_inicio: Some(f(2026, 3, 2)),
+            fecha_fin: Some(f(2026, 3, 20)),
+        },
+    ];
+    let inhabiles = std::collections::HashSet::from([f(2026, 2, 2), f(2026, 9, 16)]);
+    let hoy = f(2026, 12, 28);
+    let plazos = crate::plazos_tramite::calcular_plazos(&rev, &guardados, &inhabiles, hoy);
+    let siroc = crate::plazos_tramite::evaluar_siroc(&obras, &guardados.registro_siroc, &inhabiles, hoy);
+
+    let filas_ui: Vec<PlazoFilaUi> = plazos
+        .into_iter()
+        .map(|p| PlazoFilaUi {
+            titulo: p.titulo.into(),
+            regla: p.regla.into(),
+            fundamento: p.fundamento.into(),
+            desde: p.desde.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_else(|| "—".into()).into(),
+            vence: p.vence.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_else(|| "—".into()).into(),
+            cumplido: p.cumplido.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_else(|| "—".into()).into(),
+            estado_texto: p.estado.etiqueta().into(),
+            estado_color: p.estado.codigo_color().into(),
+            nota: p.nota.into(),
+        })
+        .collect();
+    let obras_ui: Vec<PlazoObraSirocUi> = siroc
+        .iter()
+        .map(|ev| PlazoObraSirocUi {
+            id_obra: ev.id_obra.clone().into(),
+            numero: ev.numero.clone().into(),
+            fecha_inicio: ev.fecha_inicio.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_else(|| "—".into()).into(),
+            fecha_fin: ev.fecha_fin.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_else(|| "—".into()).into(),
+            fecha_registro: ev.fecha_registro.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
+            vence: ev.vence.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_else(|| "—".into()).into(),
+            estado_texto: ev.estado.etiqueta().into(),
+            estado_color: ev.estado.codigo_color().into(),
+            aviso: ev.aviso.clone().unwrap_or_default().into(),
+            aviso_posterior_fin: ev.aviso_posterior_fin.clone().unwrap_or_default().into(),
+            error: "".into(),
+        })
+        .collect();
+    let mut avisos = crate::plazos_tramite::validar_fechas(&rev, &guardados, &obras, hoy);
+    for ev in &siroc {
+        if let Some(av) = &ev.aviso {
+            avisos.push(av.clone());
+        }
+        if let Some(af) = &ev.aviso_posterior_fin {
+            avisos.push(af.clone());
+        }
+    }
+
+    a.set_plazos_subtitulo("CONSTRUCTORA DEMO DEL NORTE SA DE CV · 0503/CCE/2026/0220S".into());
+    a.set_plazos_solo_lectura(false);
+    a.set_plazos_dueno_nombre("".into());
+    a.set_plazos_notif_invitacion("05/01/2026".into());
+    a.set_plazos_notif_complementaria("07/09/2026".into());
+    a.set_plazos_entrega_complementaria("25/09/2026".into());
+    a.set_plazos_notif_diferencias("01/10/2026".into());
+    a.set_plazos_notif_no_validacion("20/10/2026".into());
+    a.set_plazos_entrega_retomar("".into());
+    a.set_plazos_filas(ModelRc::new(VecModel::from(filas_ui)));
+    a.set_plazos_obras(ModelRc::new(VecModel::from(obras_ui)));
+    let avisos_ui: Vec<SharedString> = avisos.into_iter().map(Into::into).collect();
+    a.set_plazos_avisos(ModelRc::new(VecModel::from(avisos_ui)));
+    a.set_plazos_mostrar(true);
+}
+
+fn escena_seguimiento_vacio(a: &AppData) {
+    a.set_seguimiento_archivo("".into());
+    a.set_seguimiento_resumen(ModelRc::default());
+    a.set_seguimiento_mostrar(true);
+}
+
+fn escena_seguimiento_resumen(a: &AppData) {
+    a.set_seguimiento_archivo("SEGUIMIENTO OBRAS CONSTRUCTORA DEMO DEL NORTE 2026 (copia de trabajo).xlsx".into());
+    a.set_seguimiento_resumen(lista(&[
+        "148 renglones leídos",
+        "12 celdas vacías completadas",
+        "3 revisiones agregadas",
+        "9 datos por revisar",
+        "No se copian las otras hojas ni los comentarios de tu Excel; el original no se modificó.",
+    ]));
+    a.set_seguimiento_mostrar(true);
 }
 
 fn preparar_documentos_base(a: &AppData) {
@@ -1079,8 +1319,11 @@ fn preparar_movimientos_base(a: &AppData) {
     a.set_mov_guia_input("03405".into());
     a.set_mov_ajustar(true);
     a.set_mov_base_objetivo_str("$5,529.27".into());
-    a.set_mov_base_resultante_str("$5,529.27".into());
-    a.set_mov_diferencia_str("$0.00".into());
+    a.set_mov_base_resultante_str("$5,530.50".into());
+    a.set_mov_base_sua_str("$5,530.00".into());
+    a.set_mov_diferencia_str("+$0.73".into());
+    a.set_mov_tiene_membrete(true);
+    a.set_mov_usar_membrete(true);
     a.set_mov_cuadra(true);
     a.set_mov_asc_count(4);
     a.set_mov_desc_count(3);
@@ -1166,7 +1409,7 @@ fn preparar_movimientos_base(a: &AppData) {
             tipo: "DESC".into(),
             fecha: "16/06/2026".into(),
             sdi: "$305.40".into(),
-            motivo: "El 16/06/2026 empieza en obra C9000002 de la revisión 0000/PRU/2026/0102: ese movimiento sustituye al regreso.".into(),
+            motivo: "El 16/06/2026 empieza en obra C9000002 de la revisión 0000/PRU/2026/0102: el IMSS probablemente rechace este descenso.".into(),
             incluido: false,
         },
     ])));
@@ -1194,7 +1437,9 @@ fn escena_movimientos_pocos(a: &AppData) {
     a.set_mov_ajustar(true);
     a.set_mov_base_objetivo_str("$2,450.00".into());
     a.set_mov_base_resultante_str("$2,450.00".into());
+    a.set_mov_base_sua_str("$2,450.00".into());
     a.set_mov_diferencia_str("$0.00".into());
+    a.set_mov_tiene_membrete(false);
     a.set_mov_cuadra(true);
     a.set_mov_asc_count(3);
     a.set_mov_desc_count(2);
@@ -1362,6 +1607,85 @@ fn escena_cedulas_omitidos(a: &AppData) {
     a.set_show_cedulas_duplicate_modal(true);
 }
 
+/// Ventana de advertencias antes de cargar con dudas leídas desde un escaneo (OCR).
+fn escena_carga_adv_ocr(a: &AppData) {
+    use crate::advertencias_carga as adv;
+    escena_cedulas_detalle(a);
+    let dudas = vec![
+        adv::advertencia_ocr(
+            "escaneada_marzo_2026.pdf",
+            Some(adv::ClaveTrabajador::nueva(Some("12345678901"), Some("PRUEBA UNO EJEMPLO"), None, None)),
+            "PRUEBA UNO EJEMPLO · NSS 12345678901",
+            "NSS",
+            "12345678901",
+            "El NSS '12345678901' tiene un dígito verificador inválido.",
+        ),
+        adv::advertencia_ocr(
+            "escaneada_marzo_2026.pdf",
+            None,
+            "PRUEBA UNO EJEMPLO · NSS 12345678903",
+            "Subtotal",
+            "250.05",
+            "Patronal (200.00) + obrera (50.00) = 250.00, distinto del subtotal leído (250.05).",
+        ),
+        adv::advertencia_ocr(
+            "escaneada_abril_2026.pdf",
+            None,
+            "Totales del documento",
+            "Total de Cotizantes",
+            "12",
+            "Se leyeron 11 trabajador(es), pero el total de cotizantes impreso indica 12.",
+        ),
+    ];
+    let advs = adv::numerar(dudas);
+    let archivos = ["escaneada_marzo_2026.pdf", "escaneada_abril_2026.pdf"];
+    let archivos_ui: Vec<CargaArchivoUi> = archivos
+        .iter()
+        .map(|f| CargaArchivoUi {
+            nombre: (*f).into(),
+            incluir: *f != "escaneada_abril_2026.pdf",
+            advertencias: advs.iter().filter(|x| x.archivos.contains(*f)).count() as i32,
+            graves: 0,
+        })
+        .collect();
+    let items: Vec<CargaAdvertenciaUi> = advs
+        .iter()
+        .map(|x| CargaAdvertenciaUi {
+            id: x.id as i32,
+            campo: x.campo.etiqueta().into(),
+            del_patron: false,
+            trabajador: x
+                .trabajador
+                .as_ref()
+                .map(|t| t.descripcion())
+                .unwrap_or_default()
+                .into(),
+            archivos: x.archivos.iter().cloned().collect::<Vec<_>>().join(", ").into(),
+            n_archivos: x.archivos.len() as i32,
+            encontrado: x.encontrado.as_str().into(),
+            sugerido: "".into(),
+            origen: x.origen_sugerido.as_str().into(),
+            mensaje: x.mensaje.as_str().into(),
+            grave: false,
+            accion: 0,
+            correccion: "".into(),
+            error: "".into(),
+            archivo_incluido: !x.archivos.iter().all(|f| f == "escaneada_abril_2026.pdf"),
+            solo_decidir_archivo: x.solo_decidir_archivo,
+        })
+        .collect();
+    a.set_carga_adv_tipo("cédulas".into());
+    a.set_carga_adv_titulo("Revisa las cédulas de cuotas antes de cargarlas".into());
+    a.set_carga_adv_filtro("".into());
+    a.set_carga_adv_archivos(ModelRc::new(VecModel::from(archivos_ui)));
+    a.set_carga_adv_items(ModelRc::new(VecModel::from(items)));
+    a.set_carga_adv_n_total(2);
+    a.set_carga_adv_n_incluidos(1);
+    a.set_carga_adv_n_advertencias(advs.len() as i32);
+    a.set_carga_adv_n_graves(0);
+    a.set_show_carga_adv_modal(true);
+}
+
 fn escena_asistente_previa(a: &AppData) {
     escena_asig_discrepancias(a);
     let filas: Vec<AsigAsistentePrevia> = (0..14)
@@ -1430,7 +1754,7 @@ fn evento_falso(
         movimiento: movimiento.to_string(),
         cambiado_at: chrono::Utc.with_ymd_and_hms(2026, mes, dia, 16, 0, 0).unwrap(),
         id_analista: None,
-        analista: Some("Anakaren Montserrat Beltran Sifuentes".to_string()),
+        analista: Some("Valeria Montes Prado".to_string()),
     }
 }
 
@@ -1443,7 +1767,7 @@ fn revisiones_falsas_con_fases() -> Vec<RevisionData> {
     let mut out = Vec::new();
     let casos: [(&str, &str, &str, &str, bool, &str, &str, Vec<crate::db::fases_revision::EventoFase>); 5] = [
         (
-            "CONSTRUCTORA DE PRUEBA 0 (INICIADA)",
+            "AMPLIACIÓN DE NAVE INDUSTRIAL Y OBRAS COMPLEMENTARIAS DE PRUEBA 0 (INICIADA)",
             "0503/CCE/2026/0220S",
             "INICIADA",
             "CORP 01",
@@ -1583,7 +1907,7 @@ fn escena_revisiones_historial(a: &AppData) {
             seccion: "Estatus de la Revisión".into(),
             movimiento: "Avance".into(),
             fase: "FINALIZADA".into(),
-            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+            analista: "Valeria Montes Prado".into(),
         },
         FaseHistorialUi {
             fecha: "10/04/2026 11:40".into(),
@@ -1604,28 +1928,28 @@ fn escena_revisiones_historial(a: &AppData) {
             seccion: "Estatus Dictamen IMSS".into(),
             movimiento: "Avance".into(),
             fase: "CORP 02".into(),
-            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+            analista: "Valeria Montes Prado".into(),
         },
         FaseHistorialUi {
             fecha: "01/02/2026 10:15".into(),
             seccion: "Estatus de la Revisión".into(),
             movimiento: "Avance".into(),
             fase: "EN REVISIÓN".into(),
-            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+            analista: "Valeria Montes Prado".into(),
         },
         FaseHistorialUi {
             fecha: "08/01/2026 08:30".into(),
             seccion: "Estatus Dictamen IMSS".into(),
             movimiento: "Inicio".into(),
             fase: "CORP 01".into(),
-            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+            analista: "Valeria Montes Prado".into(),
         },
         FaseHistorialUi {
             fecha: "08/01/2026 08:30".into(),
             seccion: "Estatus de la Revisión".into(),
             movimiento: "Inicio".into(),
             fase: "INICIADA".into(),
-            analista: "Anakaren Montserrat Beltran Sifuentes".into(),
+            analista: "Valeria Montes Prado".into(),
         },
     ];
     a.set_historial_fases_items(ModelRc::new(VecModel::from(filas)));
@@ -1693,7 +2017,7 @@ fn escena_explorador_carpeta(a: &AppData) {
 
 fn escena_revisiones_confirmar_fase(a: &AppData) {
     a.set_confirmar_fase_id_revision("rev0".into());
-    a.set_confirmar_fase_revision_nombre("CONSTRUCTORA DE PRUEBA 0 (INICIADA)".into());
+    a.set_confirmar_fase_revision_nombre("AMPLIACIÓN DE NAVE INDUSTRIAL Y OBRAS COMPLEMENTARIAS DE PRUEBA 0 (INICIADA)".into());
     a.set_confirmar_fase_tipo("imss".into());
     a.set_confirmar_fase_seccion("Estatus Dictamen IMSS".into());
     a.set_confirmar_fase_es_retroceso(false);
@@ -2047,7 +2371,8 @@ fn captura_vistas() {
             // Cierra modales y estado de la escena anterior (ya capturada) antes de preparar esta.
             limpiar_escena(&a);
             preparar(&a);
-            a.set_is_sidebar_open(*sidebar);
+            // Por debajo de 1280 px el menú es un cajón que la app mantiene cerrado (ver `sidebar_overlay`).
+            a.set_is_sidebar_open(*sidebar && *ancho >= 1280);
             a.set_current_view(*vista);
             win.window().set_size(slint::LogicalSize::new(*ancho as f32, *alto as f32));
             win.window().request_redraw();
@@ -2201,4 +2526,55 @@ fn teclado_dias_y_atajos() {
     drop(timer);
     assert_eq!(*dias.borrow(), vec![13], "los días deben guardarse completos y una sola vez");
     assert_eq!(*vistas.borrow(), vec![1], "F2 debe responder después de cambiar de vista");
+}
+
+/// Escribe y borra en un campo de fecha real: la máscara no debe volver a poner la «/» que se borra.
+#[test]
+#[ignore]
+fn fecha_se_borra_con_teclado() {
+    use slint::platform::Key;
+
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
+    llenar_datos(&win);
+    crate::registrar_ayudas_fecha(&win);
+    let a = win.global::<AppData>();
+    escena_plazos_tramite(&a);
+    a.set_plazos_notif_invitacion("".into());
+    a.set_current_view(3);
+    win.show().expect("no se pudo mostrar la ventana");
+
+    let vistos = Rc::new(RefCell::new(Vec::<String>::new()));
+    let timer = slint::Timer::default();
+    let (w, v) = (win.as_weak(), vistos.clone());
+    let paso = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(150), move || {
+        let Some(win) = w.upgrade() else { return };
+        let valor = || win.global::<AppData>().get_plazos_notif_invitacion().to_string();
+        paso.set(paso.get() + 1);
+        if v.borrow().is_empty() {
+            // Se avanza con el tabulador hasta que la tecla llega al primer campo de fecha.
+            pulsar(&win, Key::Tab, false);
+            pulsar(&win, "0", false);
+            if valor() == "0" {
+                for c in ["5", "1", "2", "2", "0", "2", "5"] {
+                    pulsar(&win, c, false);
+                }
+                v.borrow_mut().push(valor());
+            } else if paso.get() > 40 {
+                let _ = slint::quit_event_loop();
+            }
+        } else if v.borrow().len() <= 10 {
+            pulsar(&win, Key::Backspace, false);
+            v.borrow_mut().push(valor());
+        } else {
+            let _ = slint::quit_event_loop();
+        }
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+    assert_eq!(
+        *vistos.borrow(),
+        ["05/12/2025", "05/12/202", "05/12/20", "05/12/2", "05/12/", "05/12", "05/1", "05/", "05", "0", ""]
+    );
 }

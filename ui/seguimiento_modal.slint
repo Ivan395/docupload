@@ -1,0 +1,270 @@
+// Modal para leer el Excel «SEGUIMIENTO OBRAS.xlsx» de la analista (opcional) y generar
+// un archivo nuevo completado con los datos de la app, hoja RESUMEN y hoja POR REVISAR.
+import { ScrollView } from "std-widgets.slint";
+import { AppData, AppLogic } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+import { FormErrorBanner } from "form_field.slint";
+
+component BotonSeguimiento inherits Rectangle {
+    in property <string> texto;
+    in property <bool> primario: false;
+    in property <bool> peligro: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 6px;
+    background: root.primario
+        ? (ta.has-hover ? #1d4ed8 : #1e3a8a)
+        : (root.peligro
+            ? (ta.has-hover ? #fee2e2 : #fef2f2)
+            : (ta.has-hover ? #e2e8f0 : #ffffff));
+    border-width: 1px;
+    border-color: root.primario
+        ? #1e3a8a
+        : (root.peligro ? #fecaca : #cbd5e1);
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+
+        Text {
+            text: root.texto;
+            font-size: 12.5px;
+            font-weight: 700;
+            color: root.primario ? #ffffff : (root.peligro ? #b91c1c : #1e293b);
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SeguimientoModal inherits ModalOverlay {
+    ancho-max: 640px;
+    alto-contenido: contenido.preferred-height;
+    cerrar-con-fondo: false;
+
+    init => {
+        scope.focus();
+    }
+
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AppLogic.seguimiento_cerrar();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        contenido := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            // Encabezado
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Text {
+                        text: "Excel de seguimiento de obras";
+                        font-size: 18px;
+                        font-weight: 800;
+                        color: #0f172a;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Lee tu Excel actual de seguimiento y genera un archivo nuevo completado con los datos de la app, un resumen separado en Corrección Patronal y SIROC (con detalle por empresa), y una lista de observaciones y sugerencias por revisar. Tu Excel original nunca se modifica.";
+                        font-size: 12.5px;
+                        color: #475569;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    cross-axis-self-alignment: start;
+                    border-radius: 6px;
+                    background: close_seg.has-hover ? #fee2e2 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+
+                    Text {
+                        text: "✕";
+                        font-size: 14px;
+                        font-weight: 800;
+                        color: #b91c1c;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close_seg := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.seguimiento_cerrar(); }
+                    }
+                }
+            }
+
+            FormErrorBanner { }
+
+            // Lo de en medio se desplaza en pantallas bajas; el encabezado y los botones quedan siempre a la vista
+            ScrollView {
+                vertical-stretch: 1;
+                min-height: 0px;
+                preferred-height: cuerpo.preferred-height;
+                content-width: self.width;
+                content-height: cuerpo.preferred-height;
+
+                cuerpo := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    spacing: 14px;
+
+                    // Selección opcional del Excel actual
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Excel actual (opcional)";
+                                font-size: 12px;
+                                font-weight: 800;
+                                color: #334155;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                BotonSeguimiento {
+                                    cross-axis-self-alignment: center;
+                                    texto: "Elegir mi Excel actual…";
+                                    clicked => { AppLogic.seguimiento_elegir_archivo(); }
+                                }
+
+                                if AppData.seguimiento_archivo != "" : BotonSeguimiento {
+                                    cross-axis-self-alignment: center;
+                                    texto: "Quitar";
+                                    peligro: true;
+                                    clicked => { AppLogic.seguimiento_quitar_archivo(); }
+                                }
+                            }
+
+                            if AppData.seguimiento_archivo != "" : Rectangle {
+                                background: #eff6ff;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: #bfdbfe;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: "📄";
+                                        font-size: 13px;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: AppData.seguimiento_archivo;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        color: #1e40af;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            if AppData.seguimiento_archivo == "" : Text {
+                                text: "Sin archivo base: se generará un libro nuevo solo con las revisiones registradas en la app.";
+                                font-size: 11.5px;
+                                color: #64748b;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Resumen de la última generación
+                    if AppData.seguimiento_resumen.length > 0 : Rectangle {
+                        background: #f0fdf4;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #bbf7d0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+
+                            Text {
+                                text: "Resultado de la generación";
+                                font-size: 12px;
+                                font-weight: 800;
+                                color: #166534;
+                                wrap: word-wrap;
+                            }
+
+                            for linea in AppData.seguimiento_resumen : Text {
+                                text: "• " + linea;
+                                font-size: 11.5px;
+                                color: #14532d;
+                                wrap: word-wrap;
+                            }
+
+                            Text {
+                                text: "Colores en SEGUIMIENTOS: azul claro = completadas por la app · verde claro = renglones nuevos · ámbar claro = fechas dudosas o mal escritas (manda sobre azul y verde).";
+                                font-size: 10.5px;
+                                color: #166534;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pie con acciones
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                BotonSeguimiento {
+                    cross-axis-self-alignment: center;
+                    texto: "Cerrar";
+                    clicked => { AppLogic.seguimiento_cerrar(); }
+                }
+
+                BotonSeguimiento {
+                    cross-axis-self-alignment: center;
+                    texto: "Generar Excel…";
+                    primario: true;
+                    clicked => { AppLogic.seguimiento_generar(); }
+                }
+            }
+        }
+    }
+}

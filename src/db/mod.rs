@@ -321,13 +321,13 @@ mod tests {
         bad_biz.razon_social = Some("EMPRESA CONSTRUCTORA DEL NORTE SA DE CV".to_string());
         let mut bad_emp = CedulaEmployee::new();
         bad_emp.no_seguro_social = Some("98765432101".to_string());
-        bad_emp.rfc = Some("JIFA981012A12".to_string());
-        bad_emp.curp = Some("JIFA981012MCLMN04".to_string());
-        bad_emp.clave_ubicacion = Some("JIFA981012MCLMN04".to_string()); // erróneamente CURP en clave_ubicacion
+        bad_emp.rfc = Some("MERA950711A12".to_string());
+        bad_emp.curp = Some("MERA950711HCLNR04".to_string());
+        bad_emp.clave_ubicacion = Some("MERA950711HCLNR04".to_string()); // erróneamente CURP en clave_ubicacion
         bad_emp.mes_periodo = Some("JUNIO".to_string());
         bad_emp.anio_periodo = Some("2024".to_string());
         bad_emp.registro_obras.push(RegistroObra {
-            registro_obra: "jifa981012mclmn".to_string(), // erróneamente CURP en registro_obras
+            registro_obra: "mera950711hclnr".to_string(), // erróneamente CURP en registro_obras
             dias_registro_obra: 10,
         });
         bad_emp.data_employee.push(DataEmployee {
@@ -352,9 +352,9 @@ mod tests {
         assert_eq!(b_stats.registros_obras_guardados, 0, "No debe guardar registros de obra inválidos");
 
         let bad_count: i64 = client.query_one(
-            "SELECT COUNT(*) FROM registros_obras WHERE numero REGEXP '(?i)jifa981012mclmn'",
+            "SELECT COUNT(*) FROM registros_obras WHERE numero REGEXP '(?i)mera950711hclnr'",
             &[],
         ).unwrap().get(0);
-        assert_eq!(bad_count, 0, "jifa981012mclmn nunca debe existir en registros_obras");
+        assert_eq!(bad_count, 0, "mera950711hclnr nunca debe existir en registros_obras");
     }
 }

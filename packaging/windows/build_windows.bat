@@ -73,9 +73,28 @@ if !ERRORLEVEL! EQU 0 (
 
 if not exist "target\packages" mkdir "target\packages"
 
+:: Bibliotecas de Microsoft Visual C++ que usa el lector de escaneados (onnxruntime.dll). Van junto al ejecutable
+:: para no depender de que el equipo tenga instalado el paquete redistribuible.
+set "VC_CRT="
+if defined VCToolsRedistDir for /d %%D in ("%VCToolsRedistDir%\x64\Microsoft.VC*.CRT") do set "VC_CRT=%%~D"
+if not defined VC_CRT (
+    echo [ERROR] No se encontro la carpeta redistribuible de Visual C++. Usa la consola de desarrollador de Visual Studio.
+    exit /b 1
+)
+if exist "target\vc_crt" rmdir /s /q "target\vc_crt"
+mkdir "target\vc_crt"
+for %%F in (msvcp140.dll msvcp140_1.dll msvcp140_atomic_wait.dll vcruntime140.dll vcruntime140_1.dll) do (
+    copy /y "!VC_CRT!\%%F" "target\vc_crt\" >nul
+    if !ERRORLEVEL! NEQ 0 (
+        echo [ERROR] Falta %%F en "!VC_CRT!".
+        exit /b 1
+    )
+)
+echo [OK] Bibliotecas de Visual C++ tomadas de "!VC_CRT!".
+
 :: 4. Generacion de archivo ZIP portable
 echo [3/5] Generando archivo ZIP portable...
-powershell -NoProfile -Command "Compress-Archive -Path 'target\release\docu_ffacd.exe', 'ui\assets\app_icon.ico' -DestinationPath 'target\packages\DocuUpload-%VERSION%-windows-x86_64-portable.zip' -Force"
+powershell -NoProfile -Command "Compress-Archive -Path 'target\release\docu_ffacd.exe', 'ui\assets\app_icon.ico', 'target\vc_crt\*.dll' -DestinationPath 'target\packages\DocuUpload-%VERSION%-windows-x86_64-portable.zip' -Force"
 if !ERRORLEVEL! NEQ 0 (
     echo [ERROR] No se pudo generar el ZIP portable.
     exit /b 1

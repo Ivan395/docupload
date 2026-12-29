@@ -1094,6 +1094,50 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         )
     })?;
 
+    // Una cédula vuelta a cargar puede traer el mismo movimiento y fecha con otros días, salario o incidencias.
+    // En los reportes NO editados el tramo toma los datos de la cédula vigente. Los días de obra que eran el mes
+    // completo de la cédula la siguen; los parciales se conservan, sin pasar de los días nuevos. En los reportes
+    // editados se respetan los días del analista (la carga ya los marca con cedula_actualizada).
+    tx.execute(
+        r#"
+        UPDATE reportes_detalles_liquidaciones AS rdl
+        SET dias = CASE WHEN LOWER(TRIM(COALESCE(dl.clave, ''))) = 'baja' THEN 0 ELSE dl.dias END,
+            sdi = dl.sdi, lic = dl.lic, inc = dl.inc, aus = dl.aus,
+            dias_registro_obra = CASE
+                WHEN LOWER(TRIM(COALESCE(dl.clave, ''))) = 'baja' THEN rdl.dias_registro_obra
+                WHEN rdl.dias_registro_obra IS rdl.dias THEN dl.dias
+                WHEN rdl.dias_registro_obra > dl.dias THEN dl.dias
+                ELSE rdl.dias_registro_obra
+            END
+        FROM reportes_liquidaciones rl, detalles_liquidaciones dl
+        WHERE rl.id = rdl.id_reporte_liquidacion
+          AND rl.id_registro_patronal IN (SELECT unhex(replace(value, '-', '')) FROM json_each($1))
+          AND ($2 IS NULL OR rl.id_revision = $2)
+          AND rl.editado_usuario = false
+          AND dl.id = (
+              SELECT x.id FROM detalles_liquidaciones x
+              WHERE x.id_liquidacion = rl.id_liquidacion
+                AND COALESCE(BTRIM(LOWER(x.clave)), '') = COALESCE(BTRIM(LOWER(rdl.clave)), '')
+                AND x.fecha IS NOT DISTINCT FROM rdl.fecha
+              ORDER BY x.id
+              LIMIT 1
+          )
+          AND (
+              (LOWER(TRIM(COALESCE(dl.clave, ''))) <> 'baja' AND rdl.dias IS NOT dl.dias)
+              OR rdl.sdi IS NOT dl.sdi
+              OR COALESCE(rdl.lic, 0) <> COALESCE(dl.lic, 0)
+              OR COALESCE(rdl.inc, 0) <> COALESCE(dl.inc, 0)
+              OR COALESCE(rdl.aus, 0) <> COALESCE(dl.aus, 0)
+          )
+        "#,
+        &[&all_rp_uuids, &rev_uuid_opt],
+    ).map_err(|e| {
+        format!(
+            "Error actualizando tramos con la cédula vigente: {}",
+            crate::db::schema::format_pg_error(&e)
+        )
+    })?;
+
     let missing_det_row = tx.query_one(
         r#"
         SELECT COUNT(*) FROM detalles_liquidaciones dl
@@ -1192,7 +1236,7 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
 
     // Asignar la obra de la vinculación (rvol) a los renglones sin obra, SOLO en reportes NO editados
     // por el analista: si dejó un tramo sin obra de forma intencional, se respeta.
-    let backfilled_obras = tx.execute(
+    tx.execute(
         r#"
         UPDATE reportes_detalles_liquidaciones AS rdl
         SET id_registro_obra = rvol.id_registro_obra,
@@ -1335,14 +1379,9 @@ pub fn sync_reportes_liquidaciones_for_revision_tx(
         .map(|r| r.get(0))
         .collect();
 
-    if inserted_count > 0 || missing_det > 0 || backfilled_obras > 0 {
-        crate::db::prorrateo::recalcular_prorrateo_tx(tx, &ids_reportes)
-            .map_err(|e| format!("Error recalculando prorrateo de tramos tras sincronizar: {}", e))?;
-    } else {
-        // Solo corrige filas viejas con obra cuyo patronal + obrera difiere del subtotal en 0.01–0.05.
-        crate::db::prorrateo::corregir_centavos_tx(tx, &ids_reportes)
-            .map_err(|e| format!("Error corrigiendo centavos de tramos tras sincronizar: {}", e))?;
-    }
+    // Siempre: una cédula vuelta a cargar cambia importes sin agregar renglones. Solo escribe los que difieren.
+    crate::db::prorrateo::recalcular_prorrateo_tx(tx, &ids_reportes)
+        .map_err(|e| format!("Error recalculando prorrateo de tramos tras sincronizar: {}", e))?;
 
     let copied_count = (inserted_count as i64 + missing_det) as usize;
 
@@ -6498,7 +6537,7 @@ pub struct AutoCorrectionStats {
 /// 2. Corrige topes a nivel de renglón si días_registro_obra excede los días de cédula de dicho renglón (ej. 27 en renglón de 23 o 4).
 /// 3. Identifica si la suma total de días asignados al empleado en el mes es menor a sus días efectivos de cédula
 ///    (ej. asignado 15 + 7 = 22 días cuando la cédula es de 31 o 23 días).
-/// 4. Vincula automáticamente la(s) obra(s) activa(s) faltante(s) de la revisión en ese periodo (ej. C0640943) para completar los días.
+/// 4. Vincula automáticamente la(s) obra(s) activa(s) faltante(s) de la revisión en ese periodo (ej. C0000103) para completar los días.
 /// 5. Recalcula el prorrateo financiero de manera exacta proporcional a los días asignados.
 pub fn verify_and_autocorrect_employee_obras(
     client: &mut Client,
@@ -7153,12 +7192,12 @@ mod tests {
         let f_baja = NaiveDate::from_ymd_opt(2024, 3, 12);
 
         // Registro 1: Fila de movimiento en SUA (Clave: Baja, Fecha: 12/03/2024, Días: 0)
-        let mut row1 = create_mock_row(emp_id, "RUIZ OYERVIDES RIGOBERTO", None, "", false, "MARZO", 2024, 0, 0.0);
+        let mut row1 = create_mock_row(emp_id, "GUERRA MONREAL RIGOBERTO", None, "", false, "MARZO", 2024, 0, 0.0);
         row1.clave = "BAJA".to_string();
         row1.fecha = f_baja;
 
         // Registro 2: Fila de liquidación regular (Clave vacía, Fecha None, Días: 12)
-        let row2 = create_mock_row(emp_id, "RUIZ OYERVIDES RIGOBERTO", None, "", false, "MARZO", 2024, 12, 500.0);
+        let row2 = create_mock_row(emp_id, "GUERRA MONREAL RIGOBERTO", None, "", false, "MARZO", 2024, 12, 500.0);
 
         let all_rows = vec![row1.clone(), row2.clone()];
 
@@ -7274,7 +7313,7 @@ mod tests {
         let obras = vec![
             ObraAllocationCandidate {
                 id: oid_usuario,
-                numero: "C0995849".to_string(),
+                numero: "C0000112".to_string(),
                 fecha_inicio: NaiveDate::from_ymd_opt(2024, 10, 14),
                 fecha_fin: NaiveDate::from_ymd_opt(2024, 11, 15),
                 tipo_obra: Some("CONSTRUCCION".to_string()),
@@ -7282,7 +7321,7 @@ mod tests {
             },
             ObraAllocationCandidate {
                 id: oid_cedula,
-                numero: "C0995853".to_string(),
+                numero: "C0000113".to_string(),
                 fecha_inicio: NaiveDate::from_ymd_opt(2024, 10, 1),
                 fecha_fin: NaiveDate::from_ymd_opt(2024, 11, 30),
                 tipo_obra: Some("REGISTRO DE OBRA CÉDULA".to_string()),
@@ -7305,10 +7344,10 @@ mod tests {
 
         assert_eq!(res.len(), 2);
         assert_eq!(res[0].0, oid_usuario);
-        assert_eq!(res[0].1, 18, "C0995849 debe tener 18 días en Octubre (del 14 al 31)");
+        assert_eq!(res[0].1, 18, "C0000112 debe tener 18 días en Octubre (del 14 al 31)");
 
         assert_eq!(res[1].0, oid_cedula);
-        assert_eq!(res[1].1, 13, "C0995853 debe tener 13 días en Octubre (del 1 al 13)");
+        assert_eq!(res[1].1, 13, "C0000113 debe tener 13 días en Octubre (del 1 al 13)");
     }
 
     #[test]
@@ -7319,7 +7358,7 @@ mod tests {
         let obras = vec![
             ObraAllocationCandidate {
                 id: oid_usuario,
-                numero: "C0995849".to_string(),
+                numero: "C0000112".to_string(),
                 fecha_inicio: NaiveDate::from_ymd_opt(2024, 10, 14),
                 fecha_fin: NaiveDate::from_ymd_opt(2024, 11, 15),
                 tipo_obra: Some("CONSTRUCCION".to_string()),
@@ -7327,7 +7366,7 @@ mod tests {
             },
             ObraAllocationCandidate {
                 id: oid_cedula,
-                numero: "C0995853".to_string(),
+                numero: "C0000113".to_string(),
                 fecha_inicio: NaiveDate::from_ymd_opt(2024, 10, 1),
                 fecha_fin: NaiveDate::from_ymd_opt(2024, 11, 30),
                 tipo_obra: Some("REGISTRO DE OBRA CÉDULA".to_string()),
@@ -7350,10 +7389,10 @@ mod tests {
 
         assert_eq!(res.len(), 2);
         assert_eq!(res[0].0, oid_usuario);
-        assert_eq!(res[0].1, 15, "C0995849 debe tener 15 días en Noviembre (del 1 al 15)");
+        assert_eq!(res[0].1, 15, "C0000112 debe tener 15 días en Noviembre (del 1 al 15)");
 
         assert_eq!(res[1].0, oid_cedula);
-        assert_eq!(res[1].1, 15, "C0995853 debe tener 15 días en Noviembre (del 16 al 30)");
+        assert_eq!(res[1].1, 15, "C0000113 debe tener 15 días en Noviembre (del 16 al 30)");
     }
 
     #[test]
@@ -7364,7 +7403,7 @@ mod tests {
         let obras = vec![
             ObraAllocationCandidate {
                 id: oid_usuario,
-                numero: "C0995849".to_string(),
+                numero: "C0000112".to_string(),
                 fecha_inicio: NaiveDate::from_ymd_opt(2024, 10, 14),
                 fecha_fin: NaiveDate::from_ymd_opt(2024, 11, 15),
                 tipo_obra: Some("CONSTRUCCION".to_string()),
@@ -7372,7 +7411,7 @@ mod tests {
             },
             ObraAllocationCandidate {
                 id: oid_cedula,
-                numero: "C0995853".to_string(),
+                numero: "C0000113".to_string(),
                 fecha_inicio: NaiveDate::from_ymd_opt(2024, 10, 1),
                 fecha_fin: NaiveDate::from_ymd_opt(2024, 11, 30),
                 tipo_obra: Some("REGISTRO DE OBRA CÉDULA".to_string()),
@@ -7402,10 +7441,10 @@ mod tests {
 
         assert_eq!(res.len(), 2);
         assert_eq!(res[0].0, oid_usuario);
-        assert_eq!(res[0].1, 7, "C0995849 del 14 al 20 = 7 días");
+        assert_eq!(res[0].1, 7, "C0000112 del 14 al 20 = 7 días");
 
         assert_eq!(res[1].0, oid_cedula);
-        assert_eq!(res[1].1, 13, "C0995853 del 1 al 13 = 13 días");
+        assert_eq!(res[1].1, 13, "C0000113 del 1 al 13 = 13 días");
     }
 
     #[test]

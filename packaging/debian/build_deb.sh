@@ -85,7 +85,7 @@ Section: utils
 Priority: optional
 Architecture: $ARCH
 Depends: libc6 (>= 2.28), libgcc-s1, libstdc++6, libfontconfig1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libgl1, xdg-utils, systemd, passwd, ca-certificates, curl | wget
-Recommends: xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, gnome-keyring | kwalletmanager, dbus-user-session
+Recommends: libvulkan1, mesa-vulkan-drivers, xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, gnome-keyring | kwalletmanager, dbus-user-session
 Maintainer: Firma Fiscal ACD <soporte@firmafiscalacd.com>
 Installed-Size: $INSTALLED_SIZE
 Description: DocuUpload Fiscal y Nominas

@@ -1047,7 +1047,7 @@ mod tests {
     #[ignore]
     // Diagnóstico de la base real: correr explícitamente con --ignored y DOCU_PRUEBA_BASE_REAL=1 (sin ella usa la base temporal)
     fn test_diagnose_unlinked_pdfs() {
-        let key = "INDUSTRIAS VC DEL DESIERTO/A3673455103/REVISION 1_2024/Cedulas_de_cuotas/septiembre 24.pdf";
+        let key = "NORTEÑA DE PRUEBA/A0000101101/REVISION 1_2024/Cedulas_de_cuotas/septiembre 24.pdf";
         let b = download_rustfs_file(key).unwrap();
         let mut tmp = tempfile::NamedTempFile::new().unwrap();
         let _ = std::io::Write::write_all(&mut tmp, &b);

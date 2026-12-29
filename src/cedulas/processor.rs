@@ -1,16 +1,25 @@
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::archives::collect_or_extract_files;
 use crate::cedulas::business::{month_to_num, Business};
 use crate::cedulas::clasificacion::{motivos_descarte_extemporaneas, ClavePeriodo, TipoDocumentoCedula};
 use crate::cedulas::employees::{Columns, Employee};
 use crate::cedulas::excel::Excel;
-use crate::cedulas::pdf_extractor::{clean_text, extract_with_layout};
+use crate::cedulas::pdf_extractor::{TextoExtraido, clean_text, extraer_en_lote};
+#[cfg(test)]
+use crate::cedulas::pdf_extractor::extraer_en_lote_con_lector;
 use crate::cedulas::regex_expressions::{initialize_patterns, OCRPatterns};
+use crate::ocr::{AvanceOcr, ErrorOcr};
+#[cfg(test)]
+use crate::ocr::LecturaOcr;
+
+/// Motivo exacto cuando un PDF escaneado se leyó con OCR pero no arrojó trabajadores.
+pub const MOTIVO_OCR_SIN_FORMATO: &str =
+    "Se leyó con OCR, pero no se reconoció el formato de la cédula";
 
 #[derive(Debug, Clone)]
 pub struct UnprocessedCedula {
@@ -43,6 +52,8 @@ pub struct CedulasProcessResult {
     pub excel_path: Option<PathBuf>,
     /// Motivo por el que las cédulas no se guardaron (o no todas) en la base de datos; `None` si todo salió bien.
     pub error_guardado: Option<String>,
+    /// Cantidad de cédulas válidas leídas mediante OCR en este lote.
+    pub archivos_escaneados: usize,
 }
 
 pub fn get_employee_data(data: &str, patterns: &OCRPatterns) -> Vec<Employee> {
@@ -139,9 +150,70 @@ pub fn process_cedulas(
     temp_dir: &Path,
     progress_callback: impl Fn(usize, usize, &str) + Send + Sync,
 ) -> Result<CedulasProcessResult, String> {
+    let cancelar = AtomicBool::new(false);
+    process_cedulas_con(
+        input_paths,
+        output_excel_path,
+        temp_dir,
+        progress_callback,
+        &|_| {},
+        &cancelar,
+    )
+}
+
+/// Variante de [`process_cedulas`] con avance de OCR/descarga y cancelación.
+pub fn process_cedulas_con(
+    input_paths: &[PathBuf],
+    output_excel_path: &Path,
+    temp_dir: &Path,
+    progress_callback: impl Fn(usize, usize, &str) + Send + Sync,
+    avance_ocr: &(dyn Fn(AvanceOcr) + Send + Sync),
+    cancelar: &AtomicBool,
+) -> Result<CedulasProcessResult, String> {
+    let error_lector_lote: Mutex<Option<ErrorOcr>> = Mutex::new(None);
+    process_cedulas_interno(
+        input_paths,
+        output_excel_path,
+        temp_dir,
+        &progress_callback,
+        &|bytes| extraer_en_lote(bytes, avance_ocr, cancelar, &error_lector_lote),
+        true,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn process_cedulas_con_lector(
+    input_paths: &[PathBuf],
+    output_excel_path: &Path,
+    temp_dir: &Path,
+    lector: &(dyn Fn(&[u8], &[usize], &dyn Fn(AvanceOcr), &AtomicBool) -> Result<LecturaOcr, ErrorOcr>
+          + Send
+          + Sync),
+    cancelar: &AtomicBool,
+) -> Result<CedulasProcessResult, String> {
+    let error_lector_lote: Mutex<Option<ErrorOcr>> = Mutex::new(None);
+    let noop = |_: usize, _: usize, _: &str| {};
+    process_cedulas_interno(
+        input_paths,
+        output_excel_path,
+        temp_dir,
+        &noop,
+        &|bytes| extraer_en_lote_con_lector(bytes, lector, &|_| {}, cancelar, &error_lector_lote),
+        false,
+    )
+}
+
+fn process_cedulas_interno(
+    input_paths: &[PathBuf],
+    output_excel_path: &Path,
+    temp_dir: &Path,
+    progress_callback: &(dyn Fn(usize, usize, &str) + Send + Sync),
+    extractor: &(dyn Fn(&[u8]) -> Result<TextoExtraido, String> + Send + Sync),
+    guardar_en_bd: bool,
+) -> Result<CedulasProcessResult, String> {
     progress_callback(0, 0, "Buscando y extrayendo cédulas PDF (procesamiento 100% local)...");
 
-    let pdf_files = collect_or_extract_files(input_paths, "pdf", temp_dir, Some(&progress_callback))?;
+    let pdf_files = collect_or_extract_files(input_paths, "pdf", temp_dir, Some(progress_callback))?;
 
     if pdf_files.is_empty() {
         return Ok(CedulasProcessResult {
@@ -152,6 +224,7 @@ pub fn process_cedulas(
             invalid_items: Vec::new(),
             excel_path: None,
             error_guardado: None,
+            archivos_escaneados: 0,
         });
     }
 
@@ -181,7 +254,7 @@ pub fn process_cedulas(
         .build()
         .map_err(|e| format!("Error creando thread pool para cédulas: {}", e))?;
 
-    let parse_results: Vec<Result<(String, Vec<(Business, Vec<Employee>)>, TipoDocumentoCedula), UnprocessedCedula>> = pool.install(|| {
+    let parse_results: Vec<Result<(String, Vec<(Business, Vec<Employee>)>, TipoDocumentoCedula, bool), UnprocessedCedula>> = pool.install(|| {
         pdf_files
             .par_iter()
             .map(|pdf_path| {
@@ -193,8 +266,27 @@ pub fn process_cedulas(
                 // Cuerpo protegido: un PDF que provoque pánico no debe tumbar el lote
                 let nombre_panic = file_display_name.clone();
                 let resultado_pdf = crate::proteccion::ejecutar_protegido("procesamiento de cédula", || {
-                // 1. Extract layout text with native MuPDF
-                let raw_text = match extract_with_layout(pdf_path) {
+                // 1. Extraer texto digital y, solo si hay páginas escaneadas, usar OCR
+                let bytes = match std::fs::read(pdf_path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        invalid_counter.fetch_add(1, Ordering::Relaxed);
+                        let cur = completed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                        let val = valid_counter.load(Ordering::Relaxed);
+                        let rem = total_files.saturating_sub(cur);
+                        progress_callback(cur, total_files, &format!("{}/{} analizadas ({} válidas SUA | Faltan {})", cur, total_files, val, rem));
+                        return Err(UnprocessedCedula {
+                            filename: file_display_name,
+                            registro_patronal: "N/D".to_string(),
+                            razon_social: "N/D".to_string(),
+                            identifier: "DOCUMENTO".to_string(),
+                            periodo: "N/D".to_string(),
+                            category: "ERROR DE LECTURA".to_string(),
+                            reason: format!("No se pudo leer el archivo PDF: {}", e),
+                        });
+                    }
+                };
+                let extraido = match extractor(&bytes) {
                     Ok(t) => t,
                     Err(e) => {
                         invalid_counter.fetch_add(1, Ordering::Relaxed);
@@ -214,6 +306,33 @@ pub fn process_cedulas(
                     }
                 };
 
+                let uso_ocr = extraido.paginas_ocr > 0;
+                if let Some(ref err_ocr) = extraido.error_ocr {
+                    if !uso_ocr {
+                        invalid_counter.fetch_add(1, Ordering::Relaxed);
+                        let cur = completed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                        let val = valid_counter.load(Ordering::Relaxed);
+                        let rem = total_files.saturating_sub(cur);
+                        progress_callback(cur, total_files, &format!("{}/{} analizadas ({} válidas SUA | Faltan {})", cur, total_files, val, rem));
+                        let category = match extraido.error_ocr_detalle {
+                            Some(ErrorOcr::Cancelado) => "OCR CANCELADO",
+                            Some(ErrorOcr::NoDisponible) => "OCR NO DISPONIBLE",
+                            Some(ErrorOcr::FaltaInstalar) => "FALTA LECTOR OCR",
+                            _ => "ERROR OCR",
+                        };
+                        return Err(UnprocessedCedula {
+                            filename: file_display_name,
+                            registro_patronal: "N/D".to_string(),
+                            razon_social: "N/D".to_string(),
+                            identifier: "DOCUMENTO".to_string(),
+                            periodo: "N/D".to_string(),
+                            category: category.to_string(),
+                            reason: err_ocr.clone(),
+                        });
+                    }
+                }
+                let raw_text = extraido.texto;
+
                 // 2. Check for empty text / scanned PDF
                 let trimmed_text = raw_text.trim();
                 if trimmed_text.is_empty() || trimmed_text.len() < 50 {
@@ -222,14 +341,19 @@ pub fn process_cedulas(
                     let val = valid_counter.load(Ordering::Relaxed);
                     let rem = total_files.saturating_sub(cur);
                     progress_callback(cur, total_files, &format!("{}/{} analizadas ({} válidas SUA | Faltan {})", cur, total_files, val, rem));
+                    let reason = if uso_ocr {
+                        MOTIVO_OCR_SIN_FORMATO.to_string()
+                    } else {
+                        "El archivo PDF no contiene texto legible (posible documento escaneado o imagen sin capa OCR)".to_string()
+                    };
                     return Err(UnprocessedCedula {
                         filename: file_display_name,
                         registro_patronal: "N/D".to_string(),
                         razon_social: "N/D".to_string(),
                         identifier: "DOCUMENTO".to_string(),
                         periodo: "N/D".to_string(),
-                        category: "SIN TEXTO OCR".to_string(),
-                        reason: "El archivo PDF no contiene texto legible (posible documento escaneado o imagen sin capa OCR)".to_string(),
+                        category: if uso_ocr { "SIN TRABAJADORES" } else { "SIN TEXTO OCR" }.to_string(),
+                        reason,
                     });
                 }
 
@@ -241,6 +365,13 @@ pub fn process_cedulas(
                     let val = valid_counter.load(Ordering::Relaxed);
                     let rem = total_files.saturating_sub(cur);
                     progress_callback(cur, total_files, &format!("{}/{} analizadas ({} válidas SUA | Faltan {})", cur, total_files, val, rem));
+                    let reason = if uso_ocr
+                        && matches!(tipo, TipoDocumentoCedula::Otro | TipoDocumentoCedula::SinTexto)
+                    {
+                        MOTIVO_OCR_SIN_FORMATO.to_string()
+                    } else {
+                        tipo.motivo().to_string()
+                    };
                     return Err(UnprocessedCedula {
                         filename: file_display_name,
                         registro_patronal: "N/D".to_string(),
@@ -248,7 +379,7 @@ pub fn process_cedulas(
                         identifier: "DOCUMENTO".to_string(),
                         periodo: "N/D".to_string(),
                         category: tipo.categoria().to_string(),
-                        reason: tipo.motivo().to_string(),
+                        reason,
                     });
                 }
                 if tipo == TipoDocumentoCedula::Ema {
@@ -263,7 +394,7 @@ pub fn process_cedulas(
                                 total_files,
                                 &format!("{}/{} analizadas ({} válidas SUA/EMA | Faltan {})", cur, total_files, val, rem),
                             );
-                            return Ok((file_display_name, vec![(biz, emps)], tipo));
+                            return Ok((file_display_name, vec![(biz, emps)], tipo, uso_ocr));
                         }
                         Err(e) => {
                             invalid_counter.fetch_add(1, Ordering::Relaxed);
@@ -278,7 +409,7 @@ pub fn process_cedulas(
                                 identifier: "DOCUMENTO EMA".to_string(),
                                 periodo: "N/D".to_string(),
                                 category: "ERROR PARSEO EMA".to_string(),
-                                reason: e,
+                                reason: if uso_ocr { MOTIVO_OCR_SIN_FORMATO.to_string() } else { e },
                             });
                         }
                     }
@@ -384,7 +515,11 @@ pub fn process_cedulas(
                         identifier: "DOCUMENTO".to_string(),
                         periodo: "N/D".to_string(),
                         category: "SIN TRABAJADORES".to_string(),
-                        reason: "No se pudieron extraer registros de trabajadores válidos en la cédula (posible formato incompatible o resumen sin desglose)".to_string(),
+                        reason: if uso_ocr {
+                            MOTIVO_OCR_SIN_FORMATO.to_string()
+                        } else {
+                            "No se pudieron extraer registros de trabajadores válidos en la cédula (posible formato incompatible o resumen sin desglose)".to_string()
+                        },
                     });
                 }
 
@@ -398,7 +533,7 @@ pub fn process_cedulas(
                     &format!("{}/{} analizadas localmente ({} válidas SUA | Faltan {})", cur, total_files, val, rem),
                 );
 
-                Ok((file_display_name, pdf_sections, tipo))
+                Ok((file_display_name, pdf_sections, tipo, uso_ocr))
                 });
                 match resultado_pdf {
                     Ok(r) => r,
@@ -426,6 +561,7 @@ pub fn process_cedulas(
     let mut grouped_businesses: HashMap<String, Business> = HashMap::new();
     let mut invalid_items = Vec::new();
     let mut valid_count = 0;
+    let mut archivos_escaneados = 0usize;
     let mut duplicate_count = 0;
     let mut seen_workers: HashSet<(String, String)> = HashSet::new();
 
@@ -434,14 +570,14 @@ pub fn process_cedulas(
     let lote_decision: Vec<(TipoDocumentoCedula, Option<ClavePeriodo>)> = parse_results
         .iter()
         .map(|r| match r {
-            Ok((_, secciones, tipo)) => (*tipo, clave_periodo_de(secciones)),
+            Ok((_, secciones, tipo, _)) => (*tipo, clave_periodo_de(secciones)),
             Err(_) => (TipoDocumentoCedula::Otro, None),
         })
         .collect();
     let motivos_descarte = motivos_descarte_extemporaneas(&lote_decision);
 
     for (res, motivo_descarte) in parse_results.into_iter().zip(motivos_descarte) {
-        if let (Ok((file_display_name, _, _)), Some(motivo)) = (&res, &motivo_descarte) {
+        if let (Ok((file_display_name, _, _, _)), Some(motivo)) = (&res, &motivo_descarte) {
             invalid_items.push(UnprocessedCedula {
                 filename: file_display_name.clone(),
                 registro_patronal: "N/D".to_string(),
@@ -454,8 +590,11 @@ pub fn process_cedulas(
             continue;
         }
         match res {
-            Ok((file_display_name, sections, _)) => {
+            Ok((file_display_name, sections, _, uso_ocr)) => {
                 valid_count += 1;
+                if uso_ocr {
+                    archivos_escaneados += 1;
+                }
                 for (biz, emps) in sections {
                     // Grouping key: Primary is canonical registro_patronal, secondary is canonical razon_social
                     let reg_opt = biz.registro_patronal.as_deref().map(canonical_reg);
@@ -596,7 +735,7 @@ pub fn process_cedulas(
         generated_excel_path = Some(output_excel_path.to_path_buf());
 
         // Guardar en la base de datos PostgreSQL de manera concurrente
-        if !sheets.is_empty() {
+        if guardar_en_bd && !sheets.is_empty() {
             let total_workers = valid_workers;
             progress_callback(
                 0,
@@ -668,6 +807,7 @@ pub fn process_cedulas(
         invalid_items,
         excel_path: generated_excel_path,
         error_guardado,
+        archivos_escaneados,
     })
 }
 
@@ -677,52 +817,52 @@ mod tests {
 
     #[test]
     fn test_canonical_reg() {
-        assert_eq!(canonical_reg("A36_77458_10_3"), "A3677458103");
-        assert_eq!(canonical_reg("A36-77458-10-3"), "A3677458103");
-        assert_eq!(canonical_reg("a36 77458 10 3"), "A3677458103");
-        assert_eq!(canonical_reg("A3677458103"), "A3677458103");
+        assert_eq!(canonical_reg("A00_00102_10_2"), "A0000102102");
+        assert_eq!(canonical_reg("A00-00102-10-2"), "A0000102102");
+        assert_eq!(canonical_reg("a00 00102 10 2"), "A0000102102");
+        assert_eq!(canonical_reg("A0000102102"), "A0000102102");
 
         // Different registration numbers must not match
-        assert_ne!(canonical_reg("A36-77458-10-3"), canonical_reg("A36-77459-10-7"));
+        assert_ne!(canonical_reg("A00-00102-10-2"), canonical_reg("A00-00103-10-3"));
     }
 
     #[test]
     fn test_canonical_razon() {
-        assert_eq!(canonical_razon("GONDESA DE MEXICO SA DE CV"), "GONDESA DE MEXICO SA DE CV");
-        assert_eq!(canonical_razon("  gondesa   de   mexico,   s.a. de c.v. "), "GONDESA DE MEXICO SA DE CV");
+        assert_eq!(canonical_razon("ALBORADA DE MEXICO SA DE CV"), "ALBORADA DE MEXICO SA DE CV");
+        assert_eq!(canonical_razon("  alborada   de   mexico,   s.a. de c.v. "), "ALBORADA DE MEXICO SA DE CV");
     }
 
     #[test]
     fn test_multi_patronal_sheet_creation() {
         let mut grouped: HashMap<String, Business> = HashMap::new();
 
-        // Business 1: Gondesa Reg 1
+        // Business 1: Alborada Reg 1
         let mut b1 = Business::new();
-        b1.razon_social = Some("GONDESA DE MEXICO SA DE CV".to_string());
-        b1.registro_patronal = Some("A36-77458-10-3".to_string());
+        b1.razon_social = Some("ALBORADA DE MEXICO SA DE CV".to_string());
+        b1.registro_patronal = Some("A00-00102-10-2".to_string());
         let mut emp1 = Employee::new();
         emp1.nombre = Some("JUAN PEREZ".to_string());
         b1.employees.push(emp1);
 
-        // Business 2: Same company Gondesa, but Reg 2
+        // Business 2: Same company Alborada, but Reg 2
         let mut b2 = Business::new();
-        b2.razon_social = Some("GONDESA DE MEXICO SA DE CV".to_string());
-        b2.registro_patronal = Some("A36_77459_10_7".to_string());
+        b2.razon_social = Some("ALBORADA DE MEXICO SA DE CV".to_string());
+        b2.registro_patronal = Some("A00_00103_10_3".to_string());
         let mut emp2 = Employee::new();
         emp2.nombre = Some("PEDRO GOMEZ".to_string());
         b2.employees.push(emp2);
 
-        // Business 3: Machinen Reg 3
+        // Business 3: Bruma Reg 3
         let mut b3 = Business::new();
-        b3.razon_social = Some("MACHINEN CORP".to_string());
-        b3.registro_patronal = Some("A36-77252-10-3".to_string());
+        b3.razon_social = Some("BRUMA CORP".to_string());
+        b3.registro_patronal = Some("A00-00104-10-4".to_string());
         let mut emp3 = Employee::new();
         emp3.nombre = Some("CARLOS RUIZ".to_string());
         b3.employees.push(emp3);
 
-        grouped.insert(canonical_reg("A36-77458-10-3"), b1);
-        grouped.insert(canonical_reg("A36_77459_10_7"), b2);
-        grouped.insert(canonical_reg("A36-77252-10-3"), b3);
+        grouped.insert(canonical_reg("A00-00102-10-2"), b1);
+        grouped.insert(canonical_reg("A00_00103_10_3"), b2);
+        grouped.insert(canonical_reg("A00-00104-10-4"), b3);
 
         assert_eq!(grouped.len(), 3);
 
@@ -739,15 +879,15 @@ mod tests {
         }
 
         assert_eq!(sheet_names.len(), 3);
-        assert!(sheet_names.iter().any(|s| s.contains("gondesa") && s.contains("77458")));
-        assert!(sheet_names.iter().any(|s| s.contains("gondesa") && s.contains("77459")));
-        assert!(sheet_names.iter().any(|s| s.contains("machinen") && s.contains("77252")));
+        assert!(sheet_names.iter().any(|s| s.contains("alborada") && s.contains("00102")));
+        assert!(sheet_names.iter().any(|s| s.contains("alborada") && s.contains("00103")));
+        assert!(sheet_names.iter().any(|s| s.contains("bruma") && s.contains("00104")));
     }
 
     #[test]
     fn test_cedula_worker_deduplication() {
         let mut seen_workers: HashSet<(String, String)> = HashSet::new();
-        let key = "A3677458103".to_string();
+        let key = "A0000102102".to_string();
 
         let mut emp1 = Employee::new();
         emp1.no_seguro_social = Some("12345678901".to_string());
@@ -817,6 +957,124 @@ mod tests {
         assert_eq!(canonical_mes_key("1"), "01");
         assert_eq!(canonical_mes_key("SEPTIEMBRE"), "09");
         assert_eq!(canonical_mes_key("Setiembre "), "09");
+    }
+
+    #[test]
+    fn ocr_escaneado_sin_trabajadores_reporta_motivo_exacto_y_digital_no_arranca_lector() {
+        let tmp = tempfile::tempdir().unwrap();
+        let digital = tmp.path().join("digital.pdf");
+        let escaneado = tmp.path().join("escaneado.pdf");
+        let salida = tmp.path().join("out.xlsx");
+
+        let pdf_dig = crate::cedulas::pdf_extractor::construir_pdf_prueba(
+            None,
+            Some("Documento digital de prueba que no es cedula SUA"),
+        );
+        let pdf_esc = crate::cedulas::pdf_extractor::construir_pdf_prueba(
+            Some(mupdf::Rect::new(0.0, 0.0, 595.0, 842.0)),
+            None,
+        );
+        std::fs::write(&digital, pdf_dig).unwrap();
+        std::fs::write(&escaneado, pdf_esc).unwrap();
+
+        let llamadas = AtomicUsize::new(0);
+        let cancelar = AtomicBool::new(false);
+        let lector_falso = |_pdf: &[u8], paginas: &[usize], _av: &dyn Fn(AvanceOcr), _c: &AtomicBool| {
+            llamadas.fetch_add(1, Ordering::Relaxed);
+            Ok(LecturaOcr {
+                paginas: paginas
+                    .iter()
+                    .map(|&idx| crate::ocr::protocolo::PaginaOcr {
+                        indice: idx,
+                        ancho_pt: 595.0,
+                        alto_pt: 842.0,
+                        letras: "Texto irreconocible leido por OCR en prueba"
+                            .chars()
+                            .enumerate()
+                            .map(|(i, ch)| crate::ocr::protocolo::LetraOcr {
+                                texto: ch.to_string(),
+                                x0: i as f32 * 5.0,
+                                x1: (i + 1) as f32 * 5.0,
+                                linea_base: 20.0,
+                                confianza: 0.95,
+                                caja: 0,
+                                alto: 8.0,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                procesador: "CPU".to_string(),
+            })
+        };
+
+        // 1. Solo digital -> lector nunca invocado
+        let _ = process_cedulas_con_lector(
+            std::slice::from_ref(&digital),
+            &salida,
+            tmp.path(),
+            &lector_falso,
+            &cancelar,
+        )
+        .unwrap();
+        assert_eq!(llamadas.load(Ordering::Relaxed), 0);
+
+        // 2. Escaneado sin formato reconocible -> motivo exacto
+        let res_esc = process_cedulas_con_lector(
+            std::slice::from_ref(&escaneado),
+            &salida,
+            tmp.path(),
+            &lector_falso,
+            &cancelar,
+        )
+        .unwrap();
+        assert_eq!(llamadas.load(Ordering::Relaxed), 1);
+        assert!(
+            res_esc
+                .invalid_items
+                .iter()
+                .any(|it| it.reason == MOTIVO_OCR_SIN_FORMATO),
+            "no se encontró motivo exacto en {:?}",
+            res_esc.invalid_items
+        );
+    }
+
+    #[test]
+    fn ocr_lector_ausente_y_cancelacion_en_lote_no_rompen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let escaneado = tmp.path().join("escaneado.pdf");
+        let salida = tmp.path().join("out.xlsx");
+        let pdf_esc = crate::cedulas::pdf_extractor::construir_pdf_prueba(
+            Some(mupdf::Rect::new(0.0, 0.0, 595.0, 842.0)),
+            None,
+        );
+        std::fs::write(&escaneado, pdf_esc).unwrap();
+
+        let cancelar = AtomicBool::new(false);
+        let lector_falta = |_pdf: &[u8], _p: &[usize], _av: &dyn Fn(AvanceOcr), _c: &AtomicBool| {
+            Err(ErrorOcr::FaltaInstalar)
+        };
+        let res_falta = process_cedulas_con_lector(
+            std::slice::from_ref(&escaneado),
+            &salida,
+            tmp.path(),
+            &lector_falta,
+            &cancelar,
+        )
+        .unwrap();
+        assert_eq!(res_falta.invalid_items.len(), 1);
+        assert_eq!(res_falta.invalid_items[0].category, "FALTA LECTOR OCR");
+
+        let cancelar_ya = AtomicBool::new(true);
+        let res_canc = process_cedulas_con_lector(
+            std::slice::from_ref(&escaneado),
+            &salida,
+            tmp.path(),
+            &lector_falta,
+            &cancelar_ya,
+        )
+        .unwrap();
+        assert_eq!(res_canc.invalid_items.len(), 1);
+        assert_eq!(res_canc.invalid_items[0].category, "OCR CANCELADO");
     }
 }
 

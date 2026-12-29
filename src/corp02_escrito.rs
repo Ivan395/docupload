@@ -126,7 +126,7 @@ const DOCUMENTOS_ENTREGADOS: [&str; 13] = [
     "Movimientos afiliatorios de las diferencias autodeterminadas",
 ];
 
-fn escapar_xml(texto: &str) -> String {
+pub(crate) fn escapar_xml(texto: &str) -> String {
     let mut salida = String::with_capacity(texto.len());
     for ch in texto.chars() {
         match ch {
@@ -160,7 +160,7 @@ fn nombre_mes(mes: u32) -> &'static str {
     }
 }
 
-fn capitalizar_frase(texto: &str) -> String {
+pub(crate) fn capitalizar_frase(texto: &str) -> String {
     let mut partes = Vec::new();
     for palabra in texto.split_whitespace() {
         let lower = palabra.to_lowercase();
@@ -178,6 +178,27 @@ fn capitalizar_frase(texto: &str) -> String {
     partes.join(" ")
 }
 
+pub(crate) fn formatear_fecha_escrito(lugar: &str, fecha: Option<chrono::NaiveDate>) -> String {
+    let lugar = lugar.trim();
+    match (lugar.is_empty(), fecha) {
+        (false, Some(f)) => format!(
+            "{}; a {:02} de {} de {}",
+            capitalizar_frase(lugar),
+            f.day(),
+            nombre_mes(f.month()),
+            f.year()
+        ),
+        (true, Some(f)) => format!(
+            "{:02} de {} de {}",
+            f.day(),
+            nombre_mes(f.month()),
+            f.year()
+        ),
+        (false, None) => capitalizar_frase(lugar),
+        (true, None) => String::new(),
+    }
+}
+
 fn valor_o_respaldo<'a>(primario: &'a str, respaldo: &'a str) -> &'a str {
     let p = primario.trim();
     if !p.is_empty() { p } else { respaldo.trim() }
@@ -185,20 +206,20 @@ fn valor_o_respaldo<'a>(primario: &'a str, respaldo: &'a str) -> &'a str {
 
 /// Espaciado vertical del escrito (twips). Con membrete se compacta para caber en una hoja.
 #[derive(Clone, Copy)]
-struct Espaciado {
-    linea: u32,
-    fecha: u32,
-    oficina: u32,
-    intro: u32,
-    vineta: u32,
-    tras_vinetas: u32,
-    finales: u32,
-    saludos: u32,
-    firma_vacio: u32,
-    linea_firma: u32,
+pub(crate) struct Espaciado {
+    pub(crate) linea: u32,
+    pub(crate) fecha: u32,
+    pub(crate) oficina: u32,
+    pub(crate) intro: u32,
+    pub(crate) vineta: u32,
+    pub(crate) tras_vinetas: u32,
+    pub(crate) finales: u32,
+    pub(crate) saludos: u32,
+    pub(crate) firma_vacio: u32,
+    pub(crate) linea_firma: u32,
 }
 
-const ESPACIADO_NORMAL: Espaciado = Espaciado {
+pub(crate) const ESPACIADO_NORMAL: Espaciado = Espaciado {
     linea: 276,
     fecha: 240,
     oficina: 280,
@@ -211,7 +232,7 @@ const ESPACIADO_NORMAL: Espaciado = Espaciado {
     linea_firma: 40,
 };
 
-const ESPACIADO_COMPACTO: Espaciado = Espaciado {
+pub(crate) const ESPACIADO_COMPACTO: Espaciado = Espaciado {
     linea: 240,
     fecha: 140,
     oficina: 160,
@@ -226,7 +247,7 @@ const ESPACIADO_COMPACTO: Espaciado = Espaciado {
 
 /// Control de paginación para mantener unido el bloque de cierre.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Cierre {
+pub(crate) enum Cierre {
     Ninguno,
     Seguir,
     Ultimo,
@@ -240,7 +261,7 @@ fn escribir_keep_ppr(xml: &mut String, cierre: Cierre) {
     }
 }
 
-fn parrafo(
+pub(crate) fn parrafo(
     xml: &mut String,
     texto: &str,
     alinear: &str,
@@ -267,14 +288,14 @@ fn parrafo(
     xml.push_str("</w:t></w:r></w:p>");
 }
 
-fn parrafo_vacio(xml: &mut String, despues_twips: u32, cierre: Cierre) {
+pub(crate) fn parrafo_vacio(xml: &mut String, despues_twips: u32, cierre: Cierre) {
     xml.push_str("<w:p><w:pPr>");
     escribir_keep_ppr(xml, cierre);
     xml.push_str(&format!("<w:spacing w:after=\"{despues_twips}\"/>"));
     xml.push_str("</w:pPr></w:p>");
 }
 
-fn parrafo_vineta(xml: &mut String, texto: &str, despues_twips: u32) {
+pub(crate) fn parrafo_vineta(xml: &mut String, texto: &str, despues_twips: u32) {
     xml.push_str("<w:p><w:pPr>");
     xml.push_str("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>");
     xml.push_str(&format!(
@@ -287,6 +308,257 @@ fn parrafo_vineta(xml: &mut String, texto: &str, despues_twips: u32) {
     xml.push_str("<w:t xml:space=\"preserve\">");
     xml.push_str(&escapar_xml(texto));
     xml.push_str("</w:t></w:r></w:p>");
+}
+
+/// Alineación horizontal de una columna de tabla Word.
+#[derive(Clone, Copy)]
+pub(crate) enum AlineacionCelda {
+    #[allow(dead_code)]
+    Izquierda,
+    Centro,
+    Derecha,
+}
+
+impl AlineacionCelda {
+    fn xml(self) -> &'static str {
+        match self {
+            Self::Izquierda => "left",
+            Self::Centro => "center",
+            Self::Derecha => "right",
+        }
+    }
+}
+
+/// Definición de una columna para [`escribir_tabla`].
+pub(crate) struct ColumnaTabla<'a> {
+    pub(crate) titulo: &'a str,
+    pub(crate) ancho_twips: u32,
+    pub(crate) alinear: AlineacionCelda,
+}
+
+fn escribir_celda_tabla(
+    xml: &mut String,
+    texto: &str,
+    ancho_twips: u32,
+    alinear: AlineacionCelda,
+    negrita: bool,
+    sombreado_hex: Option<&str>,
+) {
+    // Orden del esquema OOXML en w:tcPr: tcW, shd, vAlign.
+    xml.push_str("<w:tc><w:tcPr>");
+    xml.push_str(&format!("<w:tcW w:w=\"{ancho_twips}\" w:type=\"dxa\"/>"));
+    if let Some(fill) = sombreado_hex {
+        xml.push_str(&format!(
+            "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>"
+        ));
+    }
+    xml.push_str("<w:vAlign w:val=\"center\"/></w:tcPr>");
+    xml.push_str("<w:p><w:pPr>");
+    xml.push_str("<w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>");
+    xml.push_str(&format!("<w:jc w:val=\"{}\"/>", alinear.xml()));
+    xml.push_str("</w:pPr><w:r><w:rPr>");
+    xml.push_str("<w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/>");
+    if negrita {
+        xml.push_str("<w:b/><w:bCs/>");
+    }
+    xml.push_str("<w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr>");
+    xml.push_str("<w:t xml:space=\"preserve\">");
+    xml.push_str(&escapar_xml(texto));
+    xml.push_str("</w:t></w:r></w:p></w:tc>");
+}
+
+/// Escribe una tabla OOXML con bordes, ancho fijo, encabezado repetido y renglones sin partir.
+/// Si `totales` es `Some`, agrega un último renglón en negritas y sombreado suave.
+pub(crate) fn escribir_tabla(
+    xml: &mut String,
+    columnas: &[ColumnaTabla<'_>],
+    filas: &[Vec<String>],
+    totales: Option<&[String]>,
+) {
+    if columnas.is_empty() {
+        return;
+    }
+    let ancho_total: u32 = columnas.iter().map(|c| c.ancho_twips).sum();
+
+    // Orden del esquema OOXML en w:tbl: tblPr, tblGrid, tr*.
+    // Orden en w:tblPr: tblW, tblBorders, tblLayout, tblCellMar.
+    xml.push_str("<w:tbl><w:tblPr>");
+    xml.push_str(&format!("<w:tblW w:w=\"{ancho_total}\" w:type=\"dxa\"/>"));
+    xml.push_str(
+        "<w:tblBorders>\
+         <w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"404040\"/>\
+         <w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"404040\"/>\
+         <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"404040\"/>\
+         <w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"404040\"/>\
+         <w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"404040\"/>\
+         <w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"404040\"/>\
+         </w:tblBorders>",
+    );
+    xml.push_str("<w:tblLayout w:type=\"fixed\"/>");
+    xml.push_str(
+        "<w:tblCellMar>\
+         <w:top w:w=\"60\" w:type=\"dxa\"/>\
+         <w:left w:w=\"100\" w:type=\"dxa\"/>\
+         <w:bottom w:w=\"60\" w:type=\"dxa\"/>\
+         <w:right w:w=\"100\" w:type=\"dxa\"/>\
+         </w:tblCellMar>",
+    );
+    xml.push_str("</w:tblPr>");
+
+    xml.push_str("<w:tblGrid>");
+    for col in columnas {
+        xml.push_str(&format!("<w:gridCol w:w=\"{}\"/>", col.ancho_twips));
+    }
+    xml.push_str("</w:tblGrid>");
+
+    // Renglón de encabezado: no se parte y se repite si la tabla pasa de hoja.
+    // Orden en w:trPr: cantSplit, tblHeader.
+    xml.push_str("<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>");
+    for col in columnas {
+        escribir_celda_tabla(
+            xml,
+            col.titulo,
+            col.ancho_twips,
+            AlineacionCelda::Centro,
+            true,
+            Some("F2F2F2"),
+        );
+    }
+    xml.push_str("</w:tr>");
+
+    for fila in filas {
+        xml.push_str("<w:tr><w:trPr><w:cantSplit/></w:trPr>");
+        for (i, col) in columnas.iter().enumerate() {
+            let valor = fila.get(i).map(String::as_str).unwrap_or("");
+            escribir_celda_tabla(xml, valor, col.ancho_twips, col.alinear, false, None);
+        }
+        xml.push_str("</w:tr>");
+    }
+
+    if let Some(celdas_total) = totales {
+        xml.push_str("<w:tr><w:trPr><w:cantSplit/></w:trPr>");
+        for (i, col) in columnas.iter().enumerate() {
+            let valor = celdas_total.get(i).map(String::as_str).unwrap_or("");
+            escribir_celda_tabla(
+                xml,
+                valor,
+                col.ancho_twips,
+                col.alinear,
+                true,
+                Some("F2F2F2"),
+            );
+        }
+        xml.push_str("</w:tr>");
+    }
+
+    xml.push_str("</w:tbl>");
+}
+
+/// Bloque de firma autógrafa unido con `keepNext` / `keepLines`.
+pub(crate) fn escribir_bloque_firma(
+    xml: &mut String,
+    representante: &str,
+    razon: &str,
+    esp: Espaciado,
+) {
+    parrafo_vacio(xml, esp.firma_vacio, Cierre::Seguir);
+    parrafo(
+        xml,
+        "___________________________________",
+        "center",
+        true,
+        esp.linea_firma,
+        esp.linea,
+        Cierre::Seguir,
+    );
+    parrafo(xml, representante, "center", true, 0, esp.linea, Cierre::Seguir);
+    parrafo(xml, "Apoderado legal de la empresa", "center", true, 0, esp.linea, Cierre::Seguir);
+    parrafo(xml, razon, "center", true, 0, esp.linea, Cierre::Ultimo);
+}
+
+pub(crate) fn inicio_documento_xml(con_membrete: bool) -> &'static str {
+    if con_membrete {
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>"#
+    } else {
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#
+    }
+}
+
+pub(crate) fn fin_documento_xml(alto_membrete_emu: Option<i64>) -> String {
+    // Hoja carta (8.5 x 11 in) con margen superior amplio para el membrete del cliente.
+    match alto_membrete_emu {
+        Some(alto_emu) => {
+            let top = margen_superior_con_membrete_twips(alto_emu);
+            format!(
+                r#"<w:sectPr><w:headerReference w:type="default" r:id="rId3"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="{top}" w:right="1440" w:bottom="850" w:left="1440" w:header="{HEADER_TWIPS_CON_MEMBRETE}" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+            )
+        }
+        None => {
+            r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1800" w:right="1440" w:bottom="850" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+                .to_string()
+        }
+    }
+}
+
+pub(crate) fn espaciado_para(alto_membrete_emu: Option<i64>) -> Espaciado {
+    if alto_membrete_emu.is_some() {
+        ESPACIADO_COMPACTO
+    } else {
+        ESPACIADO_NORMAL
+    }
+}
+
+/// Empaqueta un documento OOXML (hoja carta, Arial 11, viñetas y membrete opcional) en `.docx`.
+pub(crate) fn empaquetar_docx(
+    ruta: &Path,
+    membrete: Option<&MembreteListo>,
+    construir_xml: impl FnOnce(Option<i64>) -> String,
+) -> Result<(), String> {
+    let file = File::create(ruta).map_err(|e| format!("No se pudo crear el escrito Word: {e}"))?;
+    let mut zip = ZipWriter::new(file);
+    let opciones = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    let (content_types, doc_rels, medida_membrete) = match membrete {
+        Some(m) => {
+            let (cx, cy) = membrete::medidas_emu(m.ancho, m.alto);
+            (CONTENT_TYPES_CON_MEMBRETE_XML, DOCUMENT_RELS_CON_MEMBRETE_XML, Some((cx, cy)))
+        }
+        None => (CONTENT_TYPES_XML, DOCUMENT_RELS_XML, None),
+    };
+
+    let entradas: [(&str, String); 6] = [
+        ("[Content_Types].xml", content_types.to_string()),
+        ("_rels/.rels", ROOT_RELS_XML.to_string()),
+        ("word/_rels/document.xml.rels", doc_rels.to_string()),
+        ("word/styles.xml", STYLES_XML.to_string()),
+        ("word/numbering.xml", NUMBERING_XML.to_string()),
+        ("word/document.xml", construir_xml(medida_membrete.map(|(_, cy)| cy))),
+    ];
+
+    for (nombre, contenido) in entradas {
+        zip.start_file(nombre, opciones)
+            .map_err(|e| format!("No se pudo agregar {nombre} al documento Word: {e}"))?;
+        zip.write_all(contenido.as_bytes())
+            .map_err(|e| format!("No se pudo escribir {nombre} en el documento Word: {e}"))?;
+    }
+
+    if let (Some(m), Some((cx, cy))) = (membrete, medida_membrete) {
+        let header_xml = construir_header_xml(cx, cy);
+        for (nombre, bytes) in [
+            ("word/_rels/header1.xml.rels", HEADER_RELS_XML.as_bytes()),
+            ("word/header1.xml", header_xml.as_bytes()),
+            ("word/media/membrete.png", m.png.as_slice()),
+        ] {
+            zip.start_file(nombre, opciones)
+                .map_err(|e| format!("No se pudo agregar {nombre} al documento Word: {e}"))?;
+            zip.write_all(bytes)
+                .map_err(|e| format!("No se pudo escribir {nombre} en el documento Word: {e}"))?;
+        }
+    }
+
+    zip.finish()
+        .map_err(|e| format!("No se pudo cerrar el documento Word: {e}"))?;
+    Ok(())
 }
 
 fn margen_superior_con_membrete_twips(alto_emu: i64) -> i64 {
@@ -314,23 +586,7 @@ fn construir_document_xml(
     let lugar = valor_o_respaldo(&datos.lugar, "");
     let domicilio = datos.fiscal.en_mayusculas().en_linea();
 
-    let fecha_linea = match (lugar.is_empty(), datos.fecha) {
-        (false, Some(f)) => format!(
-            "{}; a {:02} de {} de {}",
-            capitalizar_frase(lugar),
-            f.day(),
-            nombre_mes(f.month()),
-            f.year()
-        ),
-        (true, Some(f)) => format!(
-            "{:02} de {} de {}",
-            f.day(),
-            nombre_mes(f.month()),
-            f.year()
-        ),
-        (false, None) => capitalizar_frase(lugar),
-        (true, None) => String::new(),
-    };
+    let fecha_linea = formatear_fecha_escrito(lugar, datos.fecha);
 
     let del_linea = if delegacion.is_empty() {
         "Delegación Estatal".to_string()
@@ -351,18 +607,9 @@ fn construir_document_xml(
     );
 
     let mut xml = String::with_capacity(4096);
-    xml.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
-    if alto_membrete_emu.is_some() {
-        xml.push_str(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>"#);
-    } else {
-        xml.push_str(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#);
-    }
+    xml.push_str(inicio_documento_xml(alto_membrete_emu.is_some()));
 
-    let esp = if alto_membrete_emu.is_some() {
-        ESPACIADO_COMPACTO
-    } else {
-        ESPACIADO_NORMAL
-    };
+    let esp = espaciado_para(alto_membrete_emu);
 
     if !fecha_linea.is_empty() {
         parrafo(&mut xml, &fecha_linea, "right", false, esp.fecha, esp.linea, Cierre::Ninguno);
@@ -403,33 +650,9 @@ fn construir_document_xml(
     );
     parrafo(&mut xml, "Saludos.", "left", false, esp.saludos, esp.linea, Cierre::Seguir);
 
-    // Espacio para firma autógrafa.
-    parrafo_vacio(&mut xml, esp.firma_vacio, Cierre::Seguir);
-    parrafo(
-        &mut xml,
-        "___________________________________",
-        "center",
-        true,
-        esp.linea_firma,
-        esp.linea,
-        Cierre::Seguir,
-    );
-    parrafo(&mut xml, representante, "center", true, 0, esp.linea, Cierre::Seguir);
-    parrafo(&mut xml, "Apoderado legal de la empresa", "center", true, 0, esp.linea, Cierre::Seguir);
-    parrafo(&mut xml, razon, "center", true, 0, esp.linea, Cierre::Ultimo);
+    escribir_bloque_firma(&mut xml, representante, razon, esp);
 
-    // Hoja carta (8.5 x 11 in) con margen superior amplio para el membrete del cliente.
-    if let Some(alto_emu) = alto_membrete_emu {
-        let top = margen_superior_con_membrete_twips(alto_emu);
-        xml.push_str(&format!(
-            r#"<w:sectPr><w:headerReference w:type="default" r:id="rId3"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="{top}" w:right="1440" w:bottom="850" w:left="1440" w:header="{HEADER_TWIPS_CON_MEMBRETE}" w:footer="720" w:gutter="0"/></w:sectPr>"#
-        ));
-    } else {
-        xml.push_str(
-            r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1800" w:right="1440" w:bottom="850" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
-        );
-    }
-    xml.push_str("</w:body></w:document>");
+    xml.push_str(&fin_documento_xml(alto_membrete_emu));
     xml
 }
 
@@ -441,54 +664,9 @@ pub fn exportar(
     meta: &ReporteFinalHeaderMeta,
     membrete: Option<&MembreteListo>,
 ) -> Result<(), String> {
-    let file = File::create(ruta).map_err(|e| format!("No se pudo crear el escrito Word: {e}"))?;
-    let mut zip = ZipWriter::new(file);
-    let opciones = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
-    let (content_types, doc_rels, medida_membrete) = match membrete {
-        Some(m) => {
-            let (cx, cy) = membrete::medidas_emu(m.ancho, m.alto);
-            (CONTENT_TYPES_CON_MEMBRETE_XML, DOCUMENT_RELS_CON_MEMBRETE_XML, Some((cx, cy)))
-        }
-        None => (CONTENT_TYPES_XML, DOCUMENT_RELS_XML, None),
-    };
-
-    let entradas: [(&str, String); 6] = [
-        ("[Content_Types].xml", content_types.to_string()),
-        ("_rels/.rels", ROOT_RELS_XML.to_string()),
-        ("word/_rels/document.xml.rels", doc_rels.to_string()),
-        ("word/styles.xml", STYLES_XML.to_string()),
-        ("word/numbering.xml", NUMBERING_XML.to_string()),
-        (
-            "word/document.xml",
-            construir_document_xml(datos, meta, medida_membrete.map(|(_, cy)| cy)),
-        ),
-    ];
-
-    for (nombre, contenido) in entradas {
-        zip.start_file(nombre, opciones)
-            .map_err(|e| format!("No se pudo agregar {nombre} al documento Word: {e}"))?;
-        zip.write_all(contenido.as_bytes())
-            .map_err(|e| format!("No se pudo escribir {nombre} en el documento Word: {e}"))?;
-    }
-
-    if let (Some(m), Some((cx, cy))) = (membrete, medida_membrete) {
-        let header_xml = construir_header_xml(cx, cy);
-        for (nombre, bytes) in [
-            ("word/_rels/header1.xml.rels", HEADER_RELS_XML.as_bytes()),
-            ("word/header1.xml", header_xml.as_bytes()),
-            ("word/media/membrete.png", m.png.as_slice()),
-        ] {
-            zip.start_file(nombre, opciones)
-                .map_err(|e| format!("No se pudo agregar {nombre} al documento Word: {e}"))?;
-            zip.write_all(bytes)
-                .map_err(|e| format!("No se pudo escribir {nombre} en el documento Word: {e}"))?;
-        }
-    }
-
-    zip.finish()
-        .map_err(|e| format!("No se pudo cerrar el documento Word: {e}"))?;
-    Ok(())
+    empaquetar_docx(ruta, membrete, |alto_emu| {
+        construir_document_xml(datos, meta, alto_emu)
+    })
 }
 
 #[cfg(test)]

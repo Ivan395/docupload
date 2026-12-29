@@ -1,25 +1,26 @@
 [package]
 name = "docu_ffacd"
-version = "0.6.26"
+version = "0.6.27"
 edition = "2024"
 authors = ["Firma Fiscal ACD <soporte@firmafiscalacd.com>"]
 description = "DocuUpload - Procesamiento concurrente y validación de nóminas CFDI (SAT SOAP) y cédulas SUA IMSS"
 license = "MIT OR Apache-2.0"
-readme = "README.md"
 repository = "https://github.com/Ivan395/docupload"
 keywords = ["sat", "cfdi", "sua", "imss", "nominas"]
 categories = ["office-software", "gui"]
 
 [workspace]
-members = [".", "crates/docu_local"]
+members = [".", "crates/docu_local", "crates/rapidocr-core"]
 
 [dependencies]
 # Capa local nueva: SQLite cifrado, bóveda, llaves, logs cifrados y sincronización con el servidor central
 docu_local = { path = "crates/docu_local" }
+# Motor de OCR para PDF escaneados (etapa A)
+rapidocr-core = { path = "crates/rapidocr-core", default-features = false, features = ["webgpu"] }
 # Aritmética decimal exacta para el prorrateo de cuotas IMSS (redondeo igual a ROUND(numeric, 2) de PostgreSQL)
 rust_decimal = "1.43"
 # Lectura de Excel (.xlsx) para importar asignaciones de obra desde la plantilla del analista
-calamine = "0.40"
+calamine = "0.41"
 slint = "1.19.1"
 chrono = "0.4"
 fancy-regex = "0.22"
@@ -71,7 +72,7 @@ winres = "0.1"
 name = "DocUpload"
 identifier = "com.docuffacd.docupload"
 icon = ["ui/assets/app_icon.png", "ui/assets/app_icon_256.png", "ui/assets/app_icon.ico", "ui/assets/app_icon.icns"]
-version = "0.6.26"
+version = "0.6.27"
 copyright = "Copyright © 2026 Firma Fiscal ACD. Todos los derechos reservados."
 category = "Business"
 short_description = "DocUpload Fiscal & Nóminas"
@@ -111,3 +112,13 @@ assets = [
 ]
 
 
+
+# Los ejecutables publicados no llevan nombres internos de funciones ni información de depuración.
+[profile.release]
+strip = "symbols"
+
+# El tratamiento de imagen del OCR sin optimizar tarda unas 10 veces más en las compilaciones de prueba.
+[profile.dev.package.rapidocr-core]
+opt-level = 3
+[profile.dev.package.imageproc]
+opt-level = 3

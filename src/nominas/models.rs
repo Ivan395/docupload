@@ -1,6 +1,7 @@
 use chrono::NaiveDate;
 use log::{debug, warn};
-use crate::nominas::utils::{get_vacation_days, years_between};
+use rust_decimal::prelude::ToPrimitive;
+use crate::integracion;
 
 #[derive(Debug, Default, Clone)]
 pub struct Percepcion {
@@ -224,12 +225,9 @@ impl Employee {
             self.salariodiariocalculado = Some(sd_calculado);
 
             if let (Some(inicio), Some(fin)) = (self.fechainiciorellaboral, self.nomina.fechafinalpago) {
-                let antiguedad = years_between(inicio, fin);
-                let vacation_days = get_vacation_days(antiguedad);
-
-                let aguinaldo = 15.0 / 365.0;
-                let prima_vacacional = (vacation_days * 0.25) / 365.0;
-                let factor_integracion = aguinaldo + prima_vacacional + 1.0;
+                let factor_integracion = integracion::factor_integracion(inicio, fin)
+                    .to_f64()
+                    .unwrap_or(1.0);
 
                 let sdi = (sd_calculado * factor_integracion * 100.0).round() / 100.0;
                 self.salariodiariointegradocalculado = Some(sdi);
@@ -247,5 +245,35 @@ impl Employee {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calcula_sdi_con_factor_por_anio_en_curso_y_no_inventa_inicio() {
+        let mut emp = Employee {
+            nombre: Some("TRABAJADOR PRUEBA".to_string()),
+            fechainiciorellaboral: NaiveDate::from_ymd_opt(2024, 5, 1),
+            ..Default::default()
+        };
+        emp.nomina.numdiaspagados = Some(7.0);
+        emp.nomina.fechafinalpago = NaiveDate::from_ymd_opt(2025, 5, 1);
+        emp.nomina.percepciones = vec![
+            Percepcion { concepto: "SUELDO".to_string(), importe: 1672.80 },
+            Percepcion { concepto: "SEPTIMO_DIA".to_string(), importe: 278.80 },
+        ];
+        emp.calculate_salaries();
+        assert_eq!(emp.salariodiariocalculado, Some(278.80));
+        assert_eq!(emp.salariodiariointegradocalculado, Some(292.93));
+
+        // Sin fecha de inicio no se inventa SDI integrado
+        let mut sin_inicio = emp.clone();
+        sin_inicio.fechainiciorellaboral = None;
+        sin_inicio.salariodiariointegradocalculado = None;
+        sin_inicio.calculate_salaries();
+        assert_eq!(sin_inicio.salariodiariointegradocalculado, None);
     }
 }

@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{Datelike, NaiveDate};
@@ -30,7 +31,10 @@ use crate::db::DbPool;
 use crate::file_dialog::{self, DialogResult, FiltroArchivo};
 use crate::form_errors::{self, ErroresFormulario};
 use crate::nominas_view_logic::fmt_money;
+use crate::ocr::AvanceOcr;
 use crate::operacion_ui::ejecutar_con_avance;
+
+static CANCELAR_CORP02_OCR: AtomicBool = AtomicBool::new(false);
 use crate::papel_trabajo::{self, FACTOR_INTEGRACION_MINIMO};
 use crate::papel_trabajo_view_logic::{
     parsear_factor_integracion, parsear_sdi_por_persona, parsear_sdi_propuesto,
@@ -61,6 +65,7 @@ struct Corp02SessionState {
     periodo: Option<(NaiveDate, NaiveDate)>,
     curp: String,
     fiscal_propuesto: Domicilio,
+    lugar_propuesto: String,
     centro_propuesto: Domicilio,
     obras: Vec<ObraUbicacion>,
     cuotas: Vec<CuotaMes>,
@@ -68,6 +73,8 @@ struct Corp02SessionState {
     trabajadores_auto: u32,
     base_omitida: Option<f64>,
     sdi_nota: String,
+    prefijo_folio: String,
+    fecha_solicitud: Option<NaiveDate>,
     despacho_contacto: DespachoContacto,
 }
 
@@ -86,6 +93,8 @@ struct DatosAperturaDb {
     trabajadores_auto: u32,
     base_omitida: Option<f64>,
     sdi_nota: String,
+    prefijo_folio: String,
+    fecha_solicitud: Option<NaiveDate>,
     reg_guardado: Option<Corp02RegistroGuardado>,
     rev_guardado: Option<Corp02RevisionGuardada>,
     despacho_guardado: Option<DespachoContacto>,
@@ -121,6 +130,27 @@ pub(crate) fn domicilio_si_difiere(actual: &Domicilio, propuesta: &Domicilio) ->
     }
 }
 
+/// Devuelve teléfono y correo solo si difieren del contacto general del despacho;
+/// si coinciden (recortados y sin importar mayúsculas), devuelve cadenas vacías.
+pub(crate) fn contacto_si_difiere(
+    telefono: &str,
+    correo: &str,
+    despacho: &DespachoContacto,
+) -> (String, String) {
+    let dif = |valor: &str, base: &str| {
+        let v = valor.trim();
+        if v.eq_ignore_ascii_case(base.trim()) {
+            String::new()
+        } else {
+            v.to_string()
+        }
+    };
+    (
+        dif(telefono, &despacho.telefono),
+        dif(correo, &despacho.correo),
+    )
+}
+
 fn fmt_dec(v: Decimal) -> String {
     fmt_money(v.to_f64().unwrap_or(0.0))
 }
@@ -150,13 +180,7 @@ pub(crate) fn formatear_fecha_dmy(fecha: Option<NaiveDate>) -> String {
 }
 
 pub(crate) fn parsear_fecha_dmy(texto: &str) -> Option<NaiveDate> {
-    let t = texto.trim();
-    if t.is_empty() {
-        return None;
-    }
-    NaiveDate::parse_from_str(t, "%d/%m/%Y")
-        .ok()
-        .or_else(|| NaiveDate::parse_from_str(t, "%Y-%m-%d").ok())
+    crate::db::revisiones::parse_date_opt(texto)
 }
 
 pub(crate) fn limpiar_folio_archivo(folio: &str) -> String {
@@ -235,6 +259,31 @@ fn construir_filas_meses(cuotas: &[CuotaMes]) -> Vec<Corp02MesFila> {
     filas
 }
 
+/// Si `valor` (recortado) coincide con el catálogo (sin importar mayúsculas), devuelve vacío
+/// para que solo se guarde lo que difiere.
+pub(crate) fn solo_si_difiere(valor: &str, catalogo: &str) -> String {
+    let v = valor.trim();
+    if v.eq_ignore_ascii_case(catalogo.trim()) {
+        String::new()
+    } else {
+        v.to_string()
+    }
+}
+
+/// Lugar que se propone en los tres formatos CORP: «SUBDELEGACIÓN, ENTIDAD».
+pub(crate) fn lugar_por_defecto(subdelegacion: &str, entidad: &str) -> String {
+    let mut partes = Vec::new();
+    let s = subdelegacion.trim();
+    let e = entidad.trim();
+    if !s.is_empty() {
+        partes.push(s.to_uppercase());
+    }
+    if !e.is_empty() && !e.eq_ignore_ascii_case(s) {
+        partes.push(e.to_uppercase());
+    }
+    partes.join(", ")
+}
+
 /// Arma los datos iniciales del formulario priorizando lo guardado localmente y cayendo al catálogo.
 fn armar_datos_iniciales(
     meta: &ReporteFinalHeaderMeta,
@@ -286,7 +335,8 @@ fn armar_datos_iniciales(
         representante: meta.representante_legal.trim().to_string(),
         lugar: reg_guardado
             .map(|g| g.lugar.trim().to_string())
-            .unwrap_or_default(),
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| lugar_por_defecto(&meta.subdelegacion, rp_entidad)),
         fecha: rev_guardado.and_then(|g| g.fecha).or(Some(hoy)),
     }
 }
@@ -411,16 +461,23 @@ fn publicar_paso1_ui(win: &MainWindow, st: &Corp02SessionState, reset_omitidos: 
     }
     d.set_corp02_sdi_nota(st.sdi_nota.as_str().into());
 
-    let avisos: Vec<SharedString> = cuotas_diferencias::avisos(
+    let datos_avisos = DatosCorp02 {
+        rfc: st.meta.rfc.trim().to_string(),
+        folio: st.meta.revision_folio.trim().to_string(),
+        ..Default::default()
+    };
+    let mut lista_avisos = datos_avisos.avisos(
+        &st.prefijo_folio,
+        st.fecha_solicitud.map(|f| f.year()),
+    );
+    lista_avisos.extend(cuotas_diferencias::avisos(
         &st.cuotas,
         &st.meta.rfc,
         &st.meta.rp_registro,
         st.periodo,
         st.base_omitida,
-    )
-    .into_iter()
-    .map(Into::into)
-    .collect();
+    ));
+    let avisos: Vec<SharedString> = lista_avisos.into_iter().map(Into::into).collect();
     d.set_corp02_avisos(ModelRc::new(VecModel::from(avisos)));
 
     let omitidos: Vec<SharedString> = st
@@ -485,28 +542,41 @@ fn recordar_en(
     datos: &DatosCorp02,
     hoy: NaiveDate,
 ) {
-    if let Some(rp) = st.id_registro_patronal {
-        let reg = Corp02RegistroGuardado {
-            fiscal: domicilio_si_difiere(&datos.fiscal, &st.fiscal_propuesto),
-            telefono: datos.telefono.trim().to_string(),
-            correo: datos.correo.trim().to_string(),
-            lugar: datos.lugar.trim().to_string(),
-        };
-        if let Err(e) = corp02_datos::guardar_registro(client, rp, &reg) {
-            log::warn!("CORP-02: no se pudo recordar datos del registro patronal: {e}");
-        }
-    }
     // Si aún no hay contacto del despacho guardado, se recuerda el primero que se capture.
+    let mut despacho_efectivo = match corp02_datos::leer_despacho_contacto(client) {
+        Ok(Some(c)) => c.recortado(),
+        Ok(None) => DespachoContacto::default(),
+        Err(e) => {
+            log::warn!("CORP-02: no se pudo leer el contacto del despacho: {e}");
+            st.despacho_contacto.recortado()
+        }
+    };
     let capturado = DespachoContacto {
         telefono: datos.telefono.trim().to_string(),
         correo: datos.correo.trim().to_string(),
     };
-    if !capturado.esta_vacio() {
-        let actual = corp02_datos::leer_despacho_contacto(client).ok().flatten();
-        if actual.map(|c| c.esta_vacio()).unwrap_or(true) {
-            if let Err(e) = corp02_datos::guardar_despacho_contacto(client, &capturado) {
+    if !capturado.esta_vacio() && despacho_efectivo.esta_vacio() {
+        match corp02_datos::guardar_despacho_contacto(client, &capturado) {
+            Ok(()) => despacho_efectivo = capturado,
+            Err(e) => {
                 log::warn!("CORP-02: no se pudo recordar el contacto del despacho: {e}");
             }
+        }
+    }
+    if let Some(rp) = st.id_registro_patronal {
+        let (telefono, correo) = contacto_si_difiere(
+            &datos.telefono,
+            &datos.correo,
+            &despacho_efectivo,
+        );
+        let reg = Corp02RegistroGuardado {
+            fiscal: domicilio_si_difiere(&datos.fiscal, &st.fiscal_propuesto),
+            telefono,
+            correo,
+            lugar: solo_si_difiere(&datos.lugar, &st.lugar_propuesto),
+        };
+        if let Err(e) = corp02_datos::guardar_registro(client, rp, &reg) {
+            log::warn!("CORP-02: no se pudo recordar datos del registro patronal: {e}");
         }
     }
     if let Some(rev) = st.id_revision {
@@ -540,43 +610,85 @@ fn leer_y_publicar_pdfs<F>(win: &MainWindow, pool: &Option<Arc<DbPool>>, sess: &
 where
     F: FnOnce() -> (Vec<PathBuf>, Vec<(String, String)>) + Send + 'static,
 {
+    {
+        let d = win.global::<AppData>();
+        if d.get_corp02_leyendo_pdfs() {
+            return;
+        }
+        CANCELAR_CORP02_OCR.store(false, Ordering::Relaxed);
+        d.set_corp02_leyendo_pdfs(true);
+        d.set_corp02_ocr_descargando(false);
+        d.set_corp02_progreso_texto("Buscando los resúmenes de diferencias en los PDF…".into());
+        d.set_corp02_progreso_fraccion(-1.0);
+    }
+
+    let ui_weak = win.as_weak();
+    let ui_avance = win.as_weak();
     let sess_w = sess.clone();
     let pool_w = pool.clone();
-    ejecutar_con_avance(
-        win,
-        "Leyendo diferencias del SUA",
-        "Buscando los resúmenes de diferencias en los PDF…",
-        move || -> Result<cuotas_diferencias::Lectura, String> {
+    let lanzado = std::thread::Builder::new()
+        .name("corp02-leer-pdfs".into())
+        .spawn(move || {
             let (rutas, avisos) = buscar();
-            let mut lectura = cuotas_diferencias::leer_archivos(&rutas);
+            let avance_ocr = |av: AvanceOcr| {
+                let ui_c = ui_avance.clone();
+                let descargando = matches!(av, AvanceOcr::Descargando { .. });
+                let msg = av.mensaje();
+                let frac = av.fraccion();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_c.upgrade() {
+                        let d = ui.global::<AppData>();
+                        d.set_corp02_ocr_descargando(descargando);
+                        d.set_corp02_progreso_texto(msg.into());
+                        d.set_corp02_progreso_fraccion(frac);
+                    }
+                });
+            };
+            let mut lectura =
+                cuotas_diferencias::leer_archivos_con(&rutas, &avance_ocr, &CANCELAR_CORP02_OCR);
             lectura.omitidos.extend(avisos);
-            Ok(lectura)
-        },
-        move |win, resultado| match resultado {
-            Ok(lectura) => {
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(win) = ui_weak.upgrade() else { return };
+                {
+                    let d = win.global::<AppData>();
+                    d.set_corp02_leyendo_pdfs(false);
+                    d.set_corp02_ocr_descargando(false);
+                    d.set_corp02_progreso_fraccion(-1.0);
+                }
                 let n = lectura.meses.len();
+                let esc = lectura.escaneados;
                 let Ok(mut st) = sess_w.lock() else { return };
                 st.omitidos = lectura.omitidos;
                 if n > 0 {
                     st.cuotas = lectura.meses;
                     // Quita el aviso «Faltan las diferencias pagadas» de un intento anterior.
-                    form_errors::limpiar(win);
-                    recordar(&pool_w, &st, &leer_datos_de_ui(win, &st));
+                    form_errors::limpiar(&win);
+                    recordar(&pool_w, &st, &leer_datos_de_ui(&win, &st));
                 }
-                publicar_paso1_ui(win, &st, true);
-                let mensaje = match n {
+                publicar_paso1_ui(&win, &st, true);
+                let mut mensaje = match n {
                     0 => "No se encontró ningún «Resumen de diferencias» del SUA en lo que elegiste.".to_string(),
                     1 => "Se cargó 1 mes de diferencias.".to_string(),
                     _ => format!("Se cargaron {n} meses de diferencias."),
                 };
-                crate::show_toast_message(win, &mensaje);
-            }
-            Err(e) => {
-                log::error!("CORP-02: error leyendo PDFs: {e}");
-                form_errors::mostrar_error_general(win, "No se pudieron leer los PDF", &e);
-            }
-        },
-    );
+                if esc > 0 {
+                    let aviso_esc = if esc == 1 {
+                        "1 archivo se leyó de un escaneo".to_string()
+                    } else {
+                        format!("{esc} archivos se leyeron de un escaneo")
+                    };
+                    mensaje = format!("{mensaje} ({aviso_esc})");
+                }
+                crate::show_toast_message(&win, &mensaje);
+            });
+        });
+    if let Err(e) = lanzado {
+        let d = win.global::<AppData>();
+        d.set_corp02_leyendo_pdfs(false);
+        d.set_corp02_ocr_descargando(false);
+        d.set_corp02_progreso_fraccion(-1.0);
+        form_errors::mostrar_error_general(win, "No se pudieron leer los PDF", &e.to_string());
+    }
 }
 
 /// Falta algo que no se corrige en este formato: dice qué y dónde. Devuelve `true` si se puede continuar.
@@ -597,6 +709,16 @@ fn catalogo_completo(win: &MainWindow, datos: &DatosCorp02) -> bool {
 pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPool>>) {
     let session = Arc::new(Mutex::new(Corp02SessionState::default()));
     let app_logic = main_window.global::<AppLogic>();
+
+    // Cancelar lectura/descarga OCR en curso dentro del modal CORP-02
+    let ui_weak_cancel = main_window.as_weak();
+    app_logic.on_corp02_cancelar_lectura(move || {
+        CANCELAR_CORP02_OCR.store(true, Ordering::Relaxed);
+        if let Some(win) = ui_weak_cancel.upgrade() {
+            win.global::<AppData>()
+                .set_corp02_progreso_texto("Cancelando lectura del escaneado…".into());
+        }
+    });
 
     // Abrir modal
     let ui_weak_open = main_window.as_weak();
@@ -630,7 +752,9 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     .query_opt(
                         "SELECT r.id_registro_patronal, COALESCE(rp.domicilio, ''), \
                          COALESCE(rp.codigo_postal, ''), COALESCE(rp.entidad, ''), \
-                         COALESCE(c.curp, ''), rp.id_cliente \
+                         COALESCE(c.curp, ''), rp.id_cliente, \
+                         COALESCE(rp.codigo_delegacion, ''), COALESCE(rp.codigo_subdelegacion, ''), \
+                         r.fecha_aprobacion_imss, r.fecha_entrega_imss \
                          FROM revisiones r \
                          LEFT JOIN registros_patronales rp ON rp.id = r.id_registro_patronal \
                          LEFT JOIN clientes c ON c.id = rp.id_cliente \
@@ -639,7 +763,18 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     )
                     .map_err(|e| crate::db::schema::format_pg_error(&e))?;
 
-                let (id_registro_patronal, rp_domicilio, rp_cp, rp_entidad, curp, id_cliente) = match fila_cat {
+                let (
+                    id_registro_patronal,
+                    rp_domicilio,
+                    rp_cp,
+                    rp_entidad,
+                    curp,
+                    id_cliente,
+                    cod_del,
+                    cod_sub,
+                    fecha_aprobacion_imss,
+                    fecha_entrega_imss,
+                ) = match fila_cat {
                     Some(f) => (
                         f.get::<_, Option<Uuid>>(0),
                         f.get::<_, String>(1),
@@ -647,9 +782,26 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         f.get::<_, String>(3),
                         f.get::<_, String>(4),
                         f.get::<_, Option<Uuid>>(5),
+                        f.get::<_, String>(6),
+                        f.get::<_, String>(7),
+                        f.get::<_, Option<NaiveDate>>(8),
+                        f.get::<_, Option<NaiveDate>>(9),
                     ),
-                    None => (None, String::new(), String::new(), String::new(), String::new(), None),
+                    None => (
+                        None,
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        None,
+                        String::new(),
+                        String::new(),
+                        None,
+                        None,
+                    ),
                 };
+                let prefijo_folio = crate::corp01::prefijo_folio(&cod_del, &cod_sub);
+                let fecha_solicitud = fecha_aprobacion_imss.or(fecha_entrega_imss);
 
                 let tiene_membrete = match id_cliente {
                     Some(id) => match crate::membrete::existe(id) {
@@ -770,6 +922,8 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     trabajadores_auto,
                     base_omitida,
                     sdi_nota,
+                    prefijo_folio,
+                    fecha_solicitud,
                     reg_guardado,
                     rev_guardado,
                     despacho_guardado,
@@ -822,6 +976,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
 
                     let fiscal_prop = propuesta_fiscal(&datos_db.rp_domicilio, &datos_db.rp_cp, &datos_db.rp_entidad);
                     let centro_prop = propuesta_centro(primera_ubi);
+                    let lugar_prop = lugar_por_defecto(&datos_db.meta.subdelegacion, &datos_db.rp_entidad);
 
                     let Ok(mut st) = sess.lock() else { return };
                     st.id_revision = Some(datos_db.id_revision);
@@ -831,6 +986,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     st.periodo = datos_db.periodo;
                     st.curp = datos_db.curp;
                     st.fiscal_propuesto = fiscal_prop;
+                    st.lugar_propuesto = lugar_prop;
                     st.centro_propuesto = centro_prop;
                     st.obras = datos_db.obras;
                     st.cuotas = cuotas_init;
@@ -838,6 +994,8 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     st.trabajadores_auto = datos_db.trabajadores_auto;
                     st.base_omitida = datos_db.base_omitida;
                     st.sdi_nota = datos_db.sdi_nota;
+                    st.prefijo_folio = datos_db.prefijo_folio;
+                    st.fecha_solicitud = datos_db.fecha_solicitud;
                     st.despacho_contacto = despacho_actual.clone();
 
                     form_errors::limpiar(win);
@@ -1075,22 +1233,34 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
             &win,
             "Generando CUOTAS y CORP-02",
             "Construyendo libro de Excel con fórmulas enlazadas…",
-            move || -> Result<PathBuf, String> {
-                corp02_excel::exportar(&out_file, &datos, &meta, &meses, base_omitida)?;
-                Ok(out_file)
+            move || -> Result<(PathBuf, Vec<String>), String> {
+                let avisos = corp02_excel::exportar_con_avisos(
+                    &out_file,
+                    &datos,
+                    &meta,
+                    &meses,
+                    base_omitida,
+                )?;
+                Ok((out_file, avisos))
             },
             move |win, resultado| match resultado {
-                Ok(out_file) => match temporales::guardar_como(
+                Ok((out_file, avisos)) => match temporales::guardar_como(
                     &out_file,
                     "Guardar CUOTAS y CORP-02",
                     temporales::FILTRO_EXCEL,
                 ) {
                     Ok(Some(destino)) => {
                         let _ = std::fs::remove_file(&out_file);
-                        crate::show_toast_message(
-                            win,
-                            &format!("Excel guardado: {}", destino.display()),
-                        );
+                        let msg = if avisos.is_empty() {
+                            format!("Excel guardado: {}", destino.display())
+                        } else {
+                            format!(
+                                "Excel guardado: {}. Revisa campos recortados: {}.",
+                                destino.display(),
+                                avisos.join("; ")
+                            )
+                        };
+                        crate::show_toast_message(win, &msg);
                         if let Some(carpeta) = destino.parent() {
                             crate::open_folder_in_os(carpeta);
                         }
@@ -1374,6 +1544,7 @@ mod tests {
             id_registro_patronal: Some(id_rp),
             meta: meta.clone(),
             fiscal_propuesto: fiscal_cat.clone(),
+            lugar_propuesto: lugar_por_defecto(&meta.subdelegacion, "COAHUILA"),
             centro_propuesto: centro_cat.clone(),
             trabajadores_auto: 3,
             ..Default::default()
@@ -1397,6 +1568,8 @@ mod tests {
         let reg1 = corp02_datos::leer_registro(&mut c, id_rp).unwrap().unwrap();
         let rev1 = corp02_datos::leer_revision(&mut c, id_rev).unwrap().unwrap();
         assert_eq!(reg1.fiscal, Domicilio::default());
+        assert!(!sin_editar.lugar.is_empty(), "el lugar se propone solo");
+        assert_eq!(reg1.lugar, "", "el lugar propuesto no se guarda");
         assert_eq!(rev1.centro, Domicilio::default());
 
         // Al cambiar el catálogo después, el cambio se ve inmediatamente.
@@ -1419,6 +1592,7 @@ mod tests {
         // 2) Editado manualmente: sí se conserva aunque cambie el catálogo.
         let mut editado = sin_editar;
         editado.fiscal.num_ext = "10 BIS".into();
+        editado.lugar = "RAMOS ARIZPE, COAHUILA".into();
         editado.centro.colonia = "COLONIA EDITADA".into();
         recordar_en(&mut c, &st, &editado, hoy);
         let reg2 = corp02_datos::leer_registro(&mut c, id_rp).unwrap().unwrap();
@@ -1440,6 +1614,70 @@ mod tests {
             Some(&rev2),
         );
         assert_eq!(con_editado.fiscal.num_ext, "10 BIS");
+        assert_eq!(con_editado.lugar, "RAMOS ARIZPE, COAHUILA");
         assert_eq!(con_editado.centro.colonia, "COLONIA EDITADA");
+    }
+
+    #[test]
+    fn recordar_contacto_solo_si_difiere_del_despacho() {
+        let mut c = crate::db::local::pruebas::conectar();
+        let (rp1, rp2) = (Uuid::now_v7(), Uuid::now_v7());
+        let hoy = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+
+        let base_st = |id_rp: Uuid| Corp02SessionState {
+            id_registro_patronal: Some(id_rp),
+            ..Default::default()
+        };
+
+        // 1) Primera captura sin contacto general: guarda el del despacho y deja el registro vacío.
+        let d1 = DatosCorp02 {
+            telefono: "8441000001".into(),
+            correo: "despacho@prueba.example".into(),
+            ..Default::default()
+        };
+        recordar_en(&mut c, &base_st(rp1), &d1, hoy);
+        let desp1 = corp02_datos::leer_despacho_contacto(&mut c).unwrap().unwrap();
+        assert_eq!(desp1.telefono, "8441000001");
+        assert_eq!(desp1.correo, "despacho@prueba.example");
+        let reg1 = corp02_datos::leer_registro(&mut c, rp1).unwrap().unwrap();
+        assert_eq!(reg1.telefono, "");
+        assert_eq!(reg1.correo, "");
+
+        // 2) Segundo registro con teléfono propio y correo general (distintas mayúsculas):
+        //    solo guarda el teléfono.
+        let d2 = DatosCorp02 {
+            telefono: "8448880002".into(),
+            correo: "DESPACHO@PRUEBA.EXAMPLE".into(),
+            ..Default::default()
+        };
+        recordar_en(&mut c, &base_st(rp2), &d2, hoy);
+        let reg2 = corp02_datos::leer_registro(&mut c, rp2).unwrap().unwrap();
+        assert_eq!(reg2.telefono, "8448880002");
+        assert_eq!(reg2.correo, "");
+
+        // 3) Al actualizar el contacto del despacho, rp1 hereda ambos valores y
+        //    rp2 conserva su teléfono propio con el nuevo correo general.
+        let desp_nuevo = DespachoContacto {
+            telefono: "8442000002".into(),
+            correo: "nuevo@prueba.example".into(),
+        };
+        corp02_datos::guardar_despacho_contacto(&mut c, &desp_nuevo).unwrap();
+        let res1 = corp02_datos::resolver_contacto(Some(&reg1), Some(&desp_nuevo), &[]);
+        assert_eq!(res1.telefono, "8442000002");
+        assert_eq!(res1.correo, "nuevo@prueba.example");
+        let res2 = corp02_datos::resolver_contacto(Some(&reg2), Some(&desp_nuevo), &[]);
+        assert_eq!(res2.telefono, "8448880002");
+        assert_eq!(res2.correo, "nuevo@prueba.example");
+
+        // 4) Si rp2 vuelve a coincidir con el contacto general actual, se limpia a vacío.
+        let d2_gen = DatosCorp02 {
+            telefono: " 8442000002 ".into(),
+            correo: "nuevo@prueba.example".into(),
+            ..Default::default()
+        };
+        recordar_en(&mut c, &base_st(rp2), &d2_gen, hoy);
+        let reg2_limpio = corp02_datos::leer_registro(&mut c, rp2).unwrap().unwrap();
+        assert_eq!(reg2_limpio.telefono, "");
+        assert_eq!(reg2_limpio.correo, "");
     }
 }

@@ -1166,7 +1166,13 @@ mod tests {
         let mut c = capturada.get().expect("conexión tras reemplazar");
         let n: i64 = c.query_one("SELECT 1", &[]).unwrap().get(0);
         assert_eq!(n, 1);
-        assert!(capturada.try_get().is_some());
+        // Una conexión devuelta vuelve al pool en segundo plano: se da un plazo en vez de exigirla al instante.
+        drop(c);
+        let limite = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while capturada.try_get().is_none() {
+            assert!(std::time::Instant::now() < limite, "la conexión devuelta no volvió al pool");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]
