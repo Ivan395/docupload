@@ -89,6 +89,27 @@ impl MotorOcr {
     }
 }
 
+/// Carga la biblioteca de Visual C++ que solo usa el complemento de tarjeta gráfica. ONNX Runtime busca lo que
+/// necesita ese complemento en su carpeta y en la de Windows, no junto al ejecutable, donde la deja el instalador;
+/// ya cargada, Windows la reutiliza. Si falta, el lector sigue con el procesador.
+fn cargar_bibliotecas_vecinas() {
+    #[cfg(windows)]
+    {
+        let Some(ruta) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|c| c.join("msvcp140_atomic_wait.dll")))
+            .filter(|ruta| ruta.is_file())
+        else {
+            return;
+        };
+        match unsafe { libloading::Library::new(&ruta) } {
+            // Se queda cargada mientras viva el proceso.
+            Ok(biblioteca) => std::mem::forget(biblioteca),
+            Err(e) => eprintln!("ocr-trabajador: no se pudo cargar {}: {e}", ruta.display()),
+        }
+    }
+}
+
 fn crear_pipeline(
     carpeta: &Path,
     runtime: &OcrRuntime,
@@ -101,6 +122,7 @@ fn crear_pipeline(
         if let Some(nombre_gpu) = nombre_lib_webgpu() {
             let ruta_gpu = carpeta.join(nombre_gpu);
             if ruta_gpu.is_file() {
+                cargar_bibliotecas_vecinas();
                 match runtime.register_webgpu(&ruta_gpu) {
                     Ok(()) if runtime.has_gpu() => {
                         let mut cfg = PPOCRV6_MEDIUM
