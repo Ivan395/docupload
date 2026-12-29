@@ -230,6 +230,7 @@ fn llenar_datos(w: &MainWindow) {
     a.set_selected_rp_subdelegacion("CIUDAD ACUÑA".into());
     a.set_revisiones_vigentes_count(3);
     a.set_revisiones_prorrogas_count(2);
+    a.set_revisiones_prorrogas_autorizadas(2);
 
     let revs = revisiones_falsas_con_fases();
     a.set_revisiones_list(ModelRc::new(VecModel::from(revs)));
