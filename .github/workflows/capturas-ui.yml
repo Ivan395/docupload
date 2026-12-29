@@ -71,7 +71,10 @@ jobs:
           SLINT_SCALE_FACTOR: ${{ matrix.escala }}
           RUSTFLAGS: -C target-feature=+crt-static
           _CL_: /MT
-        run: cargo test --release --bin docu_ffacd captura_vistas_ui::teclado -- --ignored --nocapture
+        # En dos corridas: Slint solo admite una prueba con ventana por proceso.
+        run: |
+          cargo test --release --bin docu_ffacd captura_vistas_ui::teclado -- --ignored --nocapture
+          cargo test --release --bin docu_ffacd captura_vistas_ui::fecha_se_borra -- --ignored --nocapture
 
       - name: Subir las capturas
         if: always()

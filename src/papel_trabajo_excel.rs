@@ -10,11 +10,12 @@
 //! 4. `G`: cédula oficial G (C.O.P. pagadas), enlazada por mes a `LIQUIDACIONES`.
 //! 5. `R`: cédula oficial R (Determinación de la base de cotización omitida), enlazada a `A` y `G`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use chrono::{Datelike, NaiveDate};
 use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
 use rust_xlsxwriter::{
     utility::column_number_to_name, Color, ExcelDateTime, Format, FormatAlign, FormatBorder,
     Formula, Workbook, Worksheet,
@@ -30,7 +31,7 @@ const FORMATO_NUMERO: &str = "#,##0.00";
 const FORMATO_DIAS: &str = "#,##0.##";
 const FORMATO_ENTERO: &str = "#,##0";
 const FORMATO_FACTOR: &str = "0.00000000";
-const FORMATO_FECHA: &str = "dd/mm/yyyy";
+pub(crate) const FORMATO_FECHA: &str = "dd/mm/yyyy";
 pub(crate) const FORMATO_MES_LIQ: &str = "mmm-yy";
 const FORMATO_MES_G: &str = "mm/yy";
 
@@ -75,12 +76,25 @@ struct RefsCedulaG {
     base_pagada: f64,
 }
 
-/// Exporta el papel de trabajo completo a un archivo `.xlsx` con cinco hojas y fórmulas vivas.
+/// Exporta el papel de trabajo completo a un archivo `.xlsx` con cinco hojas y fórmulas vivas (sin las hojas I, O y Q).
+#[cfg(test)]
 pub fn exportar(
     ruta: &Path,
     meta: &ReporteFinalHeaderMeta,
     periodo: Option<(NaiveDate, NaiveDate)>,
     p: &PapelTrabajo,
+) -> Result<(), String> {
+    exportar_con_ioq(ruta, meta, periodo, p, None)
+}
+
+/// Exporta el papel de trabajo a `.xlsx`; si `ioq` es `Some`, agrega además las hojas `I`, `O`, `Q`
+/// y `Q1`–`Q6` después de `R`, omitiendo la leyenda en `I` u `O` según los hallazgos de la nómina.
+pub fn exportar_con_ioq(
+    ruta: &Path,
+    meta: &ReporteFinalHeaderMeta,
+    periodo: Option<(NaiveDate, NaiveDate)>,
+    p: &PapelTrabajo,
+    ioq: Option<&crate::papel_trabajo_ioq::HallazgosIoq>,
 ) -> Result<(), String> {
     let mut meta_norm = meta.clone();
     meta_norm.delegacion = normalizar_delegacion(&meta.delegacion, &meta.subdelegacion);
@@ -113,11 +127,22 @@ pub fn exportar(
         escribir_hoja_nominas(ws, &meta_norm, &periodo_texto, p, &refs_liq)?
     };
 
+    let mapa_a = mapa_renglones_a(p);
+
     // 3. A
     let total_cedula_a = {
         let ws = workbook.add_worksheet();
         ws.set_name("A").map_err(|e| e.to_string())?;
-        escribir_hoja_a(ws, &meta_norm, periodo_resuelto, ejercicio, &obras_str, &refs_nom)?
+        escribir_hoja_a(
+            ws,
+            &meta_norm,
+            periodo_resuelto,
+            ejercicio,
+            &obras_str,
+            &refs_nom,
+            &mapa_a,
+            &p.etiquetas_a,
+        )?
     };
 
     // 4. G
@@ -137,7 +162,33 @@ pub fn exportar(
             periodo_resuelto,
             ejercicio,
             total_cedula_a,
+            &mapa_a,
+            &p.etiquetas_a,
             &refs_g,
+        )?;
+    }
+
+    // 6.. H, H (2), ... (siempre se incluyen para la muestra por antigüedad)
+    crate::papel_trabajo_h::agregar_hojas_h(
+        &mut workbook,
+        p,
+        &meta_norm,
+        periodo_resuelto,
+        ejercicio,
+        &obras_str,
+    )?;
+
+    // I, O (y continuaciones por año/renglones), Q y Q1–Q6 (solo si la analista activó la casilla)
+    if let Some(hallazgos) = ioq {
+        crate::papel_trabajo_ioq::agregar_hojas_ioq(
+            &mut workbook,
+            &meta_norm,
+            periodo_resuelto,
+            ejercicio,
+            &obras_str,
+            hallazgos,
+            &p.percepciones_no_integradas,
+            &p.etiquetas_a,
         )?;
     }
 
@@ -165,7 +216,7 @@ fn nombre_mes_mayus(mes: u32) -> &'static str {
 }
 
 /// Formatea un NSS de 11 dígitos como `00-00-00-0000-0`; si no tiene 11 dígitos devuelve el original recortado.
-fn formatear_nss(nss: &str) -> String {
+pub(crate) fn formatear_nss(nss: &str) -> String {
     let digitos: String = nss.chars().filter(|c| c.is_ascii_digit()).collect();
     if digitos.len() == 11 {
         format!(
@@ -199,7 +250,7 @@ fn dec_texto(v: f64) -> String {
     }
 }
 
-fn fecha_excel(fecha: NaiveDate) -> Result<ExcelDateTime, String> {
+pub(crate) fn fecha_excel(fecha: NaiveDate) -> Result<ExcelDateTime, String> {
     let anio = u16::try_from(fecha.year()).map_err(|_| format!("Año fuera de rango Excel: {}", fecha.year()))?;
     ExcelDateTime::from_ymd(anio, fecha.month() as u8, fecha.day() as u8).map_err(|e| e.to_string())
 }
@@ -210,7 +261,7 @@ pub(crate) fn fecha_mes_excel(anio: i32, mes: u32) -> Option<ExcelDateTime> {
 }
 
 /// Serial numérico de Excel para una fecha `NaiveDate` (sistema 1900, compatible con Excel y calamine).
-fn serial_excel(fecha: NaiveDate) -> f64 {
+pub(crate) fn serial_excel(fecha: NaiveDate) -> f64 {
     let base = NaiveDate::from_ymd_opt(1899, 12, 30).unwrap();
     (fecha - base).num_days() as f64
 }
@@ -229,7 +280,7 @@ pub(crate) fn escribir_formula_num(
     Ok(())
 }
 
-fn escribir_formula_texto(
+pub(crate) fn escribir_formula_texto(
     ws: &mut Worksheet,
     row: u32,
     col: u16,
@@ -1404,6 +1455,17 @@ fn escribir_hoja_nominas(
 
 // ─── Hoja 3: A (Cédula oficial A) ────────────────────────────────────────────
 
+/// Suma en `Decimal` las percepciones no integradas por renglón de la hoja `A` (17..=46, sin 42).
+fn mapa_renglones_a(p: &PapelTrabajo) -> BTreeMap<u32, Decimal> {
+    let mut mapa = BTreeMap::new();
+    for item in &p.percepciones_no_integradas {
+        if (17..=46).contains(&item.renglon_a) && item.renglon_a != 42 {
+            *mapa.entry(item.renglon_a).or_insert(Decimal::ZERO) += item.importe;
+        }
+    }
+    mapa
+}
+
 fn escribir_hoja_a(
     ws: &mut Worksheet,
     meta: &ReporteFinalHeaderMeta,
@@ -1411,7 +1473,9 @@ fn escribir_hoja_a(
     ejercicio: Option<i32>,
     obras_str: &str,
     refs_nom: &RefsNominas,
-) -> Result<f64, String> {
+    mapa_a: &BTreeMap<u32, Decimal>,
+    etiquetas_a: &BTreeMap<u32, String>,
+) -> Result<Decimal, String> {
     let anchos: [f64; 9] = [44.0, 15.0, 14.0, 14.0, 16.0, 10.0, 10.0, 15.0, 18.0];
     for (c, w) in anchos.iter().enumerate() {
         ws.set_column_width(c as u16, *w).map_err(|e| e.to_string())?;
@@ -1589,12 +1653,15 @@ fn escribir_hoja_a(
     ];
 
     let factor_importe = refs_nom.nomina_integrada - refs_nom.nomina_obra;
-    let total_a = refs_nom.nomina_obra + refs_nom.diferencia_salario + factor_importe;
+    let mut total_a_dec = decimal_desde_f64(refs_nom.nomina_obra)
+        + decimal_desde_f64(refs_nom.diferencia_salario)
+        + decimal_desde_f64(factor_importe);
 
     for (idx, texto) in conceptos.iter().enumerate() {
         let fila = 14 + idx as u32;
         let r1 = fila + 1;
-        ws.write_string_with_format(fila, 0, *texto, &concepto_fmt)
+        let etiqueta = etiquetas_a.get(&r1).map(String::as_str).unwrap_or(*texto);
+        ws.write_string_with_format(fila, 0, etiqueta, &concepto_fmt)
             .map_err(|e| e.to_string())?;
 
         let val_b = match r1 {
@@ -1634,6 +1701,14 @@ fn escribir_hoja_a(
                 )?;
                 factor_importe
             }
+            17..=46 => {
+                let dec = mapa_a.get(&r1).copied().unwrap_or(Decimal::ZERO);
+                total_a_dec += dec;
+                let val = dec.to_f64().unwrap_or(0.0);
+                ws.write_number_with_format(fila, 1, val, &num_fmt)
+                    .map_err(|e| e.to_string())?;
+                val
+            }
             _ => {
                 ws.write_number_with_format(fila, 1, 0.0, &num_fmt)
                     .map_err(|e| e.to_string())?;
@@ -1648,6 +1723,8 @@ fn escribir_hoja_a(
         escribir_formula_num(ws, fila, 7, format!("SUM(B{r1}:G{r1})"), val_b, &num_fmt)?;
         escribir_formula_num(ws, fila, 8, format!("H{r1}"), val_b, &num_fmt)?;
     }
+
+    let total_a = total_a_dec.to_f64().unwrap_or(0.0);
 
     // Fila 47 (0-indexed 46): Total
     ws.write_string_with_format(46, 0, "Total", &tot_lbl)
@@ -1671,7 +1748,7 @@ fn escribir_hoja_a(
     .map_err(|e| e.to_string())?;
 
     configurar_impresion(ws, 12, 13, Some(13))?;
-    Ok(total_a)
+    Ok(total_a_dec)
 }
 
 // ─── Hoja 4: G (Cédula oficial G — C.O.P. Pagadas) ───────────────────────────
@@ -2006,7 +2083,9 @@ fn escribir_hoja_r(
     meta: &ReporteFinalHeaderMeta,
     periodo: Option<(NaiveDate, NaiveDate)>,
     ejercicio: Option<i32>,
-    total_cedula_a: f64,
+    total_cedula_a: Decimal,
+    mapa_a: &BTreeMap<u32, Decimal>,
+    etiquetas_a: &BTreeMap<u32, String>,
     refs_g: &RefsCedulaG,
 ) -> Result<(), String> {
     let anchos: [f64; 9] = [3.0, 3.0, 42.0, 14.0, 12.0, 14.0, 14.0, 16.0, 16.0];
@@ -2146,6 +2225,10 @@ fn escribir_hoja_r(
         .map_err(|e| e.to_string())?;
 
     // Filas 13..=15: Base mayor
+    let total_a_f64 = total_cedula_a.to_f64().unwrap_or(0.0);
+    let base_mayor_dec = total_cedula_a.max(Decimal::ZERO);
+    let base_mayor_f64 = base_mayor_dec.to_f64().unwrap_or(0.0);
+
     ws.merge_range(
         12,
         2,
@@ -2155,7 +2238,7 @@ fn escribir_hoja_r(
         &concepto_fmt,
     )
     .map_err(|e| e.to_string())?;
-    escribir_formula_num(ws, 12, 7, "A!I47", total_cedula_a, &num_fmt)?;
+    escribir_formula_num(ws, 12, 7, "A!I47", total_a_f64, &num_fmt)?;
 
     ws.merge_range(
         13,
@@ -2171,7 +2254,7 @@ fn escribir_hoja_r(
 
     ws.merge_range(14, 2, 14, 7, "BASE MAYOR", &concepto_bold)
         .map_err(|e| e.to_string())?;
-    escribir_formula_num(ws, 14, 8, "IF(H14>H13,H14,H13)", total_cedula_a, &num_bold)?;
+    escribir_formula_num(ws, 14, 8, "IF(H14>H13,H14,H13)", base_mayor_f64, &num_bold)?;
 
     // Filas 17..=18: MAS
     ws.merge_range(16, 2, 16, 7, "MAS", &concepto_bold)
@@ -2191,10 +2274,6 @@ fn escribir_hoja_r(
         .map_err(|e| e.to_string())?;
 
     // Filas 22..=40: MENOS
-    ws.merge_range(21, 2, 21, 7, "MENOS", &concepto_bold)
-        .map_err(|e| e.to_string())?;
-    escribir_formula_num(ws, 21, 8, "SUM(H23:H40)", 0.0, &num_fmt)?;
-
     ws.merge_range(
         22,
         2,
@@ -2207,109 +2286,172 @@ fn escribir_hoja_r(
     ws.write_number_with_format(22, 7, 0.0, &num_fmt)
         .map_err(|e| e.to_string())?;
 
-    let menos_enlaces: [(u32, &str, &str); 17] = [
-        (23, "TIEMPO EXTRA DOBLE", "A!I17"),
-        (24, "FONDO DE AHORRO", "A!I18"),
-        (25, "DESPENSA", "A!I19"),
-        (26, "BECA ESCOLAR", "A!I20"),
-        (27, "BONOS", "A!I21"),
-        (28, "VACACIONES PAGADAS", "A!I22"),
-        (29, "ALIMENTACION", "A!I23"),
-        (30, "HABITACION", "A!I24"),
-        (31, "PTU", "A!I25"),
-        (32, "GASTOS CULTURALES Y DEPORTIVOS", "A!I26"),
-        (33, "DIAS FESTIVOS", "A!I27"),
-        (34, "PREMIO DE ASISTENCIA", "A!I28"),
-        (35, "PREMIO DE PUNTUALIDAD", "A!I29"),
-        (36, "BONOS, AGUINALDO, ETC. POR FINIQUITO", "A!I30"),
-        (37, "AJUSTE POR REDONDEO", "A!I31"),
-        (38, "ISR AJUSTADO POR SUBSIDIO", "A!I43"),
-        (39, "HONORARIOS ASIMILABLES A SALARIOS", "A!I33"),
+    let menos_enlaces: [(u32, &str, &str, u32); 17] = [
+        (23, "TIEMPO EXTRA DOBLE", "A!I17", 17),
+        (24, "FONDO DE AHORRO", "A!I18", 18),
+        (25, "DESPENSA", "A!I19", 19),
+        (26, "BECA ESCOLAR", "A!I20", 20),
+        (27, "BONOS", "A!I21", 21),
+        (28, "VACACIONES PAGADAS", "A!I22", 22),
+        (29, "ALIMENTACION", "A!I23", 23),
+        (30, "HABITACION", "A!I24", 24),
+        (31, "PTU", "A!I25", 25),
+        (32, "GASTOS CULTURALES Y DEPORTIVOS", "A!I26", 26),
+        (33, "DIAS FESTIVOS", "A!I27", 27),
+        (34, "PREMIO DE ASISTENCIA", "A!I28", 28),
+        (35, "PREMIO DE PUNTUALIDAD", "A!I29", 29),
+        (36, "BONOS, AGUINALDO, ETC. POR FINIQUITO", "A!I30", 30),
+        (37, "AJUSTE POR REDONDEO", "A!I31", 31),
+        (38, "ISR AJUSTADO POR SUBSIDIO", "A!I43", 43),
+        (39, "HONORARIOS ASIMILABLES A SALARIOS", "A!I33", 33),
     ];
-    for (fila, etiq, ref_a) in menos_enlaces {
-        ws.merge_range(fila, 2, fila, 6, etiq, &concepto_fmt)
+    let mut total_menos_dec = Decimal::ZERO;
+    for (fila, etiq, ref_a, r_a) in menos_enlaces {
+        let etiqueta = etiquetas_a.get(&r_a).map(String::as_str).unwrap_or(etiq);
+        let val_dec = mapa_a.get(&r_a).copied().unwrap_or(Decimal::ZERO);
+        total_menos_dec += val_dec;
+        ws.merge_range(fila, 2, fila, 6, etiqueta, &concepto_fmt)
             .map_err(|e| e.to_string())?;
-        escribir_formula_num(ws, fila, 7, ref_a, 0.0, &num_fmt)?;
+        escribir_formula_num(ws, fila, 7, ref_a, val_dec.to_f64().unwrap_or(0.0), &num_fmt)?;
     }
 
-    let base_omitida = total_cedula_a - refs_g.base_pagada;
+    // Renglones adicionales 44, 45 y 46 de la hoja A (conceptos no reconocidos con renglón propio).
+    let extras: Vec<u32> = [44u32, 45, 46]
+        .into_iter()
+        .filter(|r| etiquetas_a.contains_key(r) || mapa_a.get(r).is_some_and(|v| !v.is_zero()))
+        .collect();
+    for (idx, r_a) in extras.iter().copied().enumerate() {
+        let fila = 40 + idx as u32;
+        let etiqueta = etiquetas_a
+            .get(&r_a)
+            .map(String::as_str)
+            .unwrap_or("OTRAS PERCEPCIONES");
+        let val_dec = mapa_a.get(&r_a).copied().unwrap_or(Decimal::ZERO);
+        total_menos_dec += val_dec;
+        ws.merge_range(fila, 2, fila, 6, etiqueta, &concepto_fmt)
+            .map_err(|e| e.to_string())?;
+        escribir_formula_num(
+            ws,
+            fila,
+            7,
+            format!("A!I{r_a}"),
+            val_dec.to_f64().unwrap_or(0.0),
+            &num_fmt,
+        )?;
+    }
 
-    // Fila 42 (0-indexed 41): BASE DE COTIZACION AUTODETERMINADA
-    ws.merge_range(41, 2, 41, 7, "IGUAL A: BASE DE COTIZACION AUTODETERMINADA", &concepto_bold)
-        .map_err(|e| e.to_string())?;
-    escribir_formula_num(ws, 41, 8, "I15+I17-I22", total_cedula_a, &num_bold)?;
+    let desp = extras.len() as u32;
+    let fin_menos_1 = 40 + desp;
 
-    // Fila 44 (0-indexed 43): MENOS: BASE DE COTIZACION PAGADA
-    ws.merge_range(43, 2, 43, 7, "MENOS: BASE DE COTIZACION PAGADA", &concepto_bold)
+    ws.merge_range(21, 2, 21, 7, "MENOS", &concepto_bold)
         .map_err(|e| e.to_string())?;
     escribir_formula_num(
         ws,
-        43,
+        21,
+        8,
+        format!("SUM(H23:H{fin_menos_1})"),
+        total_menos_dec.to_f64().unwrap_or(0.0),
+        &num_fmt,
+    )?;
+
+    let base_auto_dec = base_mayor_dec - total_menos_dec;
+    let base_omitida_dec = base_auto_dec - decimal_desde_f64(refs_g.base_pagada);
+    let base_auto = base_auto_dec.to_f64().unwrap_or(0.0);
+    let base_omitida = base_omitida_dec.to_f64().unwrap_or(0.0);
+
+    let r_auto = 41 + desp;
+    let r_pag = 43 + desp;
+    let r_omi = 45 + desp;
+    let r_det_hdr = 47 + desp;
+    let r_det_val = 48 + desp;
+    let r_auto_1 = r_auto + 1;
+    let r_pag_1 = r_pag + 1;
+    let r_omi_1 = r_omi + 1;
+    let r_det_val_1 = r_det_val + 1;
+
+    // Fila 42 (+desp): BASE DE COTIZACION AUTODETERMINADA
+    ws.merge_range(r_auto, 2, r_auto, 7, "IGUAL A: BASE DE COTIZACION AUTODETERMINADA", &concepto_bold)
+        .map_err(|e| e.to_string())?;
+    escribir_formula_num(ws, r_auto, 8, "I15+I17-I22", base_auto, &num_bold)?;
+
+    // Fila 44 (+desp): MENOS: BASE DE COTIZACION PAGADA
+    ws.merge_range(r_pag, 2, r_pag, 7, "MENOS: BASE DE COTIZACION PAGADA", &concepto_bold)
+        .map_err(|e| e.to_string())?;
+    escribir_formula_num(
+        ws,
+        r_pag,
         8,
         format!("G!H{}", refs_g.fila_base_1),
         refs_g.base_pagada,
         &num_bold,
     )?;
 
-    // Fila 46 (0-indexed 45): IGUAL A: BASE DE COTIZACION OMITIDA
-    ws.merge_range(45, 2, 45, 7, "IGUAL A: BASE DE COTIZACION OMITIDA", &concepto_bold)
+    // Fila 46 (+desp): IGUAL A: BASE DE COTIZACION OMITIDA
+    ws.merge_range(r_omi, 2, r_omi, 7, "IGUAL A: BASE DE COTIZACION OMITIDA", &concepto_bold)
         .map_err(|e| e.to_string())?;
-    escribir_formula_num(ws, 45, 8, "I42-I44", base_omitida, &omitida_fmt)?;
+    escribir_formula_num(
+        ws,
+        r_omi,
+        8,
+        format!("I{r_auto_1}-I{r_pag_1}"),
+        base_omitida,
+        &omitida_fmt,
+    )?;
 
-    // Filas 48..=49: Conceptos que integran la base omitida
+    // Filas 48..=49 (+desp): Conceptos que integran la base omitida
     ws.merge_range(
-        47,
+        r_det_hdr,
         2,
-        47,
+        r_det_hdr,
         6,
         "CONCEPTOS QUE INTEGRAN LA BASE DE COTIZACIÓN OMITIDA:",
         &concepto_bold,
     )
     .map_err(|e| e.to_string())?;
-    ws.write_string_with_format(47, 7, "IMPORTE", &hdr)
+    ws.write_string_with_format(r_det_hdr, 7, "IMPORTE", &hdr)
         .map_err(|e| e.to_string())?;
-    escribir_formula_num(ws, 47, 8, "H49", base_omitida, &num_bold)?;
+    escribir_formula_num(ws, r_det_hdr, 8, format!("H{r_det_val_1}"), base_omitida, &num_bold)?;
 
     ws.merge_range(
-        48,
+        r_det_val,
         2,
-        48,
+        r_det_val,
         6,
         "SE DETERMINO LA DIFERENCIA DEL SALARIO PAGADO DIFERENTE",
         &concepto_fmt,
     )
     .map_err(|e| e.to_string())?;
-    escribir_formula_num(ws, 48, 7, "I46", base_omitida, &num_fmt)?;
+    escribir_formula_num(ws, r_det_val, 7, format!("I{r_omi_1}"), base_omitida, &num_fmt)?;
 
-    // Filas 53..=56: Nota, firma y pie oficial
+    // Filas 53..=56 (+desp): Nota, firma y pie oficial
     ws.merge_range(
-        52,
+        52 + desp,
         2,
-        52,
+        52 + desp,
         5,
         "ANEXAR COPIA DE LA DECLARACIÓN ANUAL DE ISR (POR EJERCICIO)",
         &val_l,
     )
     .map_err(|e| e.to_string())?;
     ws.merge_range(
-        52,
+        52 + desp,
         6,
-        52,
+        52 + desp,
         8,
         &meta.representante_legal.trim().to_uppercase(),
         &firma_txt,
     )
     .map_err(|e| e.to_string())?;
     ws.merge_range(
-        53,
+        53 + desp,
         6,
-        53,
+        53 + desp,
         8,
         "NOMBRE Y FIRMA DEL PATRON O REPRESENTANTE LEGAL",
         &firma_txt,
     )
     .map_err(|e| e.to_string())?;
-    ws.write_string_with_format(55, 8, "DIR_CORRECCION_05", &val_l)
+    ws.write_string_with_format(55 + desp, 8, "DIR_CORRECCION_05", &val_l)
         .map_err(|e| e.to_string())?;
 
     configurar_impresion(ws, 11, 11, Some(11))?;
@@ -2480,6 +2622,12 @@ mod tests {
             diferencia_salario,
             base_omitida,
             otras_percepciones: 500.0,
+            percepciones_no_integradas: Vec::new(),
+            etiquetas_a: BTreeMap::new(),
+            personas_h: Vec::new(),
+            base_omitida_antiguedad: None,
+            recibos_sin_mes: Vec::new(),
+            sdi_supuesto: BTreeMap::new(),
         };
         (meta, periodo, papel)
     }
@@ -2666,5 +2814,199 @@ mod tests {
         let r_val = wb.worksheet_range("R").unwrap();
         cerca(dato_f64(&r_val, 44, 8), 0.0);
         cerca(dato_f64(&r_val, 46, 8), 0.0);
+    }
+
+    #[test]
+    fn percepciones_en_a_y_r_no_cambian_base_omitida() {
+        use crate::papel_trabajo::PercepcionNoIntegrada;
+        let (meta, periodo, papel_sin) = papel_inventado();
+        let mut papel_con = papel_sin.clone();
+        papel_con.percepciones_no_integradas = vec![
+            PercepcionNoIntegrada {
+                concepto: "Ajuste al neto".to_string(),
+                renglon_a: 31,
+                nss: "01234567890".to_string(),
+                nombre: "TRABAJADOR PRUEBA UNO".to_string(),
+                anio: 2025,
+                mes: 6,
+                importe: Decimal::new(216, 2),
+            },
+            PercepcionNoIntegrada {
+                concepto: "Tiempo extra doble".to_string(),
+                renglon_a: 17,
+                nss: "01234567890".to_string(),
+                nombre: "TRABAJADOR PRUEBA UNO".to_string(),
+                anio: 2025,
+                mes: 6,
+                importe: Decimal::new(35050, 2),
+            },
+            PercepcionNoIntegrada {
+                concepto: "Despensa".to_string(),
+                renglon_a: 19,
+                nss: "01234567890".to_string(),
+                nombre: "TRABAJADOR PRUEBA UNO".to_string(),
+                anio: 2025,
+                mes: 7,
+                importe: Decimal::new(40000, 2),
+            },
+            PercepcionNoIntegrada {
+                concepto: "Vacaciones a tiempo".to_string(),
+                renglon_a: 22,
+                nss: "01234567890".to_string(),
+                nombre: "TRABAJADOR PRUEBA UNO".to_string(),
+                anio: 2025,
+                mes: 7,
+                importe: Decimal::new(62075, 2),
+            },
+            PercepcionNoIntegrada {
+                concepto: "ISR ajustado por subsidio".to_string(),
+                renglon_a: 43,
+                nss: "01234567890".to_string(),
+                nombre: "TRABAJADOR PRUEBA UNO".to_string(),
+                anio: 2025,
+                mes: 6,
+                importe: Decimal::new(12500, 2),
+            },
+        ];
+        let suma_extra = 2.16 + 350.50 + 400.00 + 620.75 + 125.00;
+        let total_sin = papel_sin.nomina_integrada + papel_sin.diferencia_salario;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ruta_sin = dir.path().join("sin_perc.xlsx");
+        let ruta_con = dir.path().join("con_perc.xlsx");
+        exportar(&ruta_sin, &meta, Some(periodo), &papel_sin).unwrap();
+        // También valida que con la casilla de IOQ apagada (5 hojas), A y R se comportan igual.
+        exportar(&ruta_con, &meta, Some(periodo), &papel_con).unwrap();
+
+        let mut wb_sin: Xlsx<_> = open_workbook(&ruta_sin).unwrap();
+        let mut wb_con: Xlsx<_> = open_workbook(&ruta_con).unwrap();
+        assert_eq!(wb_con.sheet_names(), vec!["LIQUIDACIONES", "NOMINAS", "A", "G", "R"]);
+
+        let a_val = wb_con.worksheet_range("A").unwrap();
+        cerca(dato_f64(&a_val, 17, 1), 350.50);
+        cerca(dato_f64(&a_val, 19, 1), 400.00);
+        cerca(dato_f64(&a_val, 22, 1), 620.75);
+        cerca(dato_f64(&a_val, 31, 1), 2.16);
+        cerca(dato_f64(&a_val, 43, 1), 125.00);
+        cerca(dato_f64(&a_val, 47, 8), total_sin + suma_extra);
+
+        let r_sin = wb_sin.worksheet_range("R").unwrap();
+        let r_con = wb_con.worksheet_range("R").unwrap();
+        let r_frm = wb_con.worksheet_formula("R").unwrap();
+        cerca(dato_f64(&r_con, 13, 7), total_sin + suma_extra);
+        cerca(dato_f64(&r_con, 15, 8), total_sin + suma_extra);
+        cerca(dato_f64(&r_con, 24, 7), 350.50);
+        cerca(dato_f64(&r_con, 26, 7), 400.00);
+        cerca(dato_f64(&r_con, 29, 7), 620.75);
+        assert_eq!(formula_str(&r_frm, 29, 7), "A!I22");
+        cerca(dato_f64(&r_con, 38, 7), 2.16);
+        assert_eq!(formula_str(&r_frm, 38, 7), "A!I31");
+        cerca(dato_f64(&r_con, 39, 7), 125.00);
+        assert_eq!(formula_str(&r_frm, 39, 7), "A!I43");
+        cerca(dato_f64(&r_con, 22, 8), suma_extra);
+        cerca(dato_f64(&r_con, 42, 8), total_sin);
+        cerca(dato_f64(&r_con, 44, 8), dato_f64(&r_sin, 44, 8));
+        cerca(dato_f64(&r_con, 46, 8), dato_f64(&r_sin, 46, 8));
+    }
+
+    #[test]
+    fn renglones_propios_y_overflow_igualan_a_o_y_r() {
+        use crate::db::nominas_reporte::NominaReporteRowDb;
+        use crate::db::reporte_liquidaciones::ReporteLiquidacionRowDb;
+        use crate::papel_trabajo;
+        use crate::papel_trabajo_ioq::detectar_hallazgos_ioq;
+        use std::collections::HashMap;
+        use uuid::Uuid;
+
+        let (meta, _periodo, _) = papel_inventado();
+        let periodo = (fecha(2026, 4, 1), fecha(2026, 4, 30));
+        let emp = Uuid::from_u128(701);
+        let obra = Uuid::from_u128(702);
+        let n1 = Uuid::from_u128(703);
+
+        let liquidaciones = vec![ReporteLiquidacionRowDb {
+            id_empleado: emp,
+            nss: "04112233445".into(),
+            nombre_trabajador: "TRABAJADOR INTEGRAL".into(),
+            id_registro_obra: Some(obra),
+            anio_periodo: 2026,
+            mes_periodo_int: 4,
+            dias_cedula: 30,
+            dias_obra: 30,
+            sdi: 292.93,
+            gps_orig: 87.88,
+            ..Default::default()
+        }];
+        let mut encabezados = vec!["Sueldo".to_string(), "Despensa".to_string()];
+        let mut vals = vec![8364.0, 200.0];
+        for i in 1..=20 {
+            encabezados.push(format!("Concepto propio {i:02}"));
+            vals.push(50.0);
+        }
+        let montos = HashMap::from([(n1, vals)]);
+        let nominas = vec![NominaReporteRowDb {
+            id_nomina: n1,
+            id_empleado: emp,
+            nss: "04112233445".into(),
+            nombre_trabajador: "TRABAJADOR INTEGRAL".into(),
+            anio_periodo: 2026,
+            mes_periodo: "ABRIL".into(),
+            fecha_inicial_pago: Some(fecha(2026, 4, 1)),
+            fecha_final_pago: Some(fecha(2026, 4, 30)),
+            fecha_inicio_relacion_laboral: Some(fecha(2025, 1, 1)),
+            num_dias_pagados: 30.0,
+            dias_obra: Some(30.0),
+            ..Default::default()
+        }];
+        let papel = papel_trabajo::calcular(
+            &liquidaciones,
+            &nominas,
+            &encabezados,
+            &montos,
+            0.0,
+            &HashMap::new(),
+            FACTOR_INTEGRACION_MINIMO,
+        );
+        let hallazgos = detectar_hallazgos_ioq(&encabezados, &montos);
+        let dir = tempfile::tempdir().unwrap();
+        let ruta = dir.path().join("igualdad_a_o_r.xlsx");
+        exportar_con_ioq(&ruta, &meta, Some(periodo), &papel, Some(&hallazgos)).unwrap();
+
+        let mut wb: Xlsx<_> = open_workbook(&ruta).unwrap();
+        assert!(wb.sheet_names().contains(&"H".to_string()));
+
+        // Suma de percepciones en A (17..=46 sin 42)
+        let a_val = wb.worksheet_range("A").unwrap();
+        let mut total_a_perc = 0.0;
+        for r1 in 17..=46u32 {
+            if r1 == 42 {
+                continue;
+            }
+            total_a_perc += dato_f64(&a_val, r1, 8);
+        }
+        // Renglón 44 ocupado por Concepto propio 01, renglón 17 por OTRAS PERCEPCIONES (4 conceptos agrupados)
+        assert_eq!(dato_str(&a_val, 44, 0), "CONCEPTO PROPIO 01");
+        assert_eq!(dato_str(&a_val, 17, 0), "OTRAS PERCEPCIONES");
+
+        // Total en O (P38)
+        let o_val = wb.worksheet_range("O").unwrap();
+        let total_o = dato_f64(&o_val, 38, 15);
+
+        // Total restado en R (I22) con 3 renglones extra (44, 45, 46) -> desp = 3
+        let r_val = wb.worksheet_range("R").unwrap();
+        let r_frm = wb.worksheet_formula("R").unwrap();
+        let total_r = dato_f64(&r_val, 22, 8);
+        assert_eq!(formula_str(&r_frm, 22, 8), "SUM(H23:H43)");
+        assert_eq!(formula_str(&r_frm, 41, 7), "A!I44");
+        assert_eq!(formula_str(&r_frm, 42, 7), "A!I45");
+        assert_eq!(formula_str(&r_frm, 43, 7), "A!I46");
+        assert_eq!(dato_str(&r_val, 41, 2), "CONCEPTO PROPIO 01");
+        assert_eq!(formula_str(&r_frm, 49, 8), "I45-I47");
+
+        // Igualdad exacta A = O = R = 200 + 20 * 50 = 1200.00
+        cerca(total_a_perc, 1200.0);
+        cerca(total_o, 1200.0);
+        cerca(total_r, 1200.0);
+        cerca(dato_f64(&r_val, 49, 8), papel.base_omitida);
     }
 }

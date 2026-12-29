@@ -646,7 +646,7 @@ export component ClientesView inherits Rectangle {
                     LineEdit {
                         height: 34px;
                         text <=> AppData.new_cliente_nombre;
-                        placeholder-text: "Ej. Gondesa o Constructora del Centro SA de CV";
+                        placeholder-text: "Ej. Alborada o Constructora del Centro SA de CV";
                         edited => { AppLogic.limpiar_error_campo("nombre"); }
                     }
                 }
@@ -871,7 +871,7 @@ export component ClientesView inherits Rectangle {
                             LineEdit {
                                 height: 34px;
                                 text <=> AppData.edit_cliente_nombre;
-                                placeholder-text: "Ej. Gondesa o Constructora del Centro SA de CV";
+                                placeholder-text: "Ej. Alborada o Constructora del Centro SA de CV";
                                 edited => { AppLogic.limpiar_error_campo("nombre"); }
                             }
                         }

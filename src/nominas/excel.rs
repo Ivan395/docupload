@@ -876,25 +876,25 @@ mod tests {
     fn test_make_nomina_sheet_name() {
         let mut existing = HashSet::new();
         let name1 = make_nomina_sheet_name(
-            Some("GONDESA DE MEXICO SA DE CV"),
-            Some("GON920101XYZ"),
+            Some("ALBORADA DE MEXICO SA DE CV"),
+            Some("ALB920101XYZ"),
             &mut existing,
         );
-        assert_eq!(name1, "gondesa_GON920101XYZ");
+        assert_eq!(name1, "alborada_ALB920101XYZ");
 
         let name2 = make_nomina_sheet_name(
-            Some("GONDESA DE MEXICO SA DE CV"),
-            Some("GON920101XYZ"),
+            Some("ALBORADA DE MEXICO SA DE CV"),
+            Some("ALB920101XYZ"),
             &mut existing,
         );
-        assert_eq!(name2, "gondesa_GON920101XYZ_2");
+        assert_eq!(name2, "alborada_ALB920101XYZ_2");
 
         let name3 = make_nomina_sheet_name(
-            Some("MACHINEN INDUSTRIES INC"),
-            Some("MAC010101ABC"),
+            Some("BRUMA INDUSTRIES INC"),
+            Some("BRU010101ABC"),
             &mut existing,
         );
-        assert_eq!(name3, "machinen_MAC010101ABC");
+        assert_eq!(name3, "bruma_BRU010101ABC");
     }
 
     #[test]
@@ -910,8 +910,8 @@ mod tests {
         let mut emp1 = Employee {
             nombrearchivo: "emp1.xml".to_string(),
             nombre: Some("JUAN PEREZ".to_string()),
-            rfc_emisor: Some("GON920101XYZ".to_string()),
-            nombre_emisor: Some("GONDESA SA DE CV".to_string()),
+            rfc_emisor: Some("ALB920101XYZ".to_string()),
+            nombre_emisor: Some("ALBORADA SA DE CV".to_string()),
             ..Default::default()
         };
         emp1.nomina.numdiaspagados = Some(15.0);
@@ -919,8 +919,8 @@ mod tests {
         let mut emp2 = Employee {
             nombrearchivo: "emp2.xml".to_string(),
             nombre: Some("MARIA LOPEZ".to_string()),
-            rfc_emisor: Some("MAC010101ABC".to_string()),
-            nombre_emisor: Some("MACHINEN CORP".to_string()),
+            rfc_emisor: Some("BRU010101ABC".to_string()),
+            nombre_emisor: Some("BRUMA CORP".to_string()),
             ..Default::default()
         };
         emp2.nomina.numdiaspagados = Some(15.0);

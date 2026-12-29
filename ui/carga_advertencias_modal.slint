@@ -232,7 +232,9 @@ component TarjetaAdvertencia inherits Rectangle {
         }
 
         if root.adv.solo_decidir_archivo : Text {
-            text: "Este dato no se puede corregir (es parte del documento fiscal). Decide si cargas el archivo con la casilla de la izquierda.";
+            text: root.adv.campo == "Dato de un escaneo" || root.adv.campo == "Importes por revisar"
+                ? "Los importes, días y fechas no se corrigen aquí. Si no coincide con el documento, quita el archivo con la casilla de la izquierda y consigue uno más legible."
+                : "Este dato no se puede corregir (es parte del documento fiscal). Decide si cargas el archivo con la casilla de la izquierda.";
             font-size: 10px;
             color: #64748b;
             wrap: word-wrap;

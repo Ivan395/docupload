@@ -1064,7 +1064,13 @@ pub fn summarize_nominas(rows: &[NominaReporteRowDb]) -> NominaReporteSummaryDb 
 }
  
 pub fn month_num_from_es(mes: &str) -> u32 {
-    match mes.trim().to_uppercase().as_str() {
+    mes_reconocido(mes).unwrap_or(1)
+}
+
+/// Número de mes por su nombre o su número. `None` si el texto no es un mes, para no tomarlo como enero.
+pub fn mes_reconocido(mes: &str) -> Option<u32> {
+    let limpio = mes.trim().to_uppercase();
+    Some(match limpio.as_str() {
         "ENERO" => 1,
         "FEBRERO" => 2,
         "MARZO" => 3,
@@ -1073,12 +1079,12 @@ pub fn month_num_from_es(mes: &str) -> u32 {
         "JUNIO" => 6,
         "JULIO" => 7,
         "AGOSTO" => 8,
-        "SEPTIEMBRE" => 9,
+        "SEPTIEMBRE" | "SETIEMBRE" => 9,
         "OCTUBRE" => 10,
         "NOVIEMBRE" => 11,
         "DICIEMBRE" => 12,
-        _ => 1,
-    }
+        otro => return otro.parse().ok().filter(|m| (1..=12).contains(m)),
+    })
 }
 
 #[derive(Debug, Clone)]

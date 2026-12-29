@@ -480,6 +480,39 @@ fn escenario_fusion(pool: &DbPool, client: &mut Client, d: &DatosTemporales) -> 
     Ok(())
 }
 
+/// Reporte sin editar: una carga nueva del mismo mes actualiza días, salario, incidencias e importes.
+fn escenario_recarga_sin_editar(pool: &DbPool, client: &mut Client, d: &DatosTemporales) -> Result<(), String> {
+    const ARCH_A: &str = "ZZ_F6_RECARGA_A.pdf";
+    const ARCH_B: &str = "ZZ_F6_RECARGA_B.pdf";
+    crear_obra(client, d, &numero_obra_unico(), "2026-03-31")?;
+    guardar_ok(pool, d, &[negocio(&d.registro, vec![empleado("MARZO", 3, 3100.0, ARCH_A)])], &[archivo(ARCH_A, 3)])?;
+    let rep = reporte_de(client, d, 3)?;
+    exigir_igual(rep.editado, false, "el reporte no debe estar editado")?;
+    exigir_cerca(subtotal_reporte(client, rep.id)?, 3100.0, "subtotal tras la primera carga")?;
+
+    let mut corregido = empleado("MARZO", 3, 1500.0, ARCH_B);
+    for renglon in &mut corregido.data_employee {
+        renglon.dias = Some(15.0);
+        renglon.sdi = Some(412.5);
+        renglon.inc = Some(2.0);
+    }
+    guardar_ok(pool, d, &[negocio(&d.registro, vec![corregido])], &[archivo(ARCH_B, 3)])?;
+
+    exigir_igual(reporte_de(client, d, 3)?.id, rep.id, "debe ser el mismo reporte")?;
+    let filas = client
+        .query(
+            "SELECT dias, sdi, inc, dias_registro_obra FROM reportes_detalles_liquidaciones WHERE id_reporte_liquidacion = $1",
+            &[&rep.id],
+        )
+        .map_err(|e| e.to_string())?;
+    exigir_igual(filas.len(), 1, "un solo tramo tras la recarga")?;
+    exigir_igual(filas[0].get::<_, Option<i16>>(0), Some(15), "días de la cédula nueva")?;
+    exigir_igual(filas[0].get::<_, Option<f64>>(1), Some(412.5), "salario de la cédula nueva")?;
+    exigir_igual(filas[0].get::<_, Option<f64>>(2), Some(2.0), "incapacidades de la cédula nueva")?;
+    exigir_cerca(subtotal_reporte(client, rep.id)?, 1500.0, "importe de la cédula nueva")?;
+    Ok(())
+}
+
 /// El mismo NSS en MARZO y ABRIL produce un solo empleado y dos liquidaciones.
 fn escenario_mismo_nss(pool: &DbPool, client: &mut Client, d: &DatosTemporales) -> Result<(), String> {
     // Sin Registro de Obra del usuario el universo es vacío (D1): una RO vigente marzo-abril 2026
@@ -635,6 +668,12 @@ fn escenario_entregables(_pool: &DbPool, client: &mut Client, d: &DatosTemporale
 #[ignore]
 fn fusion_conserva_ediciones_y_marca_cedula_actualizada_bd() {
     correr_prueba("fusion_conserva_ediciones_y_marca_cedula_actualizada_bd", escenario_fusion);
+}
+
+#[test]
+#[ignore]
+fn recarga_actualiza_reporte_sin_editar_bd() {
+    correr_prueba("recarga_actualiza_reporte_sin_editar_bd", escenario_recarga_sin_editar);
 }
 
 #[test]

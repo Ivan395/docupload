@@ -265,19 +265,35 @@ pub fn load_calendar_ui(
     app_data.set_cal_total_holidays_count(holidays.len() as i32);
     app_data.set_cal_total_revisions_count(revisions.len() as i32);
 
+    let month_milestones = contar_hitos_mes(&revisions, year, month);
+    app_data.set_cal_month_milestones_count(month_milestones);
+}
+
+/// Cuenta los hitos del mes visible, incluyendo los vencimientos de complementaria,
+/// diferencias y retomar (y excluyendo vencimientos pendientes en revisiones finalizadas).
+pub fn contar_hitos_mes(revisions: &[CalendarRevision], year: i32, month: u32) -> i32 {
     let mut month_milestones = 0;
-    for r in &revisions {
-        let dates = [
+    for r in revisions {
+        let reales = [
             r.fecha_entrega_imss,
-            r.fecha_maxima_aprobacion_imss,
             r.fecha_aprobacion_imss,
-            r.fecha_maxima_entrega_revision,
             r.fecha_entrega_revision,
-            r.fecha_maxima_entrega_imss,
             r.fecha_aprobacion_prorroga,
-            r.fecha_entrega_con_prorroga,
         ];
-        for d_opt in dates {
+        let pendientes = if esta_finalizada(r) {
+            [None; 7]
+        } else {
+            [
+                r.fecha_maxima_aprobacion_imss,
+                r.fecha_maxima_entrega_revision,
+                r.fecha_maxima_entrega_imss,
+                r.fecha_entrega_con_prorroga,
+                r.fecha_vencimiento_complementaria,
+                r.fecha_vencimiento_diferencias,
+                r.fecha_vencimiento_retomar,
+            ]
+        };
+        for d_opt in reales.into_iter().chain(pendientes) {
             if let Some(d) = d_opt {
                 if d.year() == year && d.month() == month {
                     month_milestones += 1;
@@ -285,7 +301,7 @@ pub fn load_calendar_ui(
             }
         }
     }
-    app_data.set_cal_month_milestones_count(month_milestones);
+    month_milestones
 }
 
 pub fn register_calendar_callbacks(
@@ -810,5 +826,35 @@ pub fn register_calendar_callbacks(
                 ui.global::<AppLogic>().invoke_navigate_view(3);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contar_hitos_mes_incluye_tres_vencimientos_nuevos_y_omite_pendientes_finalizados() {
+        let f = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let activa = CalendarRevision {
+            estatus: "EN REVISIÓN".to_string(),
+            fecha_entrega_imss: Some(f(9, 1)),
+            fecha_vencimiento_complementaria: Some(f(9, 10)),
+            fecha_vencimiento_diferencias: Some(f(9, 15)),
+            fecha_vencimiento_retomar: Some(f(9, 25)),
+            fecha_maxima_entrega_imss: Some(f(10, 5)),
+            ..Default::default()
+        };
+        let finalizada = CalendarRevision {
+            estatus: "FINALIZADA".to_string(),
+            fecha_entrega_imss: Some(f(9, 2)),
+            fecha_aprobacion_imss: Some(f(9, 8)),
+            fecha_vencimiento_complementaria: Some(f(9, 11)),
+            fecha_vencimiento_diferencias: Some(f(9, 16)),
+            fecha_vencimiento_retomar: Some(f(9, 26)),
+            ..Default::default()
+        };
+        // activa: 4 en septiembre (1 real + 3 nuevos); finalizada: 2 en septiembre (solo reales).
+        assert_eq!(contar_hitos_mes(&[activa, finalizada], 2026, 9), 6);
     }
 }

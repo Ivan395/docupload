@@ -18,15 +18,19 @@ use crate::db::nominas_reporte::{
     fetch_nominas_reporte, fetch_percepciones_por_nomina, sync_reportes_nominas_revision,
     AlcanceNominas, NominaReporteRowDb,
 };
+use crate::db::prorrateo::decimal_desde_f64;
+use crate::db::revisiones::{fetch_obras_by_revision, RegistroObraItem};
 use crate::db::reporte_liquidaciones::{
     fetch_reporte_liquidaciones, ReporteFinalHeaderMeta, ReporteLiquidacionRowDb,
 };
 use crate::db::DbPool;
 use crate::form_errors::{self, ErroresFormulario};
+use crate::mano_obra::{self, ObraEstimar};
 use crate::nominas_view_logic::{fmt_dias, fmt_money};
 use crate::operacion_ui::ejecutar_con_avance;
 use crate::papel_trabajo::{self, PapelTrabajo, FACTOR_INTEGRACION_MINIMO};
 use crate::papel_trabajo_excel;
+use crate::papel_trabajo_ioq;
 use crate::temporales;
 use crate::{AppData, AppLogic, MainWindow};
 
@@ -43,6 +47,10 @@ struct PapelTrabajoSessionState {
     sdi_input: String,
     factor_input: String,
     sdi_por_persona: BTreeMap<String, String>,
+    /// Obras de la revisión con fechas, para la estimación de mano de obra del IMSS.
+    obras: Vec<ObraEstimar>,
+    /// Avisos de la carga que no dependen de lo que se escribe (p. ej. nóminas sin actualizar).
+    avisos_carga: Vec<String>,
 }
 
 /// Datos cargados desde la BD en el hilo de trabajo al abrir el modal.
@@ -55,6 +63,8 @@ struct DatosPapelTrabajoDb {
     percepcion_headers: Vec<String>,
     percepciones_por_nomina: HashMap<Uuid, Vec<f64>>,
     sdi_guardado: Option<PapelSdiGuardado>,
+    obras: Vec<ObraEstimar>,
+    avisos_carga: Vec<String>,
 }
 
 fn persistir_sdi_factor(pool: &DbPool, id_rev: Uuid, sdi: &str, factor: &str) {
@@ -178,7 +188,57 @@ fn avisos_de_captura(sdi: &str, factor: &str) -> Vec<String> {
     avisos
 }
 
-fn publicar_resumen_ui(ui: &MainWindow, p: &PapelTrabajo, personas_sdi_propio: usize) {
+/// Pasa las obras de la revisión al formato de la estimación. Las que no tienen ambas fechas se avisan.
+fn obras_para_estimar(obras: &[RegistroObraItem]) -> (Vec<ObraEstimar>, Vec<String>) {
+    let mut listas = Vec::new();
+    let mut avisos = Vec::new();
+    for o in obras {
+        let (Some(inicio), Some(fin)) = (o.fecha_inicio, o.fecha_fin) else {
+            avisos.push(format!(
+                "Obra {}: faltan sus fechas de inicio o fin; no se estima su mano de obra con la tabla del IMSS.",
+                o.numero.trim()
+            ));
+            continue;
+        };
+        listas.push(ObraEstimar {
+            numero: o.numero.clone(),
+            clase: o.clase.clone(),
+            tipo_obra: o.tipo_obra.clone(),
+            inicio,
+            fin,
+            superficie_m2: decimal_desde_f64(o.superficie_construido),
+            monto: decimal_desde_f64(o.monto.unwrap_or(0.0)),
+        });
+    }
+    (listas, avisos)
+}
+
+/// Compara lo que cubre la corrección con lo que el IMSS estimaría con sus tablas (solo informa).
+fn avisos_mano_obra(obras: &[ObraEstimar], p: &PapelTrabajo) -> Vec<String> {
+    if obras.is_empty() {
+        return Vec::new();
+    }
+    let estimaciones: Vec<_> = obras.iter().map(mano_obra::estimar).collect();
+    // `base_omitida` ya incluye las diferencias de salario: se separan para no contarlas dos veces.
+    let diferencias = decimal_desde_f64(p.diferencia_salario);
+    let omitida = decimal_desde_f64(p.base_omitida) - diferencias;
+    mano_obra::comparar(&estimaciones, decimal_desde_f64(p.base_pagada), diferencias, omitida).avisos()
+}
+
+fn avisos_extra(st: &PapelTrabajoSessionState, p: &PapelTrabajo) -> Vec<String> {
+    st.avisos_carga.iter().cloned().chain(avisos_mano_obra(&st.obras, p)).collect()
+}
+
+/// Montos de los recibos con días dentro de la obra: los demás no entran en ninguna hoja.
+fn montos_en_obra(st: &PapelTrabajoSessionState) -> HashMap<Uuid, Vec<f64>> {
+    st.nominas
+        .iter()
+        .filter(|n| n.dias_obra.is_some_and(|d| d > 0.0))
+        .filter_map(|n| st.percepciones_por_nomina.get(&n.id_nomina).map(|m| (n.id_nomina, m.clone())))
+        .collect()
+}
+
+fn publicar_resumen_ui(ui: &MainWindow, p: &PapelTrabajo, personas_sdi_propio: usize, extra: Vec<String>) {
     let d = ui.global::<AppData>();
     d.set_papel_trabajo_dias_cedula_str(p.dias_cedula.to_string().into());
     d.set_papel_trabajo_dias_nomina_str(fmt_dias(p.dias_nomina).into());
@@ -202,7 +262,7 @@ fn publicar_resumen_ui(ui: &MainWindow, p: &PapelTrabajo, personas_sdi_propio: u
     d.set_papel_trabajo_aviso_sdi_propio(aviso_propio.into());
 
     let captura = avisos_de_captura(&d.get_papel_trabajo_sdi_input(), &d.get_papel_trabajo_factor_input());
-    let avisos: Vec<SharedString> = captura.into_iter().chain(p.avisos()).map(Into::into).collect();
+    let avisos: Vec<SharedString> = captura.into_iter().chain(p.avisos()).chain(extra).map(Into::into).collect();
     d.set_papel_trabajo_avisos(ModelRc::new(VecModel::from(avisos)));
 }
 
@@ -240,6 +300,7 @@ pub fn wire_papel_trabajo_callbacks(
                     .get()
                     .map_err(|e| format!("Error de conexión a la base de datos: {e}"))?;
 
+                let mut avisos_carga = Vec::new();
                 // Sincroniza nóminas de la revisión antes de leer, tolerando modo solo lectura
                 if let Err(e) = sync_reportes_nominas_revision(&mut client, id_rev) {
                     if e.contains("SOLO_LECTURA") {
@@ -248,6 +309,9 @@ pub fn wire_papel_trabajo_callbacks(
                         );
                     } else {
                         log::error!("Papel de trabajo: no se pudo sincronizar nóminas: {e}");
+                        avisos_carga.push(
+                            "No se pudieron actualizar las nóminas de la revisión: las cifras usan los últimos datos guardados.".to_string(),
+                        );
                     }
                 }
 
@@ -265,6 +329,18 @@ pub fn wire_papel_trabajo_callbacks(
                     }
                 };
 
+                let obras = match fetch_obras_by_revision(&mut client, &id_rev.to_string()) {
+                    Ok(lista) => {
+                        let (obras, avisos) = obras_para_estimar(&lista);
+                        avisos_carga.extend(avisos);
+                        obras
+                    }
+                    Err(e) => {
+                        log::warn!("Papel de trabajo: no se pudieron leer las obras: {e}");
+                        Vec::new()
+                    }
+                };
+
                 Ok(DatosPapelTrabajoDb {
                     id_revision: id_rev,
                     meta,
@@ -274,6 +350,8 @@ pub fn wire_papel_trabajo_callbacks(
                     percepcion_headers,
                     percepciones_por_nomina,
                     sdi_guardado,
+                    obras,
+                    avisos_carga,
                 })
             },
             move |win, resultado| match resultado {
@@ -295,7 +373,7 @@ pub fn wire_papel_trabajo_callbacks(
                         .map(|g| g.factor_input.clone())
                         .filter(|f| !f.trim().is_empty())
                         .unwrap_or(factor_def);
-                    let (subtitulo, papel, n_propios) = {
+                    let (subtitulo, papel, n_propios, avisos_ioq, extra) = {
                         let Ok(mut st) = sess.lock() else { return };
                         st.id_revision = Some(datos.id_revision);
                         st.meta = datos.meta;
@@ -307,15 +385,37 @@ pub fn wire_papel_trabajo_callbacks(
                         st.sdi_input = sdi_init.clone();
                         st.factor_input = factor_init.clone();
                         st.sdi_por_persona = sdi_por_persona_init;
+                        st.obras = datos.obras;
+                        st.avisos_carga = datos.avisos_carga;
                         let n_propios = parsear_sdi_por_persona(&st.sdi_por_persona).len();
-                        (construir_subtitulo(&st.meta), calcular_en_vivo(&st), n_propios)
+                        let papel = calcular_en_vivo(&st);
+                        let hallazgos_ioq = papel_trabajo_ioq::detectar_hallazgos_ioq(
+                            &st.percepcion_headers,
+                            &montos_en_obra(&st),
+                        );
+                        let extra = avisos_extra(&st, &papel);
+                        let mut avisos_ioq_txt = hallazgos_ioq.avisos();
+                        avisos_ioq_txt.extend(papel_trabajo_ioq::avisos_hojas_o(
+                            &papel.percepciones_no_integradas,
+                        ));
+                        let avisos_ioq: Vec<SharedString> =
+                            avisos_ioq_txt.into_iter().map(Into::into).collect();
+                        (
+                            construir_subtitulo(&st.meta),
+                            papel,
+                            n_propios,
+                            avisos_ioq,
+                            extra,
+                        )
                     };
                     form_errors::limpiar(win);
                     let d = win.global::<AppData>();
                     d.set_papel_trabajo_subtitulo(subtitulo.into());
                     d.set_papel_trabajo_sdi_input(sdi_init.into());
                     d.set_papel_trabajo_factor_input(factor_init.into());
-                    publicar_resumen_ui(win, &papel, n_propios);
+                    d.set_papel_trabajo_incluir_ioq(false);
+                    d.set_papel_trabajo_avisos_ioq(ModelRc::new(VecModel::from(avisos_ioq)));
+                    publicar_resumen_ui(win, &papel, n_propios, extra);
                     d.set_papel_trabajo_mostrar(true);
                 }
                 Err(e) => {
@@ -347,13 +447,15 @@ pub fn wire_papel_trabajo_callbacks(
     let sess_sdi = session.clone();
     app_logic.on_papel_trabajo_cambiar_sdi(move |txt| {
         let Some(win) = ui_weak_sdi.upgrade() else { return };
-        let (papel, n_propios) = {
+        let (papel, n_propios, extra) = {
             let Ok(mut st) = sess_sdi.lock() else { return };
             st.sdi_input = txt.to_string();
-            (calcular_en_vivo(&st), parsear_sdi_por_persona(&st.sdi_por_persona).len())
+            let papel = calcular_en_vivo(&st);
+            let extra = avisos_extra(&st, &papel);
+            (papel, parsear_sdi_por_persona(&st.sdi_por_persona).len(), extra)
         };
         win.global::<AppData>().set_papel_trabajo_sdi_input(txt);
-        publicar_resumen_ui(&win, &papel, n_propios);
+        publicar_resumen_ui(&win, &papel, n_propios, extra);
     });
 
     // Cambio en factor de integración: recalcula al escribir
@@ -361,13 +463,15 @@ pub fn wire_papel_trabajo_callbacks(
     let sess_fac = session.clone();
     app_logic.on_papel_trabajo_cambiar_factor(move |txt| {
         let Some(win) = ui_weak_fac.upgrade() else { return };
-        let (papel, n_propios) = {
+        let (papel, n_propios, extra) = {
             let Ok(mut st) = sess_fac.lock() else { return };
             st.factor_input = txt.to_string();
-            (calcular_en_vivo(&st), parsear_sdi_por_persona(&st.sdi_por_persona).len())
+            let papel = calcular_en_vivo(&st);
+            let extra = avisos_extra(&st, &papel);
+            (papel, parsear_sdi_por_persona(&st.sdi_por_persona).len(), extra)
         };
         win.global::<AppData>().set_papel_trabajo_factor_input(txt);
-        publicar_resumen_ui(&win, &papel, n_propios);
+        publicar_resumen_ui(&win, &papel, n_propios, extra);
     });
 
     // Exportar Excel: valida con form_errors, genera el archivo en segundo plano y guarda con guardar_como
@@ -377,7 +481,9 @@ pub fn wire_papel_trabajo_callbacks(
     app_logic.on_papel_trabajo_exportar(move || {
         let Some(win) = ui_weak_exp.upgrade() else { return };
 
-        let (id_revision, sdi_raw, factor_raw, meta, periodo, papel, out_file) = {
+        let incluir_ioq = win.global::<AppData>().get_papel_trabajo_incluir_ioq();
+
+        let (id_revision, sdi_raw, factor_raw, meta, periodo, papel, hallazgos_ioq, out_file) = {
             let Ok(st) = sess_exp.lock() else { return };
             let mut errores = ErroresFormulario::new();
             let sdi = match parsear_sdi_propuesto(&st.sdi_input) {
@@ -410,6 +516,12 @@ pub fn wire_papel_trabajo_callbacks(
                 &sdi_por_persona,
                 factor,
             );
+            let hallazgos_ioq = incluir_ioq.then(|| {
+                papel_trabajo_ioq::detectar_hallazgos_ioq(
+                    &st.percepcion_headers,
+                    &montos_en_obra(&st),
+                )
+            });
             let output_dir = temporales::subdir("reportes");
             let fecha = chrono::Local::now().date_naive();
             let filename = nombre_archivo_papel_trabajo(&st.meta.revision_folio, fecha);
@@ -421,6 +533,7 @@ pub fn wire_papel_trabajo_callbacks(
                 st.meta.clone(),
                 st.periodo,
                 papel,
+                hallazgos_ioq,
                 out_file,
             )
         };
@@ -434,7 +547,13 @@ pub fn wire_papel_trabajo_callbacks(
             "Generando papel de trabajo",
             "Construyendo libro de Excel con fórmulas vivas…",
             move || -> Result<PathBuf, String> {
-                papel_trabajo_excel::exportar(&out_file, &meta, periodo, &papel)?;
+                papel_trabajo_excel::exportar_con_ioq(
+                    &out_file,
+                    &meta,
+                    periodo,
+                    &papel,
+                    hallazgos_ioq.as_ref(),
+                )?;
                 Ok(out_file)
             },
             move |win, resultado| match resultado {
@@ -518,5 +637,81 @@ mod tests {
             nombre_archivo_papel_trabajo("  ", fecha),
             "Papel_Trabajo_Revision_2026-04-15.xlsx"
         );
+    }
+
+    #[test]
+    fn mano_obra_no_cuenta_dos_veces_las_diferencias_y_avisa_obras_sin_fechas() {
+        let obra = |numero: &str, inicio| RegistroObraItem {
+            numero: numero.into(),
+            clase: "PRIVADA".into(),
+            tipo_obra: "Contratos de mano de obra".into(),
+            fecha_inicio: inicio,
+            fecha_fin: NaiveDate::from_ymd_opt(2026, 6, 30),
+            superficie_construido: 1.0,
+            monto: Some(100_000.0),
+            ..Default::default()
+        };
+        let (obras, avisos) = obras_para_estimar(&[
+            obra("C9000001", NaiveDate::from_ymd_opt(2026, 4, 1)),
+            obra("C9000002", None),
+        ]);
+        assert_eq!(obras.len(), 1);
+        assert!(avisos[0].contains("C9000002"));
+
+        let p = PapelTrabajo {
+            base_pagada: 10_000.0,
+            diferencia_salario: 2_000.0,
+            base_omitida: 5_000.0,
+            ..Default::default()
+        };
+        let textos = avisos_mano_obra(&obras, &p);
+        // 10,000 pagada + 5,000 omitida (que ya trae los 2,000 de diferencias) = 15,000.
+        assert!(textos.iter().any(|t| t.contains("$15,000.00")), "{textos:?}");
+        assert!(avisos_mano_obra(&[], &p).is_empty());
+    }
+
+    /// Solo lectura: genera el papel de trabajo de cada folio de PAPEL_FOLIOS (separados por coma) en PAPEL_SALIDA.
+    /// Requiere DOCU_PRUEBA_BASE_REAL=1.
+    #[test]
+    #[ignore = "necesita la base del equipo"]
+    fn exportar_revisiones_reales() {
+        let (Ok(folios), Ok(salida)) = (std::env::var("PAPEL_FOLIOS"), std::env::var("PAPEL_SALIDA")) else { return };
+        let mut c = crate::db::client::create_client().expect("sin base local");
+        for folio in folios.split(',').map(str::trim) {
+            let filas = c.query("SELECT id FROM revisiones WHERE UPPER(folio) = UPPER($1)", &[&folio]).unwrap();
+            for fila in filas {
+                let id: Uuid = fila.get(0);
+                let alcance = AlcanceNominas::Revision(id);
+                let (percepcion_headers, percepciones_por_nomina) = fetch_percepciones_por_nomina(&mut c, alcance).unwrap();
+                let (meta, periodo) = fetch_reporte_header_y_periodo(&mut c, id).unwrap();
+                let (obras, avisos_carga) = obras_para_estimar(&fetch_obras_by_revision(&mut c, &id.to_string()).unwrap());
+                let guardado = corp02_datos::leer_papel_sdi(&mut c, id).unwrap();
+                let st = PapelTrabajoSessionState {
+                    id_revision: Some(id),
+                    meta,
+                    periodo,
+                    liquidaciones: fetch_reporte_liquidaciones(&mut c, id).unwrap(),
+                    nominas: fetch_nominas_reporte(&mut c, alcance).unwrap(),
+                    percepcion_headers,
+                    percepciones_por_nomina,
+                    sdi_input: guardado.as_ref().map(|g| g.sdi_input.clone()).unwrap_or_default(),
+                    sdi_por_persona: guardado.map(|g| g.sdi_por_persona).unwrap_or_default(),
+                    factor_input: format!("{FACTOR_INTEGRACION_MINIMO:.8}"),
+                    obras,
+                    avisos_carga,
+                };
+                let papel = calcular_en_vivo(&st);
+                println!(
+                    "{folio}: personas {} · base pagada {:.2} · nómina integrada {:.2} · omitida {:.2} · por antigüedad {:?}",
+                    papel.personas_h.len(), papel.base_pagada, papel.nomina_integrada, papel.base_omitida, papel.base_omitida_antiguedad
+                );
+                for a in papel.avisos().into_iter().chain(avisos_extra(&st, &papel)) {
+                    println!("  - {a}");
+                }
+                let hallazgos = papel_trabajo_ioq::detectar_hallazgos_ioq(&st.percepcion_headers, &montos_en_obra(&st));
+                let ruta = PathBuf::from(&salida).join(nombre_archivo_papel_trabajo(folio, chrono::Local::now().date_naive()));
+                papel_trabajo_excel::exportar_con_ioq(&ruta, &st.meta, st.periodo, &papel, Some(&hallazgos)).unwrap();
+            }
+        }
     }
 }

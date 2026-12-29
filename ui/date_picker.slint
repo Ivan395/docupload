@@ -24,6 +24,11 @@ export component DatePickerField inherits Rectangle {
     property <int> sel-month: 0;
     property <int> sel-year: 0;
 
+    // Texto antes de la última tecla. El campo está enlazado a date-val, que en `edited` ya trae el texto nuevo.
+    property <string> texto-previo: "";
+    init => { root.texto-previo = root.date-val; }
+    changed date-val => { root.texto-previo = root.date-val; }
+
     pure function is_leap_year(y: int) -> bool {
         return (Math.mod(y, 4) == 0 && Math.mod(y, 100) != 0) || Math.mod(y, 400) == 0;
     }
@@ -327,7 +332,7 @@ export component DatePickerField inherits Rectangle {
             placeholder-text: root.placeholder-text;
             font-size: 11px;
             edited(text) => {
-                let prev_len = root.date-val.character-count;
+                let prev_len = root.texto-previo.character-count;
                 let cur_len = text.character-count;
                 if cur_len < prev_len {
                     root.date-val = text;
@@ -342,6 +347,7 @@ export component DatePickerField inherits Rectangle {
                     }
                     root.date-changed(root.date-val);
                 }
+                root.texto-previo = root.date-val;
             }
             accepted => {
                 root.accepted();

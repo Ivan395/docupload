@@ -27,6 +27,9 @@ Requires:       shadow-utils
 Requires:       curl
 Requires:       ca-certificates
 Recommends:     xdg-desktop-portal
+# Tarjeta gráfica para el lector de escaneados; sin ella usa el procesador
+Recommends:     vulkan-loader
+Recommends:     mesa-vulkan-drivers
 # Llavero del usuario (Secret Service) para la llave de la base local
 Recommends:     (gnome-keyring or kf6-kwallet or kf5-kwallet)
 
@@ -54,6 +57,7 @@ install -Dm755 %{_sourcedir}/prequitar.sh %{buildroot}/usr/lib/docu_ffacd/prequi
 install -Dm644 %{_sourcedir}/docu-ffacd-sync.service %{buildroot}/usr/lib/systemd/system/docu-ffacd-sync.service
 install -Dm644 %{_sourcedir}/docu-ffacd-sync.timer %{buildroot}/usr/lib/systemd/system/docu-ffacd-sync.timer
 install -Dm644 %{_sourcedir}/docu-ffacd-dependencias.service %{buildroot}/usr/lib/systemd/system/docu-ffacd-dependencias.service
+install -Dm644 %{_sourcedir}/docu-ffacd-lector.service %{buildroot}/usr/lib/systemd/system/docu-ffacd-lector.service
 
 %files
 %{_bindir}/docu_ffacd
@@ -66,6 +70,7 @@ install -Dm644 %{_sourcedir}/docu-ffacd-dependencias.service %{buildroot}/usr/li
 /usr/lib/systemd/system/docu-ffacd-sync.service
 /usr/lib/systemd/system/docu-ffacd-sync.timer
 /usr/lib/systemd/system/docu-ffacd-dependencias.service
+/usr/lib/systemd/system/docu-ffacd-lector.service
 
 %post
 /bin/touch --no-create %{_datadir}/icons/hicolor &>/dev/null || :

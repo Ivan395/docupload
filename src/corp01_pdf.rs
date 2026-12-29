@@ -11,11 +11,11 @@ use crate::corp01::{self, DatosCorp01};
 /// Plantilla oficial del IMSS (1 página, 612.12 × 792.12 pt, sin rotación).
 const PLANTILLA: &[u8] = include_bytes!("../ui/assets/corp01_imss.pdf");
 
-const TAM_MAX: f32 = 10.0;
-const TAM_MIN: f32 = 5.5;
-const DESPEJE_LINEA: f32 = 3.0;
-const INTERLINEA: f32 = 1.15;
-const MARGEN_X: f32 = 1.0;
+pub(crate) const TAM_MAX: f32 = 10.0;
+pub(crate) const TAM_MIN: f32 = 5.5;
+pub(crate) const DESPEJE_LINEA: f32 = 3.0;
+pub(crate) const INTERLINEA: f32 = 1.15;
+pub(crate) const MARGEN_X: f32 = 1.0;
 
 /// Resultado de generar la hoja CORP-01 en memoria.
 #[derive(Debug, Clone)]
@@ -26,19 +26,19 @@ pub struct PdfCorp01 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Alineacion {
+pub(crate) enum Alineacion {
     Izquierda,
     Centro,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Casilla {
-    clave: &'static str,
-    x0: f32,
-    x1: f32,
-    y_linea: f32,
-    y_tope: f32,
-    alineacion: Alineacion,
+pub(crate) struct Casilla {
+    pub(crate) clave: &'static str,
+    pub(crate) x0: f32,
+    pub(crate) x1: f32,
+    pub(crate) y_linea: f32,
+    pub(crate) y_tope: f32,
+    pub(crate) alineacion: Alineacion,
 }
 
 // 1 subdelegación: base en 143 pt (= 146 - 3), alineada a la izquierda.
@@ -107,7 +107,7 @@ struct DisposicionTexto {
 /// Normaliza un texto a caracteres representables en Latin-1 antes de medir y escribir:
 /// guiones largos → `-`, comillas tipográficas → `"` / `'`, `…` → `...`, espacios raros → `' '`,
 /// y cualquier otro carácter fuera de Latin-1 mediante `unidecode`.
-fn normalizar_latin(texto: &str) -> String {
+pub(crate) fn normalizar_latin(texto: &str) -> String {
     let mut out = String::with_capacity(texto.len());
     for ch in texto.chars() {
         match ch {
@@ -146,7 +146,7 @@ fn normalizar_latin(texto: &str) -> String {
 }
 
 /// Mide el ancho de `texto` con las métricas exactas de `font` a `tam` puntos.
-fn medir_ancho(font: &Font, texto: &str, tam: f32) -> f32 {
+pub(crate) fn medir_ancho(font: &Font, texto: &str, tam: f32) -> f32 {
     let mut unidades = 0.0_f32;
     for ch in texto.chars() {
         let g = font.encode_character(ch as i32).unwrap_or(0);
@@ -158,7 +158,7 @@ fn medir_ancho(font: &Font, texto: &str, tam: f32) -> f32 {
 
 /// Parte un texto demasiado largo en tantas líneas como requiera a `tam` puntos,
 /// sin perder ni recortar ningún carácter.
-fn partir_sin_recortar(font: &Font, texto: &str, ancho_disp: f32, tam: f32) -> Vec<String> {
+pub(crate) fn partir_sin_recortar(font: &Font, texto: &str, ancho_disp: f32, tam: f32) -> Vec<String> {
     let mut lineas: Vec<String> = Vec::new();
     let mut actual = String::new();
 
@@ -269,7 +269,7 @@ fn calcular_disposicion(font: &Font, casilla: &Casilla, texto: &str) -> Disposic
     }
 }
 
-fn escribir_casilla(
+pub(crate) fn escribir_casilla(
     shape: &mut Shape<'_>,
     font: &Font,
     casilla: &Casilla,
@@ -342,7 +342,7 @@ fn escribir_marca_x(shape: &mut Shape<'_>, font: &Font, centro: (f32, f32)) -> R
     Ok(())
 }
 
-fn escribir_fecha(
+pub(crate) fn escribir_fecha(
     shape: &mut Shape<'_>,
     font: &Font,
     fecha: Option<chrono::NaiveDate>,

@@ -160,7 +160,7 @@ fn clave_movimientos_salario(id_rev: Uuid) -> String {
     format!("movimientos_salario:{id_rev}")
 }
 
-fn leer_json<T: DeserializeOwned>(c: &mut Client, clave: &str) -> Result<Option<T>, String> {
+pub fn leer_json<T: DeserializeOwned>(c: &mut Client, clave: &str) -> Result<Option<T>, String> {
     let fila = c
         .query_opt("SELECT valor FROM sync_estado WHERE clave = $1", &[&clave])
         .map_err(|e| format!("No se pudo leer «{clave}»: {}", format_pg_error(&e)))?;
@@ -172,7 +172,7 @@ fn leer_json<T: DeserializeOwned>(c: &mut Client, clave: &str) -> Result<Option<
     Ok(Some(parsed))
 }
 
-fn guardar_json<T: Serialize>(c: &mut Client, clave: &str, valor: &T) -> Result<(), String> {
+pub fn guardar_json<T: Serialize>(c: &mut Client, clave: &str, valor: &T) -> Result<(), String> {
     let json = serde_json::to_string(valor)
         .map_err(|e| format!("No se pudo serializar «{clave}»: {e}"))?;
     c.execute(
@@ -182,6 +182,38 @@ fn guardar_json<T: Serialize>(c: &mut Client, clave: &str, valor: &T) -> Result<
     )
     .map_err(|e| format!("No se pudo guardar «{clave}»: {}", format_pg_error(&e)))?;
     Ok(())
+}
+
+/// Lee en una sola consulta todas las entradas de `sync_estado` cuya clave inicia con `prefijo`.
+pub fn leer_todos_por_prefijo<T: DeserializeOwned>(
+    c: &mut Client,
+    prefijo: &str,
+) -> Result<Vec<(String, T)>, String> {
+    let patron = format!("{prefijo}%");
+    let filas = c
+        .query(
+            "SELECT clave, valor FROM sync_estado WHERE clave LIKE $1 ORDER BY clave",
+            &[&patron],
+        )
+        .map_err(|e| {
+            format!(
+                "No se pudieron leer las entradas con prefijo «{prefijo}»: {}",
+                format_pg_error(&e)
+            )
+        })?;
+
+    let mut out = Vec::new();
+    for fila in filas {
+        let clave: String = fila.get(0);
+        let Some(valor) = fila.get::<_, Option<String>>(1) else {
+            continue;
+        };
+        match serde_json::from_str::<T>(&valor) {
+            Ok(dato) => out.push((clave, dato)),
+            Err(e) => log::warn!("Dato guardado inválido en «{clave}»: {e}"),
+        }
+    }
+    Ok(out)
 }
 
 pub fn leer_registro(c: &mut Client, id_rp: Uuid) -> Result<Option<Corp02RegistroGuardado>, String> {

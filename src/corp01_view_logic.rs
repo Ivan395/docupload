@@ -7,22 +7,25 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
+use rust_decimal::{Decimal, RoundingStrategy};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use uuid::Uuid;
 
 use crate::corp01::{self, DatosCorp01};
+use crate::corp01_escrito::{self, DatosEscritoCorp01, ObraEscritoCorp01};
 use crate::corp01_pdf;
 use crate::corp02::{self, Domicilio};
 use crate::corp02_view_logic::{
     construir_subtitulo, correo_valido, exigir_cp, formatear_fecha_dmy, limpiar_folio_archivo,
-    parsear_fecha_dmy,
+    lugar_por_defecto, parsear_fecha_dmy, solo_si_difiere,
 };
 use crate::db::corp02_datos::{
     self, Corp01RegistroGuardado, Corp01RevisionGuardada, Corp02RegistroGuardado,
     Corp02RevisionGuardada, DespachoContacto,
 };
 use crate::db::entregables::{fetch_reporte_header_y_periodo, formatear_periodo};
+use crate::db::prorrateo::decimal_desde_f64;
 use crate::db::reporte_liquidaciones::{fetch_reporte_liquidaciones, ReporteFinalHeaderMeta};
 use crate::db::DbPool;
 use crate::form_errors::{self, ErroresFormulario};
@@ -31,12 +34,17 @@ use crate::temporales;
 use crate::{AppData, AppLogic, MainWindow};
 
 const FILTRO_PDF: (&str, &[&str]) = ("Documento PDF (*.pdf)", &["pdf"]);
+const FILTRO_WORD: (&str, &[&str]) = ("Documento de Word (*.docx)", &["docx"]);
 const ESCALA_VISTA_PREVIA: f32 = 2.0;
 
 #[derive(Clone, Debug, Default)]
 struct ObraUbicacion {
     etiqueta: String,
+    registro: String,
     ubicacion: String,
+    fecha_inicio: Option<NaiveDate>,
+    fecha_fin: Option<NaiveDate>,
+    monto: Option<Decimal>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -54,6 +62,7 @@ struct CatalogoCorp01 {
 struct Corp01SessionState {
     id_revision: Option<Uuid>,
     id_registro_patronal: Option<Uuid>,
+    id_cliente: Option<Uuid>,
     nombre_revision: String,
     meta: ReporteFinalHeaderMeta,
     periodo: Option<(NaiveDate, NaiveDate)>,
@@ -64,12 +73,15 @@ struct Corp01SessionState {
     lugar_propuesto: String,
     obras: Vec<ObraUbicacion>,
     trabajadores_auto: u32,
+    fecha_solicitud: Option<NaiveDate>,
     despacho_contacto: DespachoContacto,
 }
 
 struct DatosAperturaDb {
     id_revision: Uuid,
     id_registro_patronal: Option<Uuid>,
+    id_cliente: Option<Uuid>,
+    tiene_membrete: bool,
     nombre_revision: String,
     meta: ReporteFinalHeaderMeta,
     periodo: Option<(NaiveDate, NaiveDate)>,
@@ -79,36 +91,13 @@ struct DatosAperturaDb {
     catalogo: CatalogoCorp01,
     obras: Vec<ObraUbicacion>,
     trabajadores_auto: u32,
+    fecha_solicitud: Option<NaiveDate>,
     c02_reg: Option<Corp02RegistroGuardado>,
     c02_rev: Option<Corp02RevisionGuardada>,
     c01_reg: Option<Corp01RegistroGuardado>,
     c01_rev: Option<Corp01RevisionGuardada>,
     despacho_guardado: Option<DespachoContacto>,
     otros_registros: Vec<Corp02RegistroGuardado>,
-}
-
-/// Si `valor` (recortado) coincide con el catálogo (sin importar mayúsculas), devuelve vacío
-/// para que solo se guarde lo que difiere.
-fn solo_si_difiere(valor: &str, catalogo: &str) -> String {
-    let v = valor.trim();
-    if v.eq_ignore_ascii_case(catalogo.trim()) {
-        String::new()
-    } else {
-        v.to_string()
-    }
-}
-
-fn lugar_por_defecto(subdelegacion: &str, entidad: &str) -> String {
-    let mut partes = Vec::new();
-    let s = subdelegacion.trim();
-    let e = entidad.trim();
-    if !s.is_empty() {
-        partes.push(s.to_uppercase());
-    }
-    if !e.is_empty() && !e.eq_ignore_ascii_case(s) {
-        partes.push(e.to_uppercase());
-    }
-    partes.join(", ")
 }
 
 fn nombre_archivo_corp01(
@@ -368,12 +357,47 @@ fn validar_campos(
     e
 }
 
-fn publicar_avisos(win: &MainWindow, st: &Corp01SessionState, datos: &DatosCorp01) {
-    let avisos: Vec<SharedString> = datos
-        .avisos(&st.catalogo.entidad_registro, &st.catalogo.prefijo_folio)
-        .into_iter()
-        .map(Into::into)
+fn armar_datos_escrito(st: &Corp01SessionState, datos: &DatosCorp01) -> DatosEscritoCorp01 {
+    let obras = st
+        .obras
+        .iter()
+        .map(|o| ObraEscritoCorp01 {
+            registro: o.registro.clone(),
+            fecha_inicio: o.fecha_inicio,
+            fecha_fin: o.fecha_fin,
+            monto: o.monto,
+            domicilio: o.ubicacion.clone(),
+        })
         .collect();
+    DatosEscritoCorp01 {
+        delegacion: st.meta.delegacion.trim().to_string(),
+        subdelegacion: datos.subdelegacion.trim().to_string(),
+        razon_social: datos.razon_social.trim().to_string(),
+        registro: datos.registro.trim().to_string(),
+        folio: datos.folio.trim().to_string(),
+        representante: datos.representante.trim().to_string(),
+        fiscal: datos.fiscal.clone(),
+        centro: datos.centro.clone(),
+        lugar: datos.lugar.trim().to_string(),
+        fecha: datos.fecha,
+        obras,
+    }
+}
+
+fn publicar_avisos(win: &MainWindow, st: &Corp01SessionState, datos: &DatosCorp01) {
+    let anio_sol = st.fecha_solicitud.map(|f| f.year());
+    let trab_rev = (st.trabajadores_auto > 0).then_some(st.trabajadores_auto);
+    let mut lista = datos.avisos_con_contexto(
+        &st.catalogo.entidad_registro,
+        &st.catalogo.prefijo_folio,
+        anio_sol,
+        trab_rev,
+    );
+    if let Some(aviso_prima) = corp01::aviso_prima_difiere(&datos.prima, &st.catalogo.prima) {
+        lista.push(aviso_prima);
+    }
+    lista.extend(armar_datos_escrito(st, datos).avisos());
+    let avisos: Vec<SharedString> = lista.into_iter().map(Into::into).collect();
     win.global::<AppData>()
         .set_corp01_avisos(ModelRc::new(VecModel::from(avisos)));
 }
@@ -447,15 +471,41 @@ fn recordar_en(
     datos: &DatosCorp01,
     hoy: NaiveDate,
 ) {
+    let mut despacho_efectivo = match corp02_datos::leer_despacho_contacto(client) {
+        Ok(Some(c)) => c.recortado(),
+        Ok(None) => DespachoContacto::default(),
+        Err(e) => {
+            log::warn!("CORP-01: no se pudo leer el contacto del despacho: {e}");
+            st.despacho_contacto.recortado()
+        }
+    };
+    let capturado = DespachoContacto {
+        telefono: datos.telefono.trim().to_string(),
+        correo: datos.correo.trim().to_string(),
+    };
+    if !capturado.esta_vacio() && despacho_efectivo.esta_vacio() {
+        match corp02_datos::guardar_despacho_contacto(client, &capturado) {
+            Ok(()) => despacho_efectivo = capturado,
+            Err(e) => {
+                log::warn!("CORP-01: no se pudo recordar el contacto del despacho: {e}");
+            }
+        }
+    }
+
     if let Some(rp) = st.id_registro_patronal {
         let fiscal = crate::corp02_view_logic::domicilio_si_difiere(&datos.fiscal, &st.fiscal_propuesto);
         let lugar = solo_si_difiere(&datos.lugar, &st.lugar_propuesto);
+        let (telefono, correo) = crate::corp02_view_logic::contacto_si_difiere(
+            &datos.telefono,
+            &datos.correo,
+            &despacho_efectivo,
+        );
         if let Err(e) = corp02_datos::guardar_registro_compartido_corp01(
             client,
             rp,
             &fiscal,
-            &datos.telefono,
-            &datos.correo,
+            &telefono,
+            &correo,
             &lugar,
         ) {
             log::warn!("CORP-01: no se pudo recordar datos compartidos del registro: {e}");
@@ -469,19 +519,6 @@ fn recordar_en(
         };
         if let Err(e) = corp02_datos::guardar_corp01_registro(client, rp, &reg_c01) {
             log::warn!("CORP-01: no se pudo recordar datos CORP-01 del registro: {e}");
-        }
-    }
-
-    let capturado = DespachoContacto {
-        telefono: datos.telefono.trim().to_string(),
-        correo: datos.correo.trim().to_string(),
-    };
-    if !capturado.esta_vacio() {
-        let actual = corp02_datos::leer_despacho_contacto(client).ok().flatten();
-        if actual.map(|c| c.esta_vacio()).unwrap_or(true) {
-            if let Err(e) = corp02_datos::guardar_despacho_contacto(client, &capturado) {
-                log::warn!("CORP-01: no se pudo recordar el contacto del despacho: {e}");
-            }
         }
     }
 
@@ -587,7 +624,10 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                          COALESCE(TRIM(cl.nombre), ''), \
                          COALESCE(TRIM(f.codigo), ''), \
                          COALESCE(TRIM(f.actividad), ''), \
-                         COALESCE(c.curp, '') \
+                         COALESCE(c.curp, ''), \
+                         r.fecha_aprobacion_imss, \
+                         r.fecha_entrega_imss, \
+                         rp.id_cliente \
                          FROM revisiones r \
                          LEFT JOIN registros_patronales rp ON rp.id = r.id_registro_patronal \
                          LEFT JOIN clientes c ON c.id = rp.id_cliente \
@@ -614,6 +654,9 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     fraccion_codigo,
                     fraccion_actividad,
                     curp,
+                    fecha_aprobacion_imss,
+                    fecha_entrega_imss,
+                    id_cliente,
                 ) = match fila_cat {
                     Some(f) => (
                         f.get::<_, Option<Uuid>>(0),
@@ -630,6 +673,9 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         f.get::<_, String>(11),
                         f.get::<_, String>(12),
                         f.get::<_, String>(13),
+                        f.get::<_, Option<NaiveDate>>(14),
+                        f.get::<_, Option<NaiveDate>>(15),
+                        f.get::<_, Option<Uuid>>(16),
                     ),
                     None => (
                         None,
@@ -646,7 +692,22 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         String::new(),
                         String::new(),
                         String::new(),
+                        None,
+                        None,
+                        None,
                     ),
+                };
+                let fecha_solicitud = fecha_aprobacion_imss.or(fecha_entrega_imss);
+
+                let tiene_membrete = match id_cliente {
+                    Some(id) => match crate::membrete::existe(id) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            log::warn!("CORP-01: no se pudo verificar membrete del cliente {id}: {e}");
+                            false
+                        }
+                    },
+                    None => false,
                 };
 
                 let actividad = if !rp_actividad.trim().is_empty() {
@@ -670,7 +731,8 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
 
                 let filas_obras = client
                     .query(
-                        "SELECT COALESCE(numero, ''), COALESCE(tipo_obra, ''), COALESCE(ubicacion, '') \
+                        "SELECT COALESCE(numero, ''), COALESCE(tipo_obra, ''), COALESCE(ubicacion, ''), \
+                         fecha_inicio, fecha_fin, monto \
                          FROM registros_obras \
                          WHERE id_revision = $1 AND creado_usuario = 1 AND activa = 1 \
                          ORDER BY numero",
@@ -684,14 +746,31 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         let numero: String = f.get(0);
                         let tipo: String = f.get(1);
                         let ubicacion: String = f.get(2);
-                        let etiqueta = if numero.trim().is_empty() {
+                        let fecha_inicio: Option<NaiveDate> = f.get(3);
+                        let fecha_fin: Option<NaiveDate> = f.get(4);
+                        let monto_db: Option<f64> = f.get(5);
+                        let monto = monto_db
+                            .filter(|m| m.is_finite() && *m > 0.0)
+                            .map(|m| {
+                                decimal_desde_f64(m)
+                                    .round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+                            });
+                        let registro = numero.trim().to_string();
+                        let etiqueta = if registro.is_empty() {
                             ubicacion.trim().to_string()
                         } else if tipo.trim().is_empty() {
-                            numero.trim().to_string()
+                            registro.clone()
                         } else {
-                            format!("{} · {}", numero.trim(), tipo.trim())
+                            format!("{registro} · {}", tipo.trim())
                         };
-                        ObraUbicacion { etiqueta, ubicacion }
+                        ObraUbicacion {
+                            etiqueta,
+                            registro,
+                            ubicacion,
+                            fecha_inicio,
+                            fecha_fin,
+                            monto,
+                        }
                     })
                     .collect();
 
@@ -723,6 +802,8 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 Ok(DatosAperturaDb {
                     id_revision: id_rev,
                     id_registro_patronal,
+                    id_cliente,
+                    tiene_membrete,
                     nombre_revision,
                     meta,
                     periodo,
@@ -732,6 +813,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     catalogo,
                     obras,
                     trabajadores_auto,
+                    fecha_solicitud,
                     c02_reg,
                     c02_rev,
                     c01_reg,
@@ -795,6 +877,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     let Ok(mut st) = sess.lock() else { return };
                     st.id_revision = Some(datos_db.id_revision);
                     st.id_registro_patronal = datos_db.id_registro_patronal;
+                    st.id_cliente = datos_db.id_cliente;
                     st.nombre_revision = datos_db.nombre_revision;
                     st.meta = datos_db.meta;
                     st.periodo = datos_db.periodo;
@@ -805,6 +888,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     st.lugar_propuesto = lugar_prop;
                     st.obras = datos_db.obras;
                     st.trabajadores_auto = datos_db.trabajadores_auto;
+                    st.fecha_solicitud = datos_db.fecha_solicitud;
                     st.despacho_contacto = despacho_actual.clone();
 
                     form_errors::limpiar(win);
@@ -815,6 +899,8 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     d.set_corp01_obra_idx(0);
                     d.set_corp01_despacho_telefono(despacho_actual.telefono.into());
                     d.set_corp01_despacho_correo(despacho_actual.correo.into());
+                    d.set_corp01_tiene_membrete(datos_db.tiene_membrete);
+                    d.set_corp01_usar_membrete(true);
                     d.set_corp01_ajustados(ModelRc::default());
                     d.set_corp01_preview_cargando(false);
                     d.set_corp01_preview_error("".into());
@@ -1106,6 +1192,114 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 }
                 Err(e) => {
                     form_errors::mostrar_error_general(win, "No se pudo generar el PDF", &e);
+                }
+            },
+        );
+    });
+
+    // Validar, recordar y exportar el escrito de solicitud en Word (.docx).
+    let ui_weak_word = main_window.as_weak();
+    let pool_word = db_pool.clone();
+    let sess_word = session.clone();
+    app_logic.on_corp01_exportar_word(move || {
+        let Some(win) = ui_weak_word.upgrade() else { return };
+        let (escrito, avisos_escrito, out_file, usar_membrete, id_cliente) = {
+            let Ok(st) = sess_word.lock() else { return };
+            let datos = leer_datos_de_ui(&win, &st);
+            let d = win.global::<AppData>();
+            form_errors::limpiar(&win);
+            publicar_avisos(&win, &st, &datos);
+
+            if !catalogo_completo(&win, &datos) {
+                d.set_corp01_paso(0);
+                return;
+            }
+            let errores = validar_campos(
+                &datos,
+                &d.get_corp01_trabajadores(),
+                &d.get_corp01_fecha(),
+                &d.get_corp01_fecha_oficio(),
+            );
+            if !errores.is_empty() {
+                d.set_corp01_paso(0);
+                form_errors::mostrar_errores(&win, &errores);
+                return;
+            }
+
+            let escrito = armar_datos_escrito(&st, &datos);
+            if escrito.obras.is_empty() {
+                form_errors::mostrar_error_general(
+                    &win,
+                    "No hay obras para el escrito",
+                    "La revisión no tiene obras activas registradas. Agrega al menos un registro de obra antes de generar el escrito de la CORP-01.",
+                );
+                return;
+            }
+
+            recordar(&pool_word, &st, &datos);
+            let avisos_escrito = escrito.avisos();
+            let nombre = corp01_escrito::nombre_archivo(&escrito.folio, &escrito.obras);
+            let out_file = temporales::subdir("reportes").join(nombre);
+            let usar_membrete = d.get_corp01_tiene_membrete() && d.get_corp01_usar_membrete();
+            (escrito, avisos_escrito, out_file, usar_membrete, st.id_cliente)
+        };
+
+        ejecutar_con_avance(
+            &win,
+            "Generando escrito CORP-01",
+            "Construyendo documento Word…",
+            move || -> Result<PathBuf, String> {
+                let memb = if usar_membrete {
+                    let Some(id_cli) = id_cliente else {
+                        return Err("No se identificó el cliente para leer su membrete. Desmarca «Usar membrete del cliente» para generar el escrito sin encabezado.".to_string());
+                    };
+                    match crate::membrete::leer(id_cli) {
+                        Ok(Some(m)) => Some(m),
+                        Ok(None) => {
+                            return Err("El cliente ya no tiene membrete disponible. Desmarca «Usar membrete del cliente» para generar el escrito sin encabezado.".to_string());
+                        }
+                        Err(e) => {
+                            return Err(format!("No se pudo leer el membrete del cliente: {e}. Puedes desmarcar «Usar membrete del cliente» para generar el escrito sin encabezado."));
+                        }
+                    }
+                } else {
+                    None
+                };
+                corp01_escrito::exportar(&out_file, &escrito, memb.as_ref())?;
+                Ok(out_file)
+            },
+            move |win, resultado| match resultado {
+                Ok(out_file) => match temporales::guardar_como(
+                    &out_file,
+                    "Guardar escrito CORP-01",
+                    FILTRO_WORD,
+                ) {
+                    Ok(Some(destino)) => {
+                        let _ = std::fs::remove_file(&out_file);
+                        let nota_avisos = if avisos_escrito.is_empty() {
+                            String::new()
+                        } else {
+                            " Revisa los avisos de obras sin fecha o sin monto.".to_string()
+                        };
+                        crate::show_toast_message(
+                            win,
+                            &format!("Escrito Word guardado: {}.{nota_avisos}", destino.display()),
+                        );
+                        if let Some(carpeta) = destino.parent() {
+                            crate::open_folder_in_os(carpeta);
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = std::fs::remove_file(&out_file);
+                        crate::show_toast_message(win, "No se guardó el escrito Word.");
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&out_file);
+                        form_errors::mostrar_error_general(win, "No se pudo guardar el Word", &e);
+                    }
+                },
+                Err(e) => {
+                    form_errors::mostrar_error_general(win, "No se pudo generar el Word", &e);
                 }
             },
         );
@@ -1428,5 +1622,79 @@ mod tests {
         assert_eq!(rev2.cuotas, vec![cuota]);
         assert_eq!(rev2.trabajadores, 8);
         assert_eq!(rev2.fecha, NaiveDate::from_ymd_opt(2026, 12, 10));
+    }
+
+    #[test]
+    fn recordar_contacto_solo_si_difiere_del_despacho() {
+        let mut c = crate::db::local::pruebas::conectar();
+        let (rp1, rp2, rp3) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let hoy = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+
+        let base_st = |id_rp: Uuid| Corp01SessionState {
+            id_registro_patronal: Some(id_rp),
+            ..Default::default()
+        };
+
+        // 1) Sin contacto general previo: el primero se guarda como contacto del despacho
+        //    y el registro patronal queda vacío para heredar cambios futuros.
+        let datos1 = DatosCorp01 {
+            telefono: "8441000001".into(),
+            correo: "despacho@prueba.example".into(),
+            ..Default::default()
+        };
+        recordar_en(&mut c, &base_st(rp1), &datos1, hoy);
+        let desp1 = corp02_datos::leer_despacho_contacto(&mut c).unwrap().unwrap();
+        assert_eq!(desp1.telefono, "8441000001");
+        assert_eq!(desp1.correo, "despacho@prueba.example");
+        let reg1 = corp02_datos::leer_registro(&mut c, rp1).unwrap().unwrap();
+        assert_eq!(reg1.telefono, "");
+        assert_eq!(reg1.correo, "");
+
+        // 2) Segundo registro con el mismo contacto (ignorando mayúsculas en correo): queda vacío.
+        let datos2 = DatosCorp01 {
+            telefono: " 8441000001 ".into(),
+            correo: "DESPACHO@PRUEBA.EXAMPLE".into(),
+            ..Default::default()
+        };
+        recordar_en(&mut c, &base_st(rp2), &datos2, hoy);
+        let reg2 = corp02_datos::leer_registro(&mut c, rp2).unwrap().unwrap();
+        assert_eq!(reg2.telefono, "");
+        assert_eq!(reg2.correo, "");
+
+        // 3) Tercer registro con teléfono propio y correo general: solo guarda el teléfono.
+        let datos3 = DatosCorp01 {
+            telefono: "8449990003".into(),
+            correo: "despacho@prueba.example".into(),
+            ..Default::default()
+        };
+        recordar_en(&mut c, &base_st(rp3), &datos3, hoy);
+        let reg3 = corp02_datos::leer_registro(&mut c, rp3).unwrap().unwrap();
+        assert_eq!(reg3.telefono, "8449990003");
+        assert_eq!(reg3.correo, "");
+
+        // 4) Al cambiar el contacto general del despacho, rp1 y rp2 toman el nuevo;
+        //    rp3 conserva su teléfono propio y recibe el nuevo correo general.
+        let desp_nuevo = DespachoContacto {
+            telefono: "8442000002".into(),
+            correo: "nuevo@prueba.example".into(),
+        };
+        corp02_datos::guardar_despacho_contacto(&mut c, &desp_nuevo).unwrap();
+        let res1 = corp02_datos::resolver_contacto(Some(&reg1), Some(&desp_nuevo), &[]);
+        assert_eq!(res1.telefono, "8442000002");
+        assert_eq!(res1.correo, "nuevo@prueba.example");
+        let res3 = corp02_datos::resolver_contacto(Some(&reg3), Some(&desp_nuevo), &[]);
+        assert_eq!(res3.telefono, "8449990003");
+        assert_eq!(res3.correo, "nuevo@prueba.example");
+
+        // 5) Si rp3 vuelve a usar el contacto general actual, se limpia a vacío.
+        let datos3_gen = DatosCorp01 {
+            telefono: "8442000002".into(),
+            correo: "nuevo@prueba.example".into(),
+            ..Default::default()
+        };
+        recordar_en(&mut c, &base_st(rp3), &datos3_gen, hoy);
+        let reg3_limpio = corp02_datos::leer_registro(&mut c, rp3).unwrap().unwrap();
+        assert_eq!(reg3_limpio.telefono, "");
+        assert_eq!(reg3_limpio.correo, "");
     }
 }

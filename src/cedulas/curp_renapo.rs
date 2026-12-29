@@ -192,7 +192,7 @@ pub fn calcular_digito_verificador_curp(curp_17: &str) -> char {
 }
 
 /// Genera la CURP oficial de 18 caracteres para un trabajador según las normas de RENAPO.
-/// - `nombre`: Nombre completo del empleado (ej. "ACOSTA JUAREZ DANIEL").
+/// - `nombre`: Nombre completo del empleado (ej. "SALAZAR MENA TOMAS").
 /// - `rfc_opt`: RFC del empleado (si existe, se aprovechan las 4 letras y 6 dígitos de fecha).
 /// - `nss_opt`: Número de Seguridad Social (permite inferir año de nacimiento si falta fecha).
 /// - `sexo_opt`: Sexo opcional ('H' o 'M'). Si es None, se infiere del nombre.
@@ -355,54 +355,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_calculo_curp_daniel_acosta() {
+    fn test_calculo_curp_tomas_salazar() {
         let curp = calcular_curp_oficial(
-            "ACOSTA JUAREZ DANIEL",
-            Some("AOJD821108XYZ"),
-            Some("32998253382"),
+            "SALAZAR MENA TOMAS",
+            Some("SAMT840512XYZ"),
+            Some("00998400014"),
             Some('H'),
             Some("CL"),
         );
-        assert_eq!(curp, "AOJD821108HCLCRN06");
+        assert_eq!(curp, "SAMT840512HCLLNM00");
         assert!(validar_curp_formato(&curp));
     }
 
     #[test]
-    fn test_calculo_curp_america_carrizales() {
+    fn test_calculo_curp_lucia_delgado() {
         let curp = calcular_curp_oficial(
-            "CARRIZALES OLIVERA AMERICA YAMILETH",
-            Some("CAOA050318XYZ"),
-            Some("26200567340"),
+            "DELGADO PARRA LUCIA FERNANDA",
+            Some("DEPL040615XYZ"),
+            Some("00220400048"),
             Some('M'),
             Some("CL"),
         );
-        assert_eq!(curp, "CAOA050318MCLRLMA8");
+        assert_eq!(curp, "DEPL040615MCLLRCA5");
         assert!(validar_curp_formato(&curp));
     }
 
     #[test]
-    fn test_calculo_curp_luis_zavala() {
+    fn test_calculo_curp_diego_paredes() {
         let curp = calcular_curp_oficial(
-            "ZAVALA CARDONA LUIS FERNANDO",
-            Some("ZACL020108XYZ"),
-            Some("68170261207"),
+            "PAREDES NORIEGA DIEGO ALEJANDRO",
+            Some("PAND030921XYZ"),
+            Some("00210300059"),
             Some('H'),
             Some("CL"),
         );
-        assert_eq!(curp, "ZACL020108HCLVRSA1");
+        assert_eq!(curp, "PAND030921HCLRRGA6");
         assert!(validar_curp_formato(&curp));
     }
 
     #[test]
-    fn test_calculo_curp_marisol_castillo() {
+    fn test_calculo_curp_claudia_serrano() {
         let curp = calcular_curp_oficial(
-            "CASTILLO SANCHEZ MARISOL",
-            Some("CASM830208XYZ"),
-            Some("39988207914"),
+            "SERRANO VEGA CLAUDIA",
+            Some("SEVC850214XYZ"),
+            Some("00058500067"),
             Some('M'),
             Some("DF"),
         );
-        assert_eq!(curp, "CASM830208MDFSNR07");
+        assert_eq!(curp, "SEVC850214MDFRGL09");
         assert!(validar_curp_formato(&curp));
     }
 }

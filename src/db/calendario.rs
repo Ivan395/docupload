@@ -33,6 +33,9 @@ pub struct CalendarRevision {
     pub fecha_aprobacion_prorroga: Option<NaiveDate>,
     pub fecha_entrega_con_prorroga: Option<NaiveDate>,
     pub pidio_prorroga: bool,
+    pub fecha_vencimiento_complementaria: Option<NaiveDate>,
+    pub fecha_vencimiento_diferencias: Option<NaiveDate>,
+    pub fecha_vencimiento_retomar: Option<NaiveDate>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -300,6 +303,12 @@ pub fn fetch_all_revisions_for_calendar(
         .query(query, &[])
         .map_err(|e| format!("Error consultando revisiones para calendario: {}", e))?;
 
+    // Una sola consulta (`clave LIKE 'plazos_tramite:%'`) para complementar los 120 días y vencimientos.
+    let plazos_por_rev = crate::plazos_tramite::leer_todos_guardados(client).unwrap_or_else(|e| {
+        log::warn!("No se pudieron leer plazos_tramite para el calendario: {e}");
+        Default::default()
+    });
+
     let mut list = Vec::new();
     for row in rows {
         let id_u: Uuid = row.get(0);
@@ -320,6 +329,9 @@ pub fn fetch_all_revisions_for_calendar(
         let _raw_f_ent_pror: Option<NaiveDate> = row.get(14);
         let pidio_pror: bool = row.get(15);
 
+        let guardados = plazos_por_rev.get(&id_u);
+        let entrega_comp = guardados.and_then(|g| g.entrega_complementaria);
+
         // Autocálculo de alta precisión según reglas legales IMSS:
         // 1. Fecha Máxima Aprobación IMSS: 15 días hábiles a partir de Fecha Entrega IMSS
         let f_max_aprob_imss = f_ent_imss.map(|d| add_business_days(d, 15, Some(holidays)));
@@ -328,8 +340,9 @@ pub fn fetch_all_revisions_for_calendar(
         let base_aprob = f_aprob_imss.or(f_max_aprob_imss);
         let f_max_ent_rev = base_aprob.map(|d| add_business_days(d, 40, Some(holidays)));
 
-        // 3. Fecha Máxima Entrega IMSS: 120 días hábiles a partir de Fecha Entrega Revisión (si se ha entregado)
-        let f_max_ent_imss = f_ent_rev.map(|d| add_business_days(d, 120, Some(holidays)));
+        // 3. Fecha Máxima Entrega IMSS: 120 días hábiles a partir de la complementaria o, si no hubo, de la CORP-02
+        let f_max_ent_imss =
+            crate::plazos_tramite::limite_revision_imss(f_ent_rev, entrega_comp, holidays);
 
         // 4. Fecha Entrega con Prórroga: 10 días hábiles a partir de Fecha Máxima Entrega Revisión (si pidió prórroga o tiene fecha aprobación prórroga)
         let f_ent_pror = if pidio_pror || f_aprob_pror.is_some() {
@@ -337,6 +350,18 @@ pub fn fetch_all_revisions_for_calendar(
         } else {
             None
         };
+
+        let f_venc_comp = guardados.and_then(|g| {
+            crate::plazos_tramite::limite_complementaria(g.notificacion_complementaria, holidays)
+        });
+        let f_venc_dif = guardados.and_then(|g| {
+            crate::plazos_tramite::limite_oficio_diferencias(
+                g.notificacion_oficio_diferencias,
+                holidays,
+            )
+        });
+        let f_venc_ret = guardados
+            .and_then(|g| crate::plazos_tramite::limite_retomar(g.notificacion_no_validacion));
 
         list.push(CalendarRevision {
             id: id_u.to_string(),
@@ -355,6 +380,9 @@ pub fn fetch_all_revisions_for_calendar(
             fecha_aprobacion_prorroga: f_aprob_pror,
             fecha_entrega_con_prorroga: f_ent_pror,
             pidio_prorroga: pidio_pror,
+            fecha_vencimiento_complementaria: f_venc_comp,
+            fecha_vencimiento_diferencias: f_venc_dif,
+            fecha_vencimiento_retomar: f_venc_ret,
         });
     }
 
@@ -366,6 +394,14 @@ struct MilestoneBadgeDef {
     fg: &'static str,
     bg: &'static str,
     _border: &'static str,
+}
+
+/// Indica si la revisión ya está en fase del trámite `FINALIZADA` (sin vencimientos pendientes).
+pub fn esta_finalizada(rev: &CalendarRevision) -> bool {
+    crate::db::fases_revision::indice_fase(
+        crate::db::fases_revision::TipoFase::Revision,
+        &rev.estatus,
+    ) == 2
 }
 
 /// Etiqueta legible de una revisión para las celdas del calendario.
@@ -423,6 +459,7 @@ pub fn generate_month_cells(
         let mut highlight_label = String::new();
 
         if let Some(rev) = selected_rev {
+            let finalizada = esta_finalizada(rev);
             // Selected revision: highlight with specific distinctive milestone colors
             // 1. Fecha Entrega IMSS (Azul #2563eb)
             if rev.fecha_entrega_imss == Some(cur_date) {
@@ -438,7 +475,7 @@ pub fn generate_month_cells(
             }
 
             // 2. Fecha Máxima Aprobación IMSS (Cian / Sky #0284c7)
-            if rev.fecha_maxima_aprobacion_imss == Some(cur_date) {
+            if !finalizada && rev.fecha_maxima_aprobacion_imss == Some(cur_date) {
                 badges.push(MilestoneBadgeDef {
                     label: "Máx. Aprob. IMSS (15d)".to_string(),
                     fg: "#0369a1",
@@ -464,7 +501,7 @@ pub fn generate_month_cells(
             }
 
             // 4. Fecha Máxima Entrega Revisión (Púrpura #7c3aed): se conserva al resaltar una revisión para mostrar su cronograma completo.
-            if rev.fecha_maxima_entrega_revision == Some(cur_date) {
+            if !finalizada && rev.fecha_maxima_entrega_revision == Some(cur_date) {
                 badges.push(MilestoneBadgeDef {
                     label: "Máx. Entrega Rev. (40d)".to_string(),
                     fg: "#6d28d9",
@@ -490,7 +527,7 @@ pub fn generate_month_cells(
             }
 
             // 6. Fecha Máxima Entrega IMSS (Rosa/Rojo #e11d48)
-            if rev.fecha_maxima_entrega_imss == Some(cur_date) {
+            if !finalizada && rev.fecha_maxima_entrega_imss == Some(cur_date) {
                 badges.push(MilestoneBadgeDef {
                     label: "Máx. Entrega IMSS (120d)".to_string(),
                     fg: "#be123c",
@@ -516,7 +553,7 @@ pub fn generate_month_cells(
             }
 
             // 8. Fecha Entrega con Prórroga (Fucsia/Violeta #c026d3)
-            if rev.fecha_entrega_con_prorroga == Some(cur_date) {
+            if !finalizada && rev.fecha_entrega_con_prorroga == Some(cur_date) {
                 badges.push(MilestoneBadgeDef {
                     label: "Entrega Prórroga (+10d)".to_string(),
                     fg: "#a21caf",
@@ -527,10 +564,50 @@ pub fn generate_month_cells(
                 highlight_color = "#c026d3".to_string();
                 highlight_label = "Fecha Entrega con Prórroga (10 días hábiles)".to_string();
             }
+
+            // 9. Vencimiento Información Complementaria (10 días hábiles)
+            if !finalizada && rev.fecha_vencimiento_complementaria == Some(cur_date) {
+                badges.push(MilestoneBadgeDef {
+                    label: "Vence Comp. (10d)".to_string(),
+                    fg: "#92400e",
+                    bg: "#fef3c7",
+                    _border: "#f59e0b",
+                });
+                is_highlighted = true;
+                highlight_color = "#d97706".to_string();
+                highlight_label = "Vencimiento Información Complementaria (10 días hábiles)".to_string();
+            }
+
+            // 10. Vencimiento Oficio de Diferencias (15 días hábiles)
+            if !finalizada && rev.fecha_vencimiento_diferencias == Some(cur_date) {
+                badges.push(MilestoneBadgeDef {
+                    label: "Vence Diferencias (15d)".to_string(),
+                    fg: "#9a3412",
+                    bg: "#ffedd5",
+                    _border: "#fb923c",
+                });
+                is_highlighted = true;
+                highlight_color = "#ea580c".to_string();
+                highlight_label = "Vencimiento Oficio de Diferencias (15 días hábiles)".to_string();
+            }
+
+            // 11. Vencimiento para retomar corrección no validada (60 días naturales)
+            if !finalizada && rev.fecha_vencimiento_retomar == Some(cur_date) {
+                badges.push(MilestoneBadgeDef {
+                    label: "Vence Retomar (60d nat.)".to_string(),
+                    fg: "#991b1b",
+                    bg: "#fee2e2",
+                    _border: "#f87171",
+                });
+                is_highlighted = true;
+                highlight_color = "#dc2626".to_string();
+                highlight_label = "Vencimiento para retomar corrección (60 días naturales)".to_string();
+            }
         } else {
             // All revisions: show badges for all milestones across revisions
             for r in revisions {
                 let fol = etiqueta_revision(&r.folio, &r.nombre);
+                let finalizada = esta_finalizada(r);
 
                 if r.fecha_entrega_imss == Some(cur_date) {
                     badges.push(MilestoneBadgeDef {
@@ -540,7 +617,7 @@ pub fn generate_month_cells(
                         _border: "#3b82f6",
                     });
                 }
-                if r.fecha_maxima_aprobacion_imss == Some(cur_date) {
+                if !finalizada && r.fecha_maxima_aprobacion_imss == Some(cur_date) {
                     badges.push(MilestoneBadgeDef {
                         label: format!("Máx: {}", fol),
                         fg: "#0369a1",
@@ -556,8 +633,9 @@ pub fn generate_month_cells(
                         _border: "#10b981",
                     });
                 }
-                // Si ya se entregó la revisión, su plazo máximo no se muestra como pendiente en la cuadrícula general.
-                if r.fecha_entrega_revision.is_none()
+                // Si ya se entregó la revisión o está finalizada, su plazo máximo no se muestra como pendiente en la cuadrícula general.
+                if !finalizada
+                    && r.fecha_entrega_revision.is_none()
                     && r.fecha_maxima_entrega_revision == Some(cur_date)
                 {
                     badges.push(MilestoneBadgeDef {
@@ -575,7 +653,7 @@ pub fn generate_month_cells(
                         _border: "#14b8a6",
                     });
                 }
-                if r.fecha_maxima_entrega_imss == Some(cur_date) {
+                if !finalizada && r.fecha_maxima_entrega_imss == Some(cur_date) {
                     badges.push(MilestoneBadgeDef {
                         label: format!("120d: {}", fol),
                         fg: "#be123c",
@@ -591,12 +669,36 @@ pub fn generate_month_cells(
                         _border: "#f97316",
                     });
                 }
-                if r.fecha_entrega_con_prorroga == Some(cur_date) {
+                if !finalizada && r.fecha_entrega_con_prorroga == Some(cur_date) {
                     badges.push(MilestoneBadgeDef {
                         label: format!("+10d: {}", fol),
                         fg: "#a21caf",
                         bg: "#fae8ff",
                         _border: "#d946ef",
+                    });
+                }
+                if !finalizada && r.fecha_vencimiento_complementaria == Some(cur_date) {
+                    badges.push(MilestoneBadgeDef {
+                        label: format!("Comp: {}", fol),
+                        fg: "#92400e",
+                        bg: "#fef3c7",
+                        _border: "#f59e0b",
+                    });
+                }
+                if !finalizada && r.fecha_vencimiento_diferencias == Some(cur_date) {
+                    badges.push(MilestoneBadgeDef {
+                        label: format!("Dif: {}", fol),
+                        fg: "#9a3412",
+                        bg: "#ffedd5",
+                        _border: "#fb923c",
+                    });
+                }
+                if !finalizada && r.fecha_vencimiento_retomar == Some(cur_date) {
+                    badges.push(MilestoneBadgeDef {
+                        label: format!("Ret: {}", fol),
+                        fg: "#991b1b",
+                        bg: "#fee2e2",
+                        _border: "#f87171",
                     });
                 }
             }
@@ -698,6 +800,7 @@ pub fn get_milestones_for_date(
 ) -> Vec<DayMilestoneDetail> {
     let mut details = Vec::new();
     for r in revisions {
+        let finalizada = esta_finalizada(r);
         let fol = if r.folio.is_empty() || r.folio == "S/F" {
             "S/F".to_string()
         } else {
@@ -719,7 +822,7 @@ pub fn get_milestones_for_date(
             });
         }
 
-        if r.fecha_maxima_aprobacion_imss == Some(date) {
+        if !finalizada && r.fecha_maxima_aprobacion_imss == Some(date) {
             details.push(DayMilestoneDetail {
                 rev_id: r.id.clone(),
                 folio: fol.clone(),
@@ -749,8 +852,16 @@ pub fn get_milestones_for_date(
             });
         }
 
-        // Si ya se entregó la revisión, su plazo máximo no se lista como pendiente.
-        if r.fecha_entrega_revision.is_none() && r.fecha_maxima_entrega_revision == Some(date) {
+        // Si ya se entregó la revisión o está finalizada, su plazo máximo no se lista como pendiente.
+        if !finalizada
+            && r.fecha_entrega_revision.is_none()
+            && r.fecha_maxima_entrega_revision == Some(date)
+        {
+            let desc = if r.fecha_aprobacion_imss.is_none() {
+                "Plazo improrrogable de 40 días hábiles tras la aprobación IMSS para entrega del dictamen (estimada: falta la fecha de aceptación)."
+            } else {
+                "Plazo improrrogable de 40 días hábiles tras la aprobación IMSS para entrega del dictamen."
+            };
             details.push(DayMilestoneDetail {
                 rev_id: r.id.clone(),
                 folio: fol.clone(),
@@ -758,7 +869,7 @@ pub fn get_milestones_for_date(
                 rp_numero: r.rp_numero.clone(),
                 cliente_nombre: r.cliente_nombre.clone(),
                 milestone_name: "Fecha Máx. Entrega Revisión (40 días hábiles)".to_string(),
-                milestone_desc: "Plazo improrrogable de 40 días hábiles tras la aprobación IMSS para entrega del dictamen.".to_string(),
+                milestone_desc: desc.to_string(),
                 color_fg: "#6d28d9".to_string(),
                 color_bg: "#ede9fe".to_string(),
                 color_border: "#8b5cf6".to_string(),
@@ -780,7 +891,7 @@ pub fn get_milestones_for_date(
             });
         }
 
-        if r.fecha_maxima_entrega_imss == Some(date) {
+        if !finalizada && r.fecha_maxima_entrega_imss == Some(date) {
             details.push(DayMilestoneDetail {
                 rev_id: r.id.clone(),
                 folio: fol.clone(),
@@ -810,7 +921,7 @@ pub fn get_milestones_for_date(
             });
         }
 
-        if r.fecha_entrega_con_prorroga == Some(date) {
+        if !finalizada && r.fecha_entrega_con_prorroga == Some(date) {
             details.push(DayMilestoneDetail {
                 rev_id: r.id.clone(),
                 folio: fol.clone(),
@@ -822,6 +933,51 @@ pub fn get_milestones_for_date(
                 color_fg: "#a21caf".to_string(),
                 color_bg: "#fae8ff".to_string(),
                 color_border: "#d946ef".to_string(),
+            });
+        }
+
+        if !finalizada && r.fecha_vencimiento_complementaria == Some(date) {
+            details.push(DayMilestoneDetail {
+                rev_id: r.id.clone(),
+                folio: fol.clone(),
+                nombre: r.nombre.clone(),
+                rp_numero: r.rp_numero.clone(),
+                cliente_nombre: r.cliente_nombre.clone(),
+                milestone_name: "Vencimiento Información Complementaria (10 días hábiles)".to_string(),
+                milestone_desc: "Plazo de 10 días hábiles desde la notificación del requerimiento de información complementaria (art. 180 RACERF).".to_string(),
+                color_fg: "#92400e".to_string(),
+                color_bg: "#fef3c7".to_string(),
+                color_border: "#f59e0b".to_string(),
+            });
+        }
+
+        if !finalizada && r.fecha_vencimiento_diferencias == Some(date) {
+            details.push(DayMilestoneDetail {
+                rev_id: r.id.clone(),
+                folio: fol.clone(),
+                nombre: r.nombre.clone(),
+                rp_numero: r.rp_numero.clone(),
+                cliente_nombre: r.cliente_nombre.clone(),
+                milestone_name: "Vencimiento Oficio de Diferencias (15 días hábiles)".to_string(),
+                milestone_desc: "Plazo de 15 días hábiles desde la notificación del oficio de diferencias (art. 180 RACERF).".to_string(),
+                color_fg: "#9a3412".to_string(),
+                color_bg: "#ffedd5".to_string(),
+                color_border: "#fb923c".to_string(),
+            });
+        }
+
+        if !finalizada && r.fecha_vencimiento_retomar == Some(date) {
+            details.push(DayMilestoneDetail {
+                rev_id: r.id.clone(),
+                folio: fol.clone(),
+                nombre: r.nombre.clone(),
+                rp_numero: r.rp_numero.clone(),
+                cliente_nombre: r.cliente_nombre.clone(),
+                milestone_name: "Vencimiento para retomar corrección (60 días naturales)".to_string(),
+                milestone_desc: "Criterio del despacho: 60 días naturales desde la notificación de no validación.".to_string(),
+                color_fg: "#991b1b".to_string(),
+                color_bg: "#fee2e2".to_string(),
+                color_border: "#f87171".to_string(),
             });
         }
     }
@@ -850,7 +1006,19 @@ pub fn recalculate_affected_revisions(
         )
         .map_err(|e| format!("Error consultando revisiones para recálculo: {}", e))?;
 
-    let mut affected_count = 0;
+    // Una sola consulta (`clave LIKE 'plazos_tramite:%'`) para usar entrega_complementaria.
+    let plazos_por_rev = crate::plazos_tramite::leer_todos_guardados(client).unwrap_or_else(|e| {
+        log::warn!("No se pudieron leer plazos_tramite para recálculo: {e}");
+        Default::default()
+    });
+
+    let mut updates: Vec<(
+        Uuid,
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+    )> = Vec::new();
 
     for row in rows {
         let rev_id: Uuid = row.get(0);
@@ -864,11 +1032,16 @@ pub fn recalculate_affected_revisions(
         let current_ent_pror: Option<NaiveDate> = row.get(8);
         let pidio_pror: bool = row.get(9);
 
+        let entrega_comp = plazos_por_rev
+            .get(&rev_id)
+            .and_then(|g| g.entrega_complementaria);
+
         // Recalculate legal deadlines with the current set of holidays
         let new_max_aprob = f_ent_imss.map(|d| add_business_days(d, 15, Some(holidays)));
         let base_aprob = f_aprob_imss.or(new_max_aprob);
         let new_max_ent_rev = base_aprob.map(|d| add_business_days(d, 40, Some(holidays)));
-        let new_max_ent_imss = f_ent_rev.map(|d| add_business_days(d, 120, Some(holidays)));
+        let new_max_ent_imss =
+            crate::plazos_tramite::limite_revision_imss(f_ent_rev, entrega_comp, holidays);
         let new_ent_pror = if pidio_pror || f_aprob_pror.is_some() {
             new_max_ent_rev.map(|d_max| add_business_days(d_max, 10, Some(holidays)))
         } else {
@@ -881,29 +1054,47 @@ pub fn recalculate_affected_revisions(
             || new_ent_pror != current_ent_pror;
 
         if has_changed {
-            client
-                .execute(
-                    "UPDATE revisiones SET
-                        fecha_maxima_aprobacion_imss = $2,
-                        fecha_maxima_entrega_revision = $3,
-                        fecha_maxima_entrega_imss = $4,
-                        fecha_entrega_con_prorroga = $5
-                     WHERE id = $1",
-                    &[
-                        &rev_id,
-                        &new_max_aprob,
-                        &new_max_ent_rev,
-                        &new_max_ent_imss,
-                        &new_ent_pror,
-                    ],
-                )
-                .map_err(|e| format!("Error actualizando fechas de revisión {}: {}", rev_id, e))?;
-
-            affected_count += 1;
+            updates.push((
+                rev_id,
+                new_max_aprob,
+                new_max_ent_rev,
+                new_max_ent_imss,
+                new_ent_pror,
+            ));
         }
     }
 
-    Ok(affected_count)
+    if updates.is_empty() {
+        return Ok(0);
+    }
+
+    let mut tx = client
+        .transaction()
+        .map_err(|e| format!("Error iniciando transacción de recálculo: {}", e))?;
+
+    for (rev_id, new_max_aprob, new_max_ent_rev, new_max_ent_imss, new_ent_pror) in &updates {
+        tx.execute(
+            "UPDATE revisiones SET
+                fecha_maxima_aprobacion_imss = $2,
+                fecha_maxima_entrega_revision = $3,
+                fecha_maxima_entrega_imss = $4,
+                fecha_entrega_con_prorroga = $5
+             WHERE id = $1",
+            &[
+                rev_id,
+                new_max_aprob,
+                new_max_ent_rev,
+                new_max_ent_imss,
+                new_ent_pror,
+            ],
+        )
+        .map_err(|e| format!("Error actualizando fechas de revisión {}: {}", rev_id, e))?;
+    }
+
+    tx.commit()
+        .map_err(|e| format!("Error confirmando recálculo de revisiones: {}", e))?;
+
+    Ok(updates.len())
 }
 
 #[cfg(test)]
@@ -1065,5 +1256,89 @@ mod tests {
         assert_eq!(celda_max_sel.milestone_count, 1);
         assert_eq!(celda_max_sel.badge1_label, "Máx. Entrega Rev. (40d)");
         assert!(celda_max_sel.is_highlighted);
+    }
+
+    #[test]
+    fn finalizada_oculta_vencimientos_pendientes_y_mantiene_fechas_reales() {
+        let f = |d| NaiveDate::from_ymd_opt(2026, 9, d).unwrap();
+        let rev = CalendarRevision {
+            id: "rev-fin".to_string(),
+            nombre: "Obra Concluida".to_string(),
+            folio: "0503/CCE/2026/0010S".to_string(),
+            estatus: "FINALIZADA".to_string(),
+            fecha_entrega_imss: Some(f(2)),
+            fecha_maxima_aprobacion_imss: Some(f(5)),
+            fecha_aprobacion_imss: Some(f(6)),
+            fecha_maxima_entrega_revision: Some(f(10)),
+            fecha_entrega_revision: Some(f(11)),
+            fecha_maxima_entrega_imss: Some(f(15)),
+            fecha_aprobacion_prorroga: Some(f(16)),
+            fecha_entrega_con_prorroga: Some(f(18)),
+            fecha_vencimiento_complementaria: Some(f(20)),
+            fecha_vencimiento_diferencias: Some(f(22)),
+            fecha_vencimiento_retomar: Some(f(24)),
+            ..Default::default()
+        };
+        assert!(esta_finalizada(&rev));
+
+        let lista = [rev];
+        for sel in [None, Some("rev-fin")] {
+            let cells = generate_month_cells(2026, 9, f(1), &[], &lista, sel);
+            let conteo = |d: u32| {
+                cells
+                    .iter()
+                    .find(|c| c.is_current_month && c.day_number == d as i32)
+                    .unwrap()
+                    .milestone_count
+            };
+            // Fechas reales siguen visibles.
+            for d in [2, 6, 11, 16] {
+                assert_eq!(conteo(d), 1, "día real {d} con sel={sel:?}");
+            }
+            // Vencimientos pendientes no se muestran.
+            for d in [5, 10, 15, 18, 20, 22, 24] {
+                assert_eq!(conteo(d), 0, "vencimiento {d} con sel={sel:?}");
+            }
+        }
+
+        // Detalle del día: reales sí, pendientes no.
+        for d in [2, 6, 11, 16] {
+            assert_eq!(get_milestones_for_date(f(d), &lista).len(), 1);
+        }
+        for d in [5, 10, 15, 18, 20, 22, 24] {
+            assert!(get_milestones_for_date(f(d), &lista).is_empty());
+        }
+    }
+
+    #[test]
+    fn cuarenta_dias_sin_aceptacion_indica_estimada_en_detalle() {
+        let f_max = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
+        let sin_aprob = CalendarRevision {
+            id: "r1".to_string(),
+            nombre: "Pendiente aceptación".to_string(),
+            folio: "0503/CCE/2026/0020S".to_string(),
+            estatus: "EN REVISIÓN".to_string(),
+            fecha_aprobacion_imss: None,
+            fecha_maxima_entrega_revision: Some(f_max),
+            fecha_entrega_revision: None,
+            ..Default::default()
+        };
+        let con_aprob = CalendarRevision {
+            id: "r2".to_string(),
+            fecha_aprobacion_imss: NaiveDate::from_ymd_opt(2026, 8, 6),
+            ..sin_aprob.clone()
+        };
+
+        let det_est = get_milestones_for_date(f_max, &[sin_aprob]);
+        assert_eq!(det_est.len(), 1);
+        assert!(det_est[0]
+            .milestone_desc
+            .contains("(estimada: falta la fecha de aceptación)"));
+
+        let det_real = get_milestones_for_date(f_max, &[con_aprob]);
+        assert_eq!(det_real.len(), 1);
+        assert!(!det_real[0]
+            .milestone_desc
+            .contains("(estimada: falta la fecha de aceptación)"));
     }
 }

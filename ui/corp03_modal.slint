@@ -1,0 +1,404 @@
+// Modal de «Prórroga CORP-03» (solo lectura en base de datos): muestra los datos
+// fiscales y de la revisión y permite ajustar teléfono, correo, motivo, lugar y fecha
+// antes de generar el PDF oficial del IMSS.
+import { ScrollView, LineEdit, TextEdit } from "std-widgets.slint";
+import { AppData, AppLogic } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+import { FormField, FormErrorBanner } from "form_field.slint";
+import { DatePickerField } from "date_picker.slint";
+
+component DatoSoloLectura inherits Rectangle {
+    min-width: 0px;
+    in property <string> etiqueta;
+    in property <string> valor;
+
+    background: #f1f5f9;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: #e2e8f0;
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 2px;
+
+        Text {
+            text: root.etiqueta;
+            font-size: 9.5px;
+            font-weight: 700;
+            color: #64748b;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.valor != "" ? root.valor : "—";
+            font-size: 11.5px;
+            font-weight: 600;
+            color: #0f172a;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component DatoValorSoloLectura inherits Rectangle {
+    min-width: 0px;
+    in property <string> valor;
+
+    background: #f1f5f9;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: #e2e8f0;
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+
+        Text {
+            text: root.valor != "" ? root.valor : "—";
+            font-size: 11.5px;
+            font-weight: 600;
+            color: #0f172a;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component Corp03Modal inherits ModalOverlay {
+    ancho-max: 860px;
+    alto-contenido: 780px;
+    cerrar-con-fondo: false;
+
+    init => {
+        scope.focus();
+    }
+
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AppLogic.corp03_cerrar();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            // Encabezado
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Text {
+                        text: "Prórroga CORP-03";
+                        font-size: 17px;
+                        font-weight: 800;
+                        color: #0f172a;
+                        wrap: word-wrap;
+                    }
+                    if AppData.corp03_subtitulo != "" : Text {
+                        text: AppData.corp03_subtitulo;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #64748b;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: close_c03.has-hover ? #fee2e2 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+
+                    Text {
+                        text: "✕";
+                        font-size: 14px;
+                        font-weight: 800;
+                        color: #b91c1c;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close_c03 := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.corp03_cerrar(); }
+                    }
+                }
+            }
+
+            FormErrorBanner { }
+
+            ScrollView {
+                content-width: self.width;
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    padding-right: 12px;
+                    padding-bottom: 8px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "Los datos de identificación, folio, domicilio y representante son de solo lectura. Al guardar el PDF no se modifica la base de datos.";
+                        font-size: 11.5px;
+                        color: #64748b;
+                        wrap: word-wrap;
+                    }
+
+                    // Avisos (no bloquean)
+                    if AppData.corp03_avisos.length > 0 : Rectangle {
+                        background: #fef3c7;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #fcd34d;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 4px;
+
+                            Text {
+                                text: "Avisos";
+                                font-size: 12px;
+                                font-weight: 800;
+                                color: #92400e;
+                                wrap: word-wrap;
+                            }
+                            for aviso in AppData.corp03_avisos : Text {
+                                text: "• " + aviso;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: #92400e;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Datos de solo lectura
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            DatoSoloLectura { horizontal-stretch: 2; etiqueta: "Razón social"; valor: AppData.corp03_razon_social; }
+                            DatoSoloLectura { horizontal-stretch: 1; etiqueta: "Registro patronal"; valor: AppData.corp03_registro; }
+                            DatoSoloLectura { horizontal-stretch: 1; etiqueta: "RFC"; valor: AppData.corp03_rfc; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FormField {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                cross-axis-self-alignment: start;
+                                label: "Folio";
+                                campo: "corp03_folio";
+                                required: true;
+                                DatoValorSoloLectura { valor: AppData.corp03_folio; }
+                            }
+                            FormField {
+                                horizontal-stretch: 1.5;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                cross-axis-self-alignment: start;
+                                label: "Representante legal";
+                                campo: "corp03_representante";
+                                required: true;
+                                DatoValorSoloLectura { valor: AppData.corp03_representante; }
+                            }
+                        }
+
+                        FormField {
+                            label: "Domicilio fiscal";
+                            campo: "corp03_domicilio";
+                            required: true;
+                            DatoValorSoloLectura { valor: AppData.corp03_domicilio; }
+                        }
+                    }
+
+                    // Campos editables
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Datos de la solicitud de prórroga";
+                                font-size: 12.5px;
+                                font-weight: 800;
+                                color: #0f172a;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Teléfono";
+                                    campo: "corp03_telefono";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp03_telefono;
+                                        edited(v) => {
+                                            AppLogic.limpiar_error_campo("corp03_telefono");
+                                            AppData.corp03_telefono = v;
+                                        }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1.6;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Correo electrónico";
+                                    campo: "corp03_correo";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        text: AppData.corp03_correo;
+                                        edited(v) => {
+                                            AppLogic.limpiar_error_campo("corp03_correo");
+                                            AppData.corp03_correo = v;
+                                        }
+                                    }
+                                }
+                            }
+
+                            FormField {
+                                label: "Motivo de la prórroga";
+                                campo: "corp03_motivo";
+                                required: true;
+                                ayuda: "Se acomoda en 7 renglones sobre el formato oficial.";
+                                TextEdit {
+                                    height: 120px;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    text <=> AppData.corp03_motivo;
+                                    changed text => {
+                                        AppLogic.limpiar_error_campo("corp03_motivo");
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                FormField {
+                                    horizontal-stretch: 1.6;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Lugar";
+                                    campo: "corp03_lugar";
+                                    required: true;
+                                    LineEdit {
+                                        height: 34px;
+                                        placeholder-text: "Ej. TORREÓN, COAHUILA";
+                                        text: AppData.corp03_lugar;
+                                        edited(v) => {
+                                            AppLogic.limpiar_error_campo("corp03_lugar");
+                                            AppData.corp03_lugar = v;
+                                        }
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Fecha";
+                                    campo: "corp03_fecha";
+                                    required: true;
+                                    DatePickerField {
+                                        date-val <=> AppData.corp03_fecha;
+                                        changed date-val => {
+                                            AppLogic.limpiar_error_campo("corp03_fecha");
+                                        }
+                                        placeholder-text: "DD/MM/YYYY";
+                                        enabled: true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pie siempre visible
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: btn_c03_can.has-hover ? #f1f5f9 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Cancelar";
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: #475569;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_c03_can := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.corp03_cerrar(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: btn_c03_pdf.has-hover ? #15803d : #16a34a;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Guardar PDF…";
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_c03_pdf := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.corp03_guardar_pdf(); }
+                    }
+                }
+            }
+        }
+    }
+}

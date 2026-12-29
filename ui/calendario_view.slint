@@ -3,9 +3,12 @@ import { AppData, AppLogic, CalendarDayCell, CalendarHolidayItem, CalendarRevisi
 import { DatePickerField } from "date_picker.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { Buscador } from "common.slint";
+import { SeguimientoModal } from "seguimiento_modal.slint";
 
 export component CalendarioView inherits Rectangle {
     background: #f8fafc;
+    min-height: 0px;
+    clip: true;
 
     VerticalLayout {
         padding: 20px;
@@ -83,7 +86,7 @@ export component CalendarioView inherits Rectangle {
                         background: #fef3c7;
                         border-width: 1px;
                         border-color: #fde68a;
-                        y: (parent.height - self.height) / 2;
+                        cross-axis-self-alignment: center;
 
                         HorizontalLayout {
                             padding-left: 12px;
@@ -116,7 +119,7 @@ export component CalendarioView inherits Rectangle {
                         background: #eff6ff;
                         border-width: 1px;
                         border-color: #bfdbfe;
-                        y: (parent.height - self.height) / 2;
+                        cross-axis-self-alignment: center;
 
                         HorizontalLayout {
                             padding-left: 12px;
@@ -142,12 +145,47 @@ export component CalendarioView inherits Rectangle {
                         }
                     }
 
+                    // Botón Excel de seguimiento
+                    Rectangle {
+                        height: 40px;
+                        border-radius: 8px;
+                        background: btn_seg.has-hover ? #e2e8f0 : #f8fafc;
+                        border-width: 1px;
+                        border-color: #cbd5e1;
+                        cross-axis-self-alignment: center;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            Text {
+                                text: "📊";
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "Excel de seguimiento";
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                color: #1e293b;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        btn_seg := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppLogic.seguimiento_abrir(); }
+                        }
+                    }
+
                     // Botón Agregar Día Festivo
                     Rectangle {
                         height: 40px;
                         border-radius: 8px;
                         background: btn_add_hol.has-hover ? #1d4ed8 : #1e3a8a;
-                        y: (parent.height - self.height) / 2;
+                        cross-axis-self-alignment: center;
 
                         HorizontalLayout {
                             padding-left: 14px;
@@ -467,190 +505,199 @@ export component CalendarioView inherits Rectangle {
                 }
 
                 // Matriz de 6 Filas x 7 Días (42 celdas calculadas en Rust)
-                VerticalLayout {
-                    spacing: 6px;
+                // (en pantallas bajas se desplaza; antes empujaba la vista fuera de la ventana)
+                desplazable := ScrollView {
                     vertical-stretch: 1;
+                    min-height: 0px;
+                    content-width: self.width;
+                    content-height: Math.max(self.height, 6 * 84px + 5 * 6px);
 
-                    for row_idx in 6 : HorizontalLayout {
+                    cuadricula := VerticalLayout {
+                        width: desplazable.width;
+                        height: desplazable.content-height;
                         spacing: 6px;
-                        vertical-stretch: 1;
 
-                        for col_idx in 7 : Rectangle {
-                            property <int> cell_index: row_idx * 7 + col_idx;
-                            property <CalendarDayCell> cell: AppData.cal_day_cells[cell_index];
-
-                            horizontal-stretch: 1;
-                            preferred-width: 0px;
-                            min-width: 0px;
+                        for row_idx in 6 : HorizontalLayout {
+                            spacing: 6px;
                             vertical-stretch: 1;
-                            min-height: 84px;
-                            border-radius: 8px;
-                            clip: true;
 
-                            // Fondo condicional
-                            background: cell.is_highlighted ? (cell_touch.has-hover ? #e0f2fe : #f0f9ff) :
-                                        (cell.is_today ? (cell_touch.has-hover ? #dbeafe : #eff6ff) :
-                                        (cell.is_holiday ? (cell_touch.has-hover ? #fef3c7 : #fffbeb) :
-                                        (cell.is_weekend ? #f8fafc :
-                                        (cell_touch.has-hover ? #f1f5f9 : #ffffff))));
+                            for col_idx in 7 : Rectangle {
+                                property <int> cell_index: row_idx * 7 + col_idx;
+                                property <CalendarDayCell> cell: AppData.cal_day_cells[cell_index];
 
-                            // Borde condicional
-                            border-width: cell.is_highlighted ? 2px : (cell.is_today ? 2px : 1px);
-                            border-color: cell.is_highlighted ? cell.highlight_color :
-                                         (cell.is_today ? #2563eb :
-                                         (cell.is_holiday ? #fde68a : #e2e8f0));
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                vertical-stretch: 1;
+                                min-height: 84px;
+                                border-radius: 8px;
+                                clip: true;
 
-                            // Contenido de la Celda del Día
-                            VerticalLayout {
-                                padding: 6px;
-                                spacing: 4px;
-                                alignment: space-between;
+                                // Fondo condicional
+                                background: cell.is_highlighted ? (cell_touch.has-hover ? #e0f2fe : #f0f9ff) :
+                                            (cell.is_today ? (cell_touch.has-hover ? #dbeafe : #eff6ff) :
+                                            (cell.is_holiday ? (cell_touch.has-hover ? #fef3c7 : #fffbeb) :
+                                            (cell.is_weekend ? #f8fafc :
+                                            (cell_touch.has-hover ? #f1f5f9 : #ffffff))));
 
-                                // Encabezado de la celda: Número del día y badges de estado
-                                HorizontalLayout {
+                                // Borde condicional
+                                border-width: cell.is_highlighted ? 2px : (cell.is_today ? 2px : 1px);
+                                border-color: cell.is_highlighted ? cell.highlight_color :
+                                             (cell.is_today ? #2563eb :
+                                             (cell.is_holiday ? #fde68a : #e2e8f0));
+
+                                // Contenido de la Celda del Día
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 4px;
                                     alignment: space-between;
 
-                                    // Número de día
-                                    Text {
-                                        text: "" + cell.day_number;
-                                        font-size: cell.is_today ? 13.5px : 12px;
-                                        font-weight: cell.is_today || cell.is_highlighted ? 800 : 600;
-                                        color: !cell.is_current_month ? #94a3b8 :
-                                               (cell.is_today ? #1d4ed8 :
-                                               (col_idx == 6 ? #dc2626 : #0f172a));
-                                        vertical-alignment: center;
+                                    // Encabezado de la celda: Número del día y badges de estado
+                                    HorizontalLayout {
+                                        alignment: space-between;
+
+                                        // Número de día
+                                        Text {
+                                            text: "" + cell.day_number;
+                                            font-size: cell.is_today ? 13.5px : 12px;
+                                            font-weight: cell.is_today || cell.is_highlighted ? 800 : 600;
+                                            color: !cell.is_current_month ? #94a3b8 :
+                                                   (cell.is_today ? #1d4ed8 :
+                                                   (col_idx == 6 ? #dc2626 : #0f172a));
+                                            vertical-alignment: center;
+                                        }
+
+                                        // Indicador "HOY"
+                                        if cell.is_today : Rectangle {
+                                            height: 18px;
+                                            cross-axis-self-alignment: center;
+                                            border-radius: 4px;
+                                            background: #2563eb;
+                                            HorizontalLayout {
+                                                padding-left: 5px;
+                                                padding-right: 5px;
+                                                alignment: center;
+                                                Text {
+                                                    text: "HOY";
+                                                    font-size: 9px;
+                                                    font-weight: 800;
+                                                    color: #ffffff;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
                                     }
 
-                                    // Indicador "HOY"
-                                    if cell.is_today : Rectangle {
-                                        height: 18px;
-                                        cross-axis-self-alignment: center;
-                                        border-radius: 4px;
-                                        background: #2563eb;
-                                        HorizontalLayout {
-                                            padding-left: 5px;
-                                            padding-right: 5px;
-                                            alignment: center;
-                                            Text {
-                                                text: "HOY";
-                                                font-size: 9px;
-                                                font-weight: 800;
-                                                color: #ffffff;
-                                                vertical-alignment: center;
+                                    // Si tiene eventos / festivos / hitos
+                                    VerticalLayout {
+                                        spacing: 3px;
+                                        alignment: end;
+
+                                        // Indicador de Día Festivo IMSS (si aplica)
+                                        if cell.is_holiday : Rectangle {
+                                            min-height: 18px;
+                                            border-radius: 4px;
+                                            background: #fef3c7;
+                                            border-width: 1px;
+                                            border-color: #fde68a;
+                                            clip: true;
+
+                                            HorizontalLayout {
+                                                padding-top: 2px;
+                                                padding-bottom: 2px;
+                                                padding-left: 4px;
+                                                padding-right: 4px;
+                                                spacing: 3px;
+                                                Text { text: "🎉"; font-size: 8.5px; vertical-alignment: center; }
+                                                Text {
+                                                    text: cell.holiday_motivo != "" ? cell.holiday_motivo : "Inhábil IMSS";
+                                                    font-size: 8.5px;
+                                                    font-weight: 700;
+                                                    color: #92400e;
+                                                    wrap: word-wrap;
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    vertical-alignment: center;
+                                                }
                                             }
+                                        }
+
+                                        // Si hay resumen compacto (cuando hay muchos eventos)
+                                        if cell.summary_label != "" : Rectangle {
+                                            min-height: 18px;
+                                            border-radius: 3px;
+                                            background: #eff6ff;
+                                            border-width: 1px;
+                                            border-color: #bfdbfe;
+                                            clip: true;
+
+                                            HorizontalLayout {
+                                                padding-top: 2px;
+                                                padding-bottom: 2px;
+                                                padding-left: 4px;
+                                                padding-right: 4px;
+                                                alignment: center;
+                                                Text {
+                                                    text: cell.summary_label;
+                                                    font-size: 8.5px;
+                                                    font-weight: 800;
+                                                    color: #1e40af;
+                                                    wrap: word-wrap;
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        // Si no hay summary_label pero sí badge1
+                                        if cell.summary_label == "" && cell.badge1_label != "" : Rectangle {
+                                            min-height: 18px;
+                                            border-radius: 3px;
+                                            background: cell.badge1_color_bg;
+                                            clip: true;
+
+                                            HorizontalLayout {
+                                                padding-top: 2px;
+                                                padding-bottom: 2px;
+                                                padding-left: 4px;
+                                                padding-right: 4px;
+                                                spacing: 3px;
+                                                Rectangle {
+                                                    width: 4px;
+                                                    height: 4px;
+                                                    border-radius: 2px;
+                                                    background: cell.badge1_color_fg;
+                                                    cross-axis-self-alignment: center;
+                                                }
+                                                Text {
+                                                    text: cell.badge1_label;
+                                                    font-size: 8.5px;
+                                                    font-weight: 700;
+                                                    color: cell.badge1_color_fg;
+                                                    wrap: word-wrap;
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        // Indicador de más hitos si no hay summary
+                                        if cell.summary_label == "" && cell.more_count > 0 : Text {
+                                            text: "+" + cell.more_count + " más";
+                                            font-size: 8.5px;
+                                            font-weight: 700;
+                                            color: #64748b;
+                                            horizontal-alignment: right;
                                         }
                                     }
                                 }
 
-                                // Si tiene eventos / festivos / hitos
-                                VerticalLayout {
-                                    spacing: 3px;
-                                    alignment: end;
-
-                                    // Indicador de Día Festivo IMSS (si aplica)
-                                    if cell.is_holiday : Rectangle {
-                                        min-height: 18px;
-                                        border-radius: 4px;
-                                        background: #fef3c7;
-                                        border-width: 1px;
-                                        border-color: #fde68a;
-                                        clip: true;
-
-                                        HorizontalLayout {
-                                            padding-top: 2px;
-                                            padding-bottom: 2px;
-                                            padding-left: 4px;
-                                            padding-right: 4px;
-                                            spacing: 3px;
-                                            Text { text: "🎉"; font-size: 8.5px; vertical-alignment: center; }
-                                            Text {
-                                                text: cell.holiday_motivo != "" ? cell.holiday_motivo : "Inhábil IMSS";
-                                                font-size: 8.5px;
-                                                font-weight: 700;
-                                                color: #92400e;
-                                                wrap: word-wrap;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                    }
-
-                                    // Si hay resumen compacto (cuando hay muchos eventos)
-                                    if cell.summary_label != "" : Rectangle {
-                                        min-height: 18px;
-                                        border-radius: 3px;
-                                        background: #eff6ff;
-                                        border-width: 1px;
-                                        border-color: #bfdbfe;
-                                        clip: true;
-
-                                        HorizontalLayout {
-                                            padding-top: 2px;
-                                            padding-bottom: 2px;
-                                            padding-left: 4px;
-                                            padding-right: 4px;
-                                            alignment: center;
-                                            Text {
-                                                text: cell.summary_label;
-                                                font-size: 8.5px;
-                                                font-weight: 800;
-                                                color: #1e40af;
-                                                wrap: word-wrap;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                    }
-
-                                    // Si no hay summary_label pero sí badge1
-                                    if cell.summary_label == "" && cell.badge1_label != "" : Rectangle {
-                                        min-height: 18px;
-                                        border-radius: 3px;
-                                        background: cell.badge1_color_bg;
-                                        clip: true;
-
-                                        HorizontalLayout {
-                                            padding-top: 2px;
-                                            padding-bottom: 2px;
-                                            padding-left: 4px;
-                                            padding-right: 4px;
-                                            spacing: 3px;
-                                            Rectangle {
-                                                width: 4px;
-                                                height: 4px;
-                                                border-radius: 2px;
-                                                background: cell.badge1_color_fg;
-                                                cross-axis-self-alignment: center;
-                                            }
-                                            Text {
-                                                text: cell.badge1_label;
-                                                font-size: 8.5px;
-                                                font-weight: 700;
-                                                color: cell.badge1_color_fg;
-                                                wrap: word-wrap;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                    }
-
-                                    // Indicador de más hitos si no hay summary
-                                    if cell.summary_label == "" && cell.more_count > 0 : Text {
-                                        text: "+" + cell.more_count + " más";
-                                        font-size: 8.5px;
-                                        font-weight: 700;
-                                        color: #64748b;
-                                        horizontal-alignment: right;
-                                    }
+                                cell_touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { AppLogic.cal_day_clicked(cell.date_iso); }
                                 }
-                            }
-
-                            cell_touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { AppLogic.cal_day_clicked(cell.date_iso); }
                             }
                         }
                     }
@@ -2126,5 +2173,11 @@ export component CalendarioView inherits Rectangle {
                 }
             }
         }
+    }
+
+    // Modal: Excel de seguimiento de obras
+    if AppData.seguimiento_mostrar : SeguimientoModal {
+        width: 100%;
+        height: 100%;
     }
 }
