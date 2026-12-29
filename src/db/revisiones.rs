@@ -30,6 +30,8 @@ pub struct RevisionItem {
     /// Fin del periodo revisado. None si no se capturó.
     pub periodo_fin: Option<NaiveDate>,
     pub pidio_prorroga: bool,
+    /// `true` cuando `pidio_prorroga` está activo o existe `fecha_solicitud_prorroga` (no se guarda aparte en BD).
+    pub prorroga_pedida: bool,
     pub obras_count: i32,
     pub created_at: String,
 }
@@ -255,6 +257,15 @@ pub fn fetch_revisiones_by_rp(client: &mut Client, id_rp: &str) -> Result<Vec<Re
 
     let rows = client.query(query, &[&rp_uuid]).map_err(|e| e.to_string())?;
 
+    // Días inhábiles, fechas adicionales y `espontanea` se leen una sola vez por llamada.
+    let inhabiles = fetch_imss_inhabiles(client).unwrap_or_default();
+    let plazos_por_rev = crate::plazos_tramite::leer_todos_guardados(client).unwrap_or_else(|e| {
+        log::warn!("No se pudieron leer plazos_tramite para las revisiones del RP: {e}");
+        Default::default()
+    });
+    let espontanea_por_rev = crate::db::corp02_datos::leer_espontanea_por_revision(client);
+    let guardados_vacio = crate::plazos_tramite::PlazosGuardados::default();
+
     let mut list = Vec::new();
     for row in rows {
         let id_u: Uuid = row.get(0);
@@ -269,17 +280,26 @@ pub fn fetch_revisiones_by_rp(client: &mut Client, id_rp: &str) -> Result<Vec<Re
         let folio: String = row.get(9);
         let f_ent_imss: Option<NaiveDate> = row.get(10);
         let f_aprob_imss: Option<NaiveDate> = row.get(11);
-        let f_max_aprob_imss: Option<NaiveDate> = row.get(12);
-        let f_max_ent_rev: Option<NaiveDate> = row.get(13);
-        let f_max_ent_imss: Option<NaiveDate> = row.get(14);
         let f_ent_rev: Option<NaiveDate> = row.get(15);
         let f_aprob_pror: Option<NaiveDate> = row.get(16);
-        let f_ent_pror: Option<NaiveDate> = row.get(17);
         let pidio_pror: bool = row.get(18);
         let obras_count: i32 = row.get(19);
         let created_at: String = row.get(20);
         let periodo_ini: Option<NaiveDate> = row.get(21);
         let periodo_fin_val: Option<NaiveDate> = row.get(22);
+
+        let guardados = plazos_por_rev.get(&id_u).unwrap_or(&guardados_vacio);
+        let espontanea = espontanea_por_rev.get(&id_u).copied().unwrap_or(true);
+        let fechas_rev = crate::plazos_tramite::FechasRevision {
+            fecha_entrega_imss: f_ent_imss,
+            fecha_aprobacion_imss: f_aprob_imss,
+            fecha_entrega_revision: f_ent_rev,
+            pidio_prorroga: pidio_pror,
+            fecha_aprobacion_prorroga: f_aprob_pror,
+            espontanea,
+        };
+        let limites = crate::plazos_tramite::limites_revision(&fechas_rev, guardados, &inhabiles);
+        let prorroga_pedida = pidio_pror || guardados.solicitud_prorroga.is_some();
 
         list.push(RevisionItem {
             id: id_u.to_string(),
@@ -294,15 +314,16 @@ pub fn fetch_revisiones_by_rp(client: &mut Client, id_rp: &str) -> Result<Vec<Re
             folio: folio.trim().to_string(),
             fecha_entrega_imss: f_ent_imss,
             fecha_aprobacion_imss: f_aprob_imss,
-            fecha_maxima_aprobacion_imss: f_max_aprob_imss,
-            fecha_maxima_entrega_revision: f_max_ent_rev,
-            fecha_maxima_entrega_imss: f_max_ent_imss,
+            fecha_maxima_aprobacion_imss: limites.maxima_aprobacion,
+            fecha_maxima_entrega_revision: limites.maxima_entrega,
+            fecha_maxima_entrega_imss: limites.maxima_revision_imss,
             fecha_entrega_revision: f_ent_rev,
             fecha_aprobacion_prorroga: f_aprob_pror,
-            fecha_entrega_con_prorroga: f_ent_pror,
+            fecha_entrega_con_prorroga: limites.con_prorroga,
             periodo_inicio: periodo_ini,
             periodo_fin: periodo_fin_val,
             pidio_prorroga: pidio_pror,
+            prorroga_pedida,
             obras_count,
             created_at,
         });
@@ -596,6 +617,23 @@ pub fn create_revision_tx<C: GenericClient>(c: &mut C, item: &RevisionItem) -> R
     res.folio = folio_opt.unwrap_or_else(|| "S/F".to_string());
     res.created_at = created_at;
     Ok(res)
+}
+
+/// Recalcula y guarda las fechas límite de una revisión usando el mismo camino que el modal
+/// «Fechas y plazos» (`fetch_revisiones_by_rp` + `update_revision`).
+/// Devuelve `true` si la revisión existe y se actualizó.
+pub fn actualizar_limites_revision(
+    client: &mut Client,
+    id_rp: &str,
+    id_rev: Uuid,
+) -> Result<bool, String> {
+    let id_rev_str = id_rev.to_string();
+    let revs = fetch_revisiones_by_rp(client, id_rp)?;
+    let Some(item) = revs.into_iter().find(|r| r.id == id_rev_str) else {
+        return Ok(false);
+    };
+    update_revision(client, &item)?;
+    Ok(true)
 }
 
 pub fn update_revision(client: &mut Client, item: &RevisionItem) -> Result<RevisionItem, String> {

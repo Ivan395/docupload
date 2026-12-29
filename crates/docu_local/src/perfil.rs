@@ -177,8 +177,8 @@ pub fn obtener_o_crear_dek(
         let sobre = std::fs::read(&envuelta)?;
         let mut motivo = "Escribe la contraseña maestra para abrir los datos de este equipo.".to_string();
         for _ in 0..5 {
-            // Sin llavero y sin contraseña no canceló nadie: el aviso dice qué falta en el equipo.
-            let falta = if sin_llavero { Error::SinLlavero } else { Error::Cancelado };
+            // Sin llave en el llavero (o sin llavero) y sin contraseña no canceló nadie: el aviso dice qué falta.
+            let falta = if sin_llavero { Error::SinLlavero } else { Error::SinLlave };
             let pw = fuente.contrasena_maestra(&motivo).ok_or(falta)?;
             match crypto::desenvolver_dek(&pw, &sobre) {
                 Ok(dek) => {
@@ -254,6 +254,10 @@ mod tests {
         let rutas = RutasPerfil::new(dir.path().join("perfil"));
         rutas.preparar().unwrap();
         let llavero = LlaveroMemoria::default();
+        // Primera vez sin llave.enc ni contraseña: Cancelado (sin crear nada).
+        let r_inicial = obtener_o_crear_dek(&rutas, &llavero, &mut |_: &str| None, ParamsArgon::pruebas());
+        assert!(matches!(r_inicial, Err(Error::Cancelado)));
+        assert!(!rutas.llave_envuelta().exists());
         let mut pedidas = 0;
         let mut fuente = |_: &str| {
             pedidas += 1;
@@ -270,9 +274,9 @@ mod tests {
         let dek3 = obtener_o_crear_dek(&rutas, &vacio, &mut |_: &str| intentos.next(), ParamsArgon::pruebas()).unwrap();
         assert_eq!(dek, dek3);
         assert_eq!(vacio.leer(&rutas.id_llavero()).unwrap(), Some(dek.clone()));
-        // Sin llavero y cancelando: error.
+        // Sin llave en el llavero y sin contraseña: error SinLlave (no culpa a la persona).
         let r = obtener_o_crear_dek(&rutas, &LlaveroMemoria::default(), &mut |_: &str| None, ParamsArgon::pruebas());
-        assert!(matches!(r, Err(Error::Cancelado)));
+        assert!(matches!(r, Err(Error::SinLlave)));
         // Cambio de contraseña: la DEK es la misma.
         cambiar_contrasena_maestra(&rutas, &dek, "nueva", ParamsArgon::pruebas()).unwrap();
         let mut f = |_: &str| Some("nueva".to_string());
@@ -323,10 +327,10 @@ mod tests {
         let con_clave = obtener_o_crear_dek(&rutas, &llavero, &mut f, ParamsArgon::pruebas()).unwrap();
         assert_eq!(con_clave, dek);
         assert!(rutas.llave_envuelta().exists());
-        // (c) Con llave.enc existente y llavero vacío, sin contraseña: no se crea una llave nueva.
+        // (c) Con llave.enc existente y llavero vacío, sin contraseña: no se crea una llave nueva y avisa SinLlave.
         let vacio = LlaveroMemoria::default();
         let r = obtener_o_crear_dek_sin_contrasena(&rutas, &vacio, &mut |_: &str| None, ParamsArgon::pruebas());
-        assert!(matches!(r, Err(Error::Cancelado)));
+        assert!(matches!(r, Err(Error::SinLlave)));
         assert_eq!(vacio.leer(&rutas.id_llavero()).unwrap(), None);
     }
 

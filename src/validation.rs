@@ -730,8 +730,8 @@ pub fn validar_campos_registro_patronal(
     let p = prima.trim().trim_end_matches('%').trim();
     if !p.is_empty() {
         match p.replace(',', ".").parse::<f64>() {
-            Ok(v) if v.is_finite() && v > 0.0 && v <= 15.0 => {}
-            Ok(_) => e.agregar("prima", "La prima de riesgo debe ser mayor a 0 y como máximo 15 (% anual)."),
+            Ok(v) if v.is_finite() && (0.5..=15.0).contains(&v) => {}
+            Ok(_) => e.agregar("prima", "La prima de riesgo debe estar entre 0.5 y 15 (% anual)."),
             Err(_) => e.agregar("prima", "Formato inválido: escribe un número, por ejemplo 0.54355."),
         }
     }
@@ -1062,6 +1062,14 @@ mod tests {
         let e = validar_campos_registro_patronal("", "", "01234", "0.54355");
         assert!(!e.tiene("codigo_postal"));
         assert!(!e.tiene("prima"));
+        assert!(!validar_campos_registro_patronal("", "", "", "0.5").tiene("prima"));
+        assert!(!validar_campos_registro_patronal("", "", "", "15").tiene("prima"));
+        let baja = validar_campos_registro_patronal("", "", "", "0.49999");
+        assert_eq!(
+            baja.mensaje("prima"),
+            Some("La prima de riesgo debe estar entre 0.5 y 15 (% anual).")
+        );
+        assert!(validar_campos_registro_patronal("", "", "", "15.00001").tiene("prima"));
         assert!(validar_campos_registro_patronal("", "", "", "20").tiene("prima"));
     }
 

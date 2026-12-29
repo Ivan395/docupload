@@ -357,6 +357,14 @@ fn recalcular_reportes_pendientes() {
         Ok(n) => log::info!("Tras la sincronización se recalcularon {n} revisiones."),
         Err(e) => log::warn!("Recálculo tras la sincronización: {e}"),
     }
+    match crate::plazos_tramite::pasar_fechas_locales(&mut c) {
+        Ok(0) => {}
+        Ok(n) => {
+            log::info!("Se pasaron a columnas sincronizadas las fechas locales de {n} revisiones.");
+            notificar_cambios_locales();
+        }
+        Err(e) => log::warn!("Paso de fechas locales tras la sincronización: {e}"),
+    }
 }
 
 /// Herramienta de fusión de empleados duplicados (sección 9.6, candado en el servidor).
