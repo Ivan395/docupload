@@ -1079,10 +1079,14 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
 
     let mut vigentes_count = 0;
     let mut prorrogas_count = 0;
+    let mut prorrogas_autorizadas = 0;
 
     for r in &revs {
-        if r.pidio_prorroga {
+        if r.prorroga_pedida {
             prorrogas_count += 1;
+            if r.fecha_aprobacion_prorroga.is_some() {
+                prorrogas_autorizadas += 1;
+            }
         }
         let finalizada = crate::db::fases_revision::indice_fase(
             crate::db::fases_revision::TipoFase::Revision,
@@ -1095,6 +1099,7 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
 
     app_data.set_revisiones_vigentes_count(vigentes_count);
     app_data.set_revisiones_prorrogas_count(prorrogas_count);
+    app_data.set_revisiones_prorrogas_autorizadas(prorrogas_autorizadas);
 
     let mut filtered: Vec<RevisionData> = revs
         .into_iter()
@@ -1182,7 +1187,7 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
                 fecha_entrega_con_prorroga: format_date_opt(r.fecha_entrega_con_prorroga).into(),
                 periodo_inicio: r.periodo_inicio.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
                 periodo_fin: r.periodo_fin.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-                pidio_prorroga: r.pidio_prorroga,
+                pidio_prorroga: r.prorroga_pedida,
                 aprobada_imss: fases_ui.aprobada_imss,
                 entrega_revision_vencida,
                 entrega_revision_en_tiempo: estado_entrega.es_entregada_en_plazo(),
