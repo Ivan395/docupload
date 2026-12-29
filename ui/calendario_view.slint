@@ -44,7 +44,7 @@ export component CalendarioView inherits Rectangle {
                         y: (parent.height - self.height) / 2;
 
                         Text {
-                            text: "📅";
+                            text: "📅"; color: #ffffff;
                             font-size: 24px;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -161,7 +161,7 @@ export component CalendarioView inherits Rectangle {
                             alignment: center;
 
                             Text {
-                                text: "📊";
+                                text: "📊"; color: #1e293b;
                                 font-size: 13px;
                                 vertical-alignment: center;
                             }
@@ -251,7 +251,7 @@ export component CalendarioView inherits Rectangle {
                             alignment: center;
 
                             Text {
-                                text: "🗓️";
+                                text: "🗓️"; color: AppData.cal_active_tab == 0 ? #ffffff : #334155;
                                 font-size: 13px;
                                 vertical-alignment: center;
                             }
@@ -286,7 +286,7 @@ export component CalendarioView inherits Rectangle {
                             alignment: center;
 
                             Text {
-                                text: "📜";
+                                text: "📜"; color: AppData.cal_active_tab == 1 ? #ffffff : #334155;
                                 font-size: 13px;
                                 vertical-alignment: center;
                             }
@@ -351,7 +351,7 @@ export component CalendarioView inherits Rectangle {
                             alignment: center;
 
                             Text {
-                                text: "📆";
+                                text: "📆"; color: #0f172a;
                                 font-size: 13px;
                                 vertical-alignment: center;
                             }
@@ -608,7 +608,7 @@ export component CalendarioView inherits Rectangle {
                                                 padding-left: 4px;
                                                 padding-right: 4px;
                                                 spacing: 3px;
-                                                Text { text: "🎉"; font-size: 8.5px; vertical-alignment: center; }
+                                                Text { text: "🎉"; color: #92400e; font-size: 8.5px; vertical-alignment: center; }
                                                 Text {
                                                     text: cell.holiday_motivo != "" ? cell.holiday_motivo : "Inhábil IMSS";
                                                     font-size: 8.5px;
@@ -1055,7 +1055,7 @@ export component CalendarioView inherits Rectangle {
                                 spacing: 6px;
                                 alignment: center;
 
-                                Text { text: "📋"; font-size: 13px; vertical-alignment: center; }
+                                Text { text: "📋"; color: #334155; font-size: 13px; vertical-alignment: center; }
                                 Text {
                                     text: "Ver Detalles en Pantalla de Revisiones (F4)";
                                     font-size: 12px;
@@ -1359,7 +1359,7 @@ export component CalendarioView inherits Rectangle {
                             VerticalLayout {
                                 alignment: center;
                                 spacing: 8px;
-                                Text { text: "📅"; font-size: 32px; horizontal-alignment: center; }
+                                Text { text: "📅"; color: #475569; font-size: 32px; horizontal-alignment: center; }
                                 Text {
                                     text: "No se encontraron días inhábiles o festivos para el año " + AppData.cal_holiday_catalog_year;
                                     font-size: 13px;
@@ -1394,7 +1394,7 @@ export component CalendarioView inherits Rectangle {
                                     HorizontalLayout {
                                         spacing: 6px;
                                         alignment: start;
-                                        Text { text: "📅"; font-size: 12px; vertical-alignment: center; }
+                                        Text { text: "📅"; color: #0f172a; font-size: 12px; vertical-alignment: center; }
                                         Text {
                                             text: hol.fecha_str;
                                             font-size: 13px;
@@ -1450,7 +1450,7 @@ export component CalendarioView inherits Rectangle {
                                                 spacing: 5px;
                                                 alignment: center;
                                                 Text {
-                                                    text: hol.es_sistema ? "🔒" : "👤";
+                                                    text: hol.es_sistema ? "🔒" : "👤"; color: hol.es_sistema ? #475569 : #15803d;
                                                     font-size: 11px;
                                                     vertical-alignment: center;
                                                 }
@@ -1508,7 +1508,7 @@ export component CalendarioView inherits Rectangle {
                                                 padding-right: 10px;
                                                 spacing: 5px;
                                                 alignment: center;
-                                                Text { text: "🗑️"; font-size: 11px; vertical-alignment: center; }
+                                                Text { text: "🗑️"; color: btn_del_hol.has-hover ? #ffffff : #b91c1c; font-size: 11px; vertical-alignment: center; }
                                                 Text {
                                                     text: "Eliminar";
                                                     font-size: 11px;
@@ -1563,7 +1563,7 @@ export component CalendarioView inherits Rectangle {
                     alignment: space-between;
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "🎉"; font-size: 20px; vertical-alignment: center; }
+                        Text { text: "🎉"; color: #0f172a; font-size: 20px; vertical-alignment: center; }
                         Text {
                             text: "Nuevo Día Festivo IMSS";
                             font-size: 17px;
@@ -1652,7 +1652,7 @@ export component CalendarioView inherits Rectangle {
                             padding-right: 10px;
                             spacing: 6px;
                             alignment: start;
-                            Text { text: "⚠️"; font-size: 12px; vertical-alignment: center; }
+                            Text { text: "⚠️"; color: #b91c1c; font-size: 12px; vertical-alignment: center; }
                             Text {
                                 text: AppData.cal_holiday_error_msg;
                                 font-size: 11px;
@@ -1960,7 +1960,7 @@ export component CalendarioView inherits Rectangle {
                                 spacing: 4px;
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    Text { text: "🎉"; font-size: 14px; vertical-alignment: center; }
+                                    Text { text: "🎉"; color: #92400e; font-size: 14px; vertical-alignment: center; }
                                     Text { vertical-alignment: center; text: "Día Festivo Oficial IMSS"; font-size: 12.5px; font-weight: 800; color: #92400e; }
                                     Rectangle {
                                         height: 18px;
@@ -2089,7 +2089,7 @@ export component CalendarioView inherits Rectangle {
                             VerticalLayout {
                                 alignment: center;
                                 spacing: 4px;
-                                Text { text: "🗓️"; font-size: 24px; horizontal-alignment: center; }
+                                Text { text: "🗓️"; color: #64748b; font-size: 24px; horizontal-alignment: center; }
                                 Text {
                                     text: "Sin eventos ni plazos programados para este día";
                                     font-size: 12px;
@@ -2125,7 +2125,7 @@ export component CalendarioView inherits Rectangle {
                             padding-right: 12px;
                             spacing: 6px;
                             alignment: center;
-                            Text { text: "➕"; font-size: 11px; vertical-alignment: center; }
+                            Text { text: "➕"; color: #1d4ed8; font-size: 11px; vertical-alignment: center; }
                             Text {
                                 text: "Marcar día como Festivo IMSS";
                                 font-size: 11.5px;
