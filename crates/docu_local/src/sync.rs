@@ -16,8 +16,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPool;
+use sqlx::sqlite::SqliteArguments;
 use sqlx::types::Json;
-use sqlx::{Connection, Row, SqliteConnection};
+use sqlx::{Arguments, Connection, Row, SqliteConnection};
 use uuid::Uuid;
 
 use crate::aplicar::{aplicar_cambio, fusionar_local, marcar_bajada, tabla, upsert_fila};
@@ -25,13 +26,15 @@ use crate::boveda::Boveda;
 use crate::esquema::{self, catalogo};
 use crate::fs_util::normalizar_clave_remota;
 use crate::remoto::AlmacenObjetos;
-use crate::valores::campos_hacia_pg;
+use crate::valores::{campos_hacia_pg, desde_pg};
 use crate::{BaseLocal, Error, Resultado};
 
 /// Filas de la cola por lote de subida.
 const LOTE_SUBIDA: i64 = 500;
 /// Cambios por página de bajada.
 const LOTE_BAJADA: i32 = 1000;
+/// Filas por lote al descargar columnas pendientes.
+const LOTE_COLUMNAS: i64 = 2000;
 /// Intentos de una entrada con `error` antes de dejarla en `ERROR`.
 const MAX_INTENTOS: i64 = 5;
 
@@ -391,6 +394,7 @@ async fn bajar(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
     // Se ejecuta después del bucle de `bajar` para asegurar que las tablas padre recién creadas en el servidor
     // (como los nuevos estatus `CORP 0x` o revisiones nuevas) ya existan en local antes de validar las FK.
     descargar_tablas_pendientes(base, pg, r).await?;
+    descargar_columnas_pendientes(base, pg, r).await?;
     Ok(())
 }
 
@@ -463,6 +467,217 @@ async fn descargar_tablas_pendientes(base: &BaseLocal, pg: &PgPool, r: &mut Resu
     }
 
     crate::remoto::con_limite("cerrar la transacción de descarga de tablas pendientes", tx_pg.rollback()).await?;
+    marcar_bajada(&mut tx, false).await?;
+    tx.commit().await?;
+    r.bajados += bajadas_total;
+    Ok(())
+}
+
+/// Aplica en SQLite los valores del servidor de una fila para las columnas pendientes indicadas.
+/// Se decide por columna: solo llena las que estén NULL en local y que no tengan en `sync_salida` ninguna entrada
+/// no ENVIADA de la misma tabla e id con `op = 'DELETE'` o cuyo objeto JSON `campos` contenga esa llave (también
+/// si su valor es `null`, porque la persona la borró a propósito). `campos` puede ser NULL.
+/// El llamador debe activar `aplicando_bajada = 1` para no encolar cambios en `sync_salida`.
+async fn aplicar_columnas_pendientes_fila(
+    con: &mut SqliteConnection,
+    t: &esquema::Tabla,
+    cols_validas: &[String],
+    id: &Uuid,
+    obj: &Map<String, Value>,
+) -> Resultado<u64> {
+    let hay_delete: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sync_salida \
+          WHERE tabla = ? AND id = ? AND estado <> 'ENVIADO' AND op = 'DELETE')",
+    )
+    .bind(&t.tabla)
+    .bind(id)
+    .fetch_one(&mut *con)
+    .await?;
+    if hay_delete {
+        return Ok(0);
+    }
+
+    let bloqueadas: BTreeSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT e.key \
+           FROM sync_salida s, \
+                json_each(CASE \
+                    WHEN s.campos IS NOT NULL AND json_valid(s.campos) \
+                         THEN CASE WHEN json_type(s.campos) = 'object' THEN s.campos END \
+                END) e \
+          WHERE s.tabla = ? AND s.id = ? AND s.estado <> 'ENVIADO'",
+    )
+    .bind(&t.tabla)
+    .bind(id)
+    .fetch_all(&mut *con)
+    .await?
+    .into_iter()
+    .collect();
+
+    let mut sets: Vec<String> = Vec::new();
+    let mut conds: Vec<String> = Vec::new();
+    let mut args = SqliteArguments::default();
+    for col in cols_validas {
+        if bloqueadas.contains(col) {
+            continue;
+        }
+        let Some(val) = obj.get(col).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let Some(meta) = t.columna(col) else {
+            continue;
+        };
+        let qc = q(col);
+        sets.push(format!("{qc} = COALESCE({qc}, ?)"));
+        conds.push(format!("{qc} IS NULL"));
+        desde_pg(meta, Some(val))?.enlazar(&mut args)?;
+    }
+    if sets.is_empty() {
+        return Ok(0);
+    }
+    args.add(*id).map_err(|e| Error::otro(e.to_string()))?;
+    let sql_upd = format!(
+        "UPDATE {} SET {} WHERE id = ? AND ({})",
+        q(&t.tabla),
+        sets.join(", "),
+        conds.join(" OR ")
+    );
+    let res_upd = sqlx::query_with(sqlx::AssertSqlSafe(sql_upd), args).execute(&mut *con).await?;
+    Ok(res_upd.rows_affected())
+}
+
+/// Descarga por lotes las columnas nuevas anotadas en `sync_estado.columnas_por_descargar`
+/// (un equipo que migra desde un esquema anterior sin esas columnas necesita los valores que ya viven en el servidor).
+/// Si el servidor todavía no tiene alguna columna (`pg_attribute`), advierte, conserva la marca y continúa sin error.
+/// Actualiza por columna las que estén NULL en local y sin cambio pendiente propio en `sync_salida`,
+/// con `aplicando_bajada = 1` (sin encolar nada), y limpia la marca en la misma transacción.
+async fn descargar_columnas_pendientes(base: &BaseLocal, pg: &PgPool, r: &mut ResumenSync) -> Resultado<()> {
+    let Some(raw) = esquema::estado(&base.lectura, esquema::CLAVE_COLUMNAS_POR_DESCARGAR).await? else {
+        return Ok(());
+    };
+    let pendientes: BTreeMap<String, Vec<String>> = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("sync: valor inválido en {}: {e}", esquema::CLAVE_COLUMNAS_POR_DESCARGAR);
+            return Ok(());
+        }
+    };
+    if pendientes.is_empty() {
+        return Ok(());
+    }
+
+    let mut tx_pg =
+        crate::remoto::con_limite("abrir la transacción de descarga de columnas pendientes", pg.begin()).await?;
+    crate::remoto::con_limite(
+        "fijar el aislamiento de descarga de columnas pendientes",
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").execute(&mut *tx_pg),
+    )
+    .await?;
+
+    let mut con = base.escritura.acquire().await?;
+    let mut tx = con.begin().await?;
+    sqlx::query("PRAGMA defer_foreign_keys = ON").execute(&mut *tx).await?;
+    marcar_bajada(&mut tx, true).await?;
+
+    let mut restantes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut bajadas_total: u64 = 0;
+    for (nombre_tabla, cols) in pendientes {
+        let Some(t) = catalogo().tabla(&nombre_tabla) else {
+            log::warn!("sync: tabla pendiente '{nombre_tabla}' no existe en el catálogo local; se descarta.");
+            continue;
+        };
+        let mut cols_validas: Vec<String> = Vec::new();
+        for c in cols {
+            if t.columna(&c).is_some() {
+                if !cols_validas.iter().any(|x| x == &c) {
+                    cols_validas.push(c);
+                }
+            } else {
+                log::warn!("sync: columna pendiente '{nombre_tabla}.{c}' no existe en el catálogo local; se descarta.");
+            }
+        }
+        if cols_validas.is_empty() {
+            continue;
+        }
+        if !crate::hidratacion::existe_tabla_remota(&mut tx_pg, &nombre_tabla).await? {
+            log::warn!(
+                "sync: el servidor aún no tiene la tabla '{nombre_tabla}'; se conservan sus columnas pendientes para la próxima sincronización."
+            );
+            restantes.insert(nombre_tabla, cols_validas);
+            continue;
+        }
+        let presentes: Vec<String> = crate::remoto::con_limite(
+            "revisar las columnas pendientes en el servidor",
+            sqlx::query_scalar(
+                "SELECT a.attname::text FROM pg_attribute a \
+                  WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped",
+            )
+            .bind(format!("public.{}", q(&nombre_tabla)))
+            .fetch_all(&mut *tx_pg),
+        )
+        .await?;
+        let faltantes: Vec<&String> = cols_validas.iter().filter(|c| !presentes.iter().any(|p| p == *c)).collect();
+        if !faltantes.is_empty() {
+            log::warn!(
+                "sync: el servidor aún no tiene las columnas {faltantes:?} en '{nombre_tabla}'; se conservan pendientes para la próxima sincronización."
+            );
+            restantes.insert(nombre_tabla, cols_validas);
+            continue;
+        }
+
+        let alguno_no_nulo = cols_validas
+            .iter()
+            .map(|c| format!("t.{} IS NOT NULL", q(c)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let lista_cols = cols_validas
+            .iter()
+            .map(|c| format!("'{}'", c.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql_pg = format!(
+            "SELECT t.id, \
+                    (SELECT jsonb_object_agg(e.key, e.value) \
+                       FROM jsonb_each(to_jsonb(t)) e \
+                      WHERE e.key IN ({lista_cols})) AS vals \
+               FROM public.{} t \
+              WHERE t.id > $1 AND ({alguno_no_nulo}) \
+              ORDER BY t.id \
+              LIMIT {LOTE_COLUMNAS}",
+            q(&nombre_tabla)
+        );
+        let mut ultimo = Uuid::nil();
+        loop {
+            let filas = crate::remoto::con_limite(
+                "la descarga de columnas pendientes",
+                sqlx::query(sqlx::AssertSqlSafe(sql_pg.clone())).bind(ultimo).fetch_all(&mut *tx_pg),
+            )
+            .await?;
+            if filas.is_empty() {
+                break;
+            }
+            for f in &filas {
+                let id: Uuid = f.try_get("id")?;
+                let vals: Value = f.try_get("vals")?;
+                ultimo = id;
+                let Value::Object(obj) = vals else {
+                    return Err(Error::otro("valores de columnas pendientes no son un objeto"));
+                };
+                bajadas_total += aplicar_columnas_pendientes_fila(&mut tx, t, &cols_validas, &id, &obj).await?;
+            }
+            if (filas.len() as i64) < LOTE_COLUMNAS {
+                break;
+            }
+        }
+    }
+
+    if restantes.is_empty() {
+        esquema::fijar_estado(&mut *tx, esquema::CLAVE_COLUMNAS_POR_DESCARGAR, None).await?;
+    } else {
+        let j = serde_json::to_string(&restantes).map_err(|e| Error::otro(e.to_string()))?;
+        esquema::fijar_estado(&mut *tx, esquema::CLAVE_COLUMNAS_POR_DESCARGAR, Some(&j)).await?;
+    }
+
+    crate::remoto::con_limite("cerrar la transacción de descarga de columnas pendientes", tx_pg.rollback()).await?;
     marcar_bajada(&mut tx, false).await?;
     tx.commit().await?;
     r.bajados += bajadas_total;
@@ -1409,6 +1624,423 @@ mod tests {
         for base in [a, b] {
             base.cerrar().await;
         }
+    }
+
+    /// Las 10 fechas del trámite y `correccion_espontanea` (booleano opcional) viajan entre dos equipos;
+    /// un equipo que migra desde un esquema anterior recupera los valores que ya estaban en el servidor
+    /// (incluido `false`) sin perder cambios propios pendientes en `sync_salida` (incluido un `false` local).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_PG_URL_A y DOCU_PRUEBA_PG_URL_B"]
+    async fn fechas_tramite_se_comparten_y_se_recuperan_al_migrar() {
+        async fn leer_fechas_rev(base: &BaseLocal, rev: Uuid) -> Vec<Option<String>> {
+            let cols = esquema::COLUMNAS_FECHAS_REVISIONES.join(", ");
+            let fila = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {cols} FROM revisiones WHERE id = ?")))
+                .bind(rev)
+                .fetch_one(&base.lectura)
+                .await
+                .unwrap();
+            (0..esquema::COLUMNAS_FECHAS_REVISIONES.len()).map(|i| fila.try_get::<Option<String>, _>(i).unwrap()).collect()
+        }
+        async fn leer_espontanea_rev(base: &BaseLocal, rev: Uuid) -> Option<bool> {
+            sqlx::query_scalar("SELECT correccion_espontanea FROM revisiones WHERE id = ?")
+                .bind(rev)
+                .fetch_one(&base.lectura)
+                .await
+                .unwrap()
+        }
+        async fn leer_siroc_obra(base: &BaseLocal, obra: Uuid) -> Option<String> {
+            sqlx::query_scalar("SELECT fecha_registro_siroc FROM registros_obras WHERE id = ?")
+                .bind(obra)
+                .fetch_one(&base.lectura)
+                .await
+                .unwrap()
+        }
+
+        let Some((url_a, url_b)) = urls_permisos() else { return };
+        let d = tempfile::tempdir().unwrap();
+        let (a, pg_a, _bov_a) = equipo(url_a, &d.path().join("a")).await;
+        let (b, pg_b, _bov_b) = equipo(url_b, &d.path().join("b")).await;
+        let id_a = id_analista_local(&a, "analista_prueba_a").await;
+        let id_b = id_analista_local(&b, "analista_prueba_b").await;
+        let rev = revision_del_dueno(&a, &pg_a, id_a).await;
+        let rev_true = revision_del_dueno(&a, &pg_a, id_a).await;
+        let rev_pendiente = revision_del_dueno(&a, &pg_a, id_a).await;
+
+        let rp_rev: Uuid = sqlx::query_scalar("SELECT id_registro_patronal FROM revisiones WHERE id = ?")
+            .bind(rev)
+            .fetch_one(&a.lectura)
+            .await
+            .unwrap();
+        let obra = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO registros_obras (id, id_revision, id_registro_patronal, numero, fecha_inicio, fecha_fin, fecha_registro_siroc) \
+             VALUES (?, ?, ?, 'OBRA-PLZ-01', '2026-01-01', '2026-12-31', '2026-01-15')",
+        )
+        .bind(obra)
+        .bind(rev)
+        .bind(rp_rev)
+        .execute(&a.escritura)
+        .await
+        .unwrap();
+
+        let esperadas_rev = [
+            "2026-02-01",
+            "2026-02-10",
+            "2026-03-01",
+            "2026-03-15",
+            "2026-04-01",
+            "2026-04-12",
+            "2026-05-01",
+            "2026-05-10",
+            "2026-06-20",
+        ];
+        sqlx::query(
+            "UPDATE revisiones SET \
+                 fecha_notificacion_invitacion = ?, \
+                 fecha_solicitud_prorroga = ?, \
+                 fecha_notificacion_complementaria = ?, \
+                 fecha_entrega_complementaria = ?, \
+                 fecha_notificacion_diferencias = ?, \
+                 fecha_respuesta_diferencias = ?, \
+                 fecha_conclusion_imss = ?, \
+                 fecha_notificacion_no_validacion = ?, \
+                 fecha_entrega_retomar = ?, \
+                 correccion_espontanea = 0 \
+             WHERE id = ?",
+        )
+        .bind(esperadas_rev[0])
+        .bind(esperadas_rev[1])
+        .bind(esperadas_rev[2])
+        .bind(esperadas_rev[3])
+        .bind(esperadas_rev[4])
+        .bind(esperadas_rev[5])
+        .bind(esperadas_rev[6])
+        .bind(esperadas_rev[7])
+        .bind(esperadas_rev[8])
+        .bind(rev)
+        .execute(&a.escritura)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE revisiones SET correccion_espontanea = 1 WHERE id = ?")
+            .bind(rev_true)
+            .execute(&a.escritura)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE revisiones SET fecha_conclusion_imss = '2026-07-07', fecha_solicitud_prorroga = '2026-07-01', \
+                 fecha_respuesta_diferencias = '2026-07-05', correccion_espontanea = 1 WHERE id = ?",
+        )
+            .bind(rev_pendiente)
+            .execute(&a.escritura)
+            .await
+            .unwrap();
+
+        let ra = sincronizar_solo_bd(&a, &pg_a).await.unwrap();
+        assert_eq!((ra.con_error, ra.rechazados), (0, 0), "{}", ra.texto());
+
+        // B recibe las 11 columnas (incluidos `false` y `true`).
+        poner_sesion(&b, id_b).await;
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!((rb.con_error, rb.rechazados), (0, 0), "{}", rb.texto());
+        let esperadas_opt: Vec<Option<String>> = esperadas_rev.iter().map(|s| Some((*s).to_string())).collect();
+        assert_eq!(leer_fechas_rev(&b, rev).await, esperadas_opt);
+        assert_eq!(leer_espontanea_rev(&b, rev).await, Some(false));
+        assert_eq!(leer_espontanea_rev(&b, rev_true).await, Some(true));
+        assert_eq!(leer_espontanea_rev(&b, rev_pendiente).await, Some(true));
+        assert_eq!(leer_siroc_obra(&b, obra).await.as_deref(), Some("2026-01-15"));
+
+        // Simula que B acaba de migrar desde esquema 7: las 11 columnas quedaron NULL en local
+        // y `columnas_por_descargar` está puesta; además `rev_pendiente` tiene cambios propios pendientes en `sync_salida`.
+        let mut con = b.escritura.acquire().await.unwrap();
+        marcar_bajada(&mut con, true).await.unwrap();
+        sqlx::query(
+            "UPDATE revisiones SET \
+                 fecha_notificacion_invitacion = NULL, \
+                 fecha_solicitud_prorroga = NULL, \
+                 fecha_notificacion_complementaria = NULL, \
+                 fecha_entrega_complementaria = NULL, \
+                 fecha_notificacion_diferencias = NULL, \
+                 fecha_respuesta_diferencias = NULL, \
+                 fecha_conclusion_imss = NULL, \
+                 fecha_notificacion_no_validacion = NULL, \
+                 fecha_entrega_retomar = NULL, \
+                 correccion_espontanea = NULL \
+             WHERE id IN (?, ?, ?)",
+        )
+        .bind(rev)
+        .bind(rev_true)
+        .bind(rev_pendiente)
+        .execute(&mut *con)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE registros_obras SET fecha_registro_siroc = NULL WHERE id = ?")
+            .bind(obra)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        // Deja `fecha_respuesta_diferencias` con valor antes de borrarla a propósito para que el disparador registre `null`.
+        sqlx::query("UPDATE revisiones SET fecha_respuesta_diferencias = '2026-07-05' WHERE id = ?")
+            .bind(rev_pendiente)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        let mut cols_rev_marca: Vec<&str> = esquema::COLUMNAS_FECHAS_REVISIONES.to_vec();
+        cols_rev_marca.push(esquema::COLUMNA_CORRECCION_ESPONTANEA);
+        let marca = json!({
+            "revisiones": cols_rev_marca,
+            "registros_obras": esquema::COLUMNAS_FECHAS_OBRAS,
+        })
+        .to_string();
+        esquema::fijar_estado(&mut *con, esquema::CLAVE_COLUMNAS_POR_DESCARGAR, Some(&marca))
+            .await
+            .unwrap();
+        marcar_bajada(&mut con, false).await.unwrap();
+        drop(con);
+
+        // Cambios propios pendientes en `rev_pendiente`: fecha puesta, fecha borrada a propósito
+        // y `correccion_espontanea = false` (no deben sobrescribirse con los valores del servidor).
+        poner_sesion(&b, id_a).await;
+        sqlx::query(
+            "UPDATE revisiones SET fecha_conclusion_imss = '2026-12-15', fecha_respuesta_diferencias = NULL, \
+                 correccion_espontanea = 0 WHERE id = ?",
+        )
+            .bind(rev_pendiente)
+            .execute(&b.escritura)
+            .await
+            .unwrap();
+        poner_sesion(&b, id_b).await;
+
+        let mut resumen = ResumenSync::default();
+        descargar_columnas_pendientes(&b, &pg_b, &mut resumen).await.unwrap();
+
+        // `rev`, `rev_true` y `obra` recuperan los valores del servidor (incluidos `false` y `true`);
+        // `rev_pendiente` conserva los cambios propios (incluido `false`) y el borrado,
+        // pero sí recibe la columna sin cambio pendiente (`fecha_solicitud_prorroga`).
+        assert_eq!(leer_fechas_rev(&b, rev).await, esperadas_opt);
+        assert_eq!(leer_espontanea_rev(&b, rev).await, Some(false));
+        assert_eq!(leer_espontanea_rev(&b, rev_true).await, Some(true));
+        assert_eq!(leer_siroc_obra(&b, obra).await.as_deref(), Some("2026-01-15"));
+        let pendiente_rev: (Option<String>, Option<String>, Option<String>, Option<bool>) = sqlx::query_as(
+            "SELECT fecha_conclusion_imss, fecha_solicitud_prorroga, fecha_respuesta_diferencias, correccion_espontanea \
+               FROM revisiones WHERE id = ?",
+        )
+        .bind(rev_pendiente)
+        .fetch_one(&b.lectura)
+        .await
+        .unwrap();
+        assert_eq!(
+            pendiente_rev,
+            (Some("2026-12-15".to_string()), Some("2026-07-01".to_string()), None, Some(false))
+        );
+        assert_eq!(esquema::estado(&b.lectura, esquema::CLAVE_COLUMNAS_POR_DESCARGAR).await.unwrap(), None);
+
+        // Lo descargado para `rev`, `rev_true` y `obra` no se encoló en `sync_salida`.
+        let encolados_recuperadas: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sync_salida \
+              WHERE (tabla = 'revisiones' AND id IN (?, ?)) OR (tabla = 'registros_obras' AND id = ?)",
+        )
+        .bind(rev)
+        .bind(rev_true)
+        .bind(obra)
+        .fetch_one(&b.lectura)
+        .await
+        .unwrap();
+        assert_eq!(encolados_recuperadas, 0);
+
+        for base in [a, b] {
+            base.cerrar().await;
+        }
+    }
+
+    /// `aplicar_columnas_pendientes_fila` sin PostgreSQL: decide por columna según `sync_salida`
+    /// (pendiente en otra columna, en la misma, borrada a propósito con `null`, valor local ya puesto,
+    /// `campos` NULL en UPDATE, entrada ya `ENVIADO`, entrada `ERROR`, `op = 'DELETE'`, booleanos
+    /// `false`/`true`, `false` local propio pendiente de subir, y sin encolar nada).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn aplicar_columnas_pendientes_decide_por_columna() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _boveda) = base_con_esquema(dir.path()).await;
+        let cliente = Uuid::now_v7();
+        let rp = Uuid::now_v7();
+        let rev = Uuid::now_v7();
+        let rev_borrada = Uuid::now_v7();
+        let rev_baja_falso = Uuid::now_v7();
+        let rev_baja_verdadero = Uuid::now_v7();
+        let rev_local_falso = Uuid::now_v7();
+
+        let mut con = base.escritura.acquire().await.unwrap();
+        marcar_bajada(&mut con, true).await.unwrap();
+        sqlx::query("INSERT INTO clientes (id, nombre) VALUES (?, 'CLIENTE DEMO PLAZOS')")
+            .bind(cliente)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO registros_patronales (id, id_cliente, registro) VALUES (?, ?, 'R000000001')")
+            .bind(rp)
+            .bind(cliente)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO revisiones (id, id_registro_patronal, nombre, fecha_notificacion_invitacion, fecha_respuesta_diferencias) \
+             VALUES (?, ?, 'REV DEMO 1', '2026-01-10', '2026-02-20')",
+        )
+        .bind(rev)
+        .bind(rp)
+        .execute(&mut *con)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO revisiones (id, id_registro_patronal, nombre) VALUES (?, ?, 'REV DEMO 2')")
+            .bind(rev_borrada)
+            .bind(rp)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO revisiones (id, id_registro_patronal, nombre) VALUES (?, ?, 'REV DEMO FALSO')")
+            .bind(rev_baja_falso)
+            .bind(rp)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO revisiones (id, id_registro_patronal, nombre) VALUES (?, ?, 'REV DEMO VERDADERO')")
+            .bind(rev_baja_verdadero)
+            .bind(rp)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO revisiones (id, id_registro_patronal, nombre, correccion_espontanea) \
+             VALUES (?, ?, 'REV DEMO LOCAL FALSO', 0)",
+        )
+        .bind(rev_local_falso)
+        .bind(rp)
+        .execute(&mut *con)
+        .await
+        .unwrap();
+        marcar_bajada(&mut con, false).await.unwrap();
+
+        // Cambios propios reales en `rev`: fecha puesta, fecha borrada a propósito (`null` en JSON `campos`)
+        // y `correccion_espontanea = false` (`0` en SQLite y en `sync_salida`).
+        sqlx::query(
+            "UPDATE revisiones SET fecha_conclusion_imss = '2026-12-15', fecha_respuesta_diferencias = NULL, \
+                 correccion_espontanea = 0 WHERE id = ?",
+        )
+            .bind(rev)
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        // Entradas adicionales en `sync_salida` para cubrir casos borde sin servidor:
+        // - UPDATE con `campos = NULL`: no bloquea otras columnas.
+        // - UPDATE ya `ENVIADO` con `null`: no bloquea.
+        // - UPDATE en `ERROR` (no `ENVIADO`) con `null`: sí bloquea.
+        // - Objeto anidado / texto con el nombre de otra columna: no bloquea porque se inspeccionan llaves JSON de primer nivel.
+        // - DELETE pendiente en `rev_borrada`: bloquea toda la fila.
+        sqlx::query(
+            "INSERT INTO sync_salida (tabla, id, op, campos, hlc, estado) VALUES \
+                 ('revisiones', ?, 'UPDATE', NULL, '000000000000001-0', 'PENDIENTE'), \
+                 ('revisiones', ?, 'UPDATE', '{\"fecha_notificacion_diferencias\":null}', '000000000000002-0', 'ENVIADO'), \
+                 ('revisiones', ?, 'UPDATE', '{\"fecha_notificacion_no_validacion\":null}', '000000000000003-0', 'ERROR'), \
+                 ('revisiones', ?, 'UPDATE', '{\"nombre\":\"fecha_solicitud_prorroga\",\"extra\":{\"fecha_entrega_complementaria\":\"x\"}}', '000000000000004-0', 'PENDIENTE'), \
+                 ('revisiones', ?, 'DELETE', NULL, '000000000000005-0', 'PENDIENTE')",
+        )
+        .bind(rev)
+        .bind(rev)
+        .bind(rev)
+        .bind(rev)
+        .bind(rev_borrada)
+        .execute(&mut *con)
+        .await
+        .unwrap();
+
+        let en_cola_antes: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(&mut *con).await.unwrap();
+        let t = catalogo().tabla("revisiones").unwrap();
+        let mut cols: Vec<String> = esquema::COLUMNAS_FECHAS_REVISIONES.iter().map(|s| (*s).to_string()).collect();
+        cols.push(esquema::COLUMNA_CORRECCION_ESPONTANEA.to_string());
+        let vals = json!({
+            "fecha_notificacion_invitacion": "2026-06-01",
+            "fecha_solicitud_prorroga": "2026-07-01",
+            "fecha_entrega_complementaria": "2026-03-15",
+            "fecha_notificacion_diferencias": "2026-04-01",
+            "fecha_respuesta_diferencias": "2026-07-05",
+            "fecha_conclusion_imss": "2026-07-07",
+            "fecha_notificacion_no_validacion": "2026-08-01",
+            "correccion_espontanea": true,
+        });
+        let obj = vals.as_object().unwrap();
+        let cols_bool = vec![esquema::COLUMNA_CORRECCION_ESPONTANEA.to_string()];
+        let val_falso = json!({ "correccion_espontanea": false });
+        let val_verdadero = json!({ "correccion_espontanea": true });
+
+        marcar_bajada(&mut con, true).await.unwrap();
+        let afectadas = aplicar_columnas_pendientes_fila(&mut con, t, &cols, &rev, obj).await.unwrap();
+        let afectadas_borrada = aplicar_columnas_pendientes_fila(&mut con, t, &cols, &rev_borrada, obj).await.unwrap();
+        let afectadas_rep = aplicar_columnas_pendientes_fila(&mut con, t, &cols, &rev, obj).await.unwrap();
+        let af_falso = aplicar_columnas_pendientes_fila(&mut con, t, &cols_bool, &rev_baja_falso, val_falso.as_object().unwrap())
+            .await
+            .unwrap();
+        let af_falso_rep = aplicar_columnas_pendientes_fila(&mut con, t, &cols_bool, &rev_baja_falso, val_verdadero.as_object().unwrap())
+            .await
+            .unwrap();
+        let af_verdadero = aplicar_columnas_pendientes_fila(&mut con, t, &cols_bool, &rev_baja_verdadero, val_verdadero.as_object().unwrap())
+            .await
+            .unwrap();
+        let af_local_falso = aplicar_columnas_pendientes_fila(&mut con, t, &cols_bool, &rev_local_falso, val_verdadero.as_object().unwrap())
+            .await
+            .unwrap();
+        marcar_bajada(&mut con, false).await.unwrap();
+
+        assert_eq!(afectadas, 1);
+        assert_eq!(afectadas_borrada, 0);
+        assert_eq!(afectadas_rep, 0);
+        assert_eq!(af_falso, 1);
+        assert_eq!(af_falso_rep, 0);
+        assert_eq!(af_verdadero, 1);
+        assert_eq!(af_local_falso, 0);
+
+        let en_cola_despues: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(&mut *con).await.unwrap();
+        assert_eq!(en_cola_despues, en_cola_antes, "no debe encolar renglones nuevos en sync_salida");
+
+        type Texto = Option<String>;
+        let leidas: (Texto, Texto, Texto, Texto, Texto, Texto, Texto, Option<bool>) = sqlx::query_as(
+            "SELECT fecha_notificacion_invitacion, fecha_solicitud_prorroga, fecha_entrega_complementaria, \
+                    fecha_notificacion_diferencias, fecha_respuesta_diferencias, fecha_conclusion_imss, \
+                    fecha_notificacion_no_validacion, correccion_espontanea \
+               FROM revisiones WHERE id = ?",
+        )
+        .bind(rev)
+        .fetch_one(&mut *con)
+        .await
+        .unwrap();
+        assert_eq!(
+            leidas,
+            (
+                Some("2026-01-10".to_string()), // valor local ya puesto
+                Some("2026-07-01".to_string()), // pendiente en otra columna -> se llena
+                Some("2026-03-15".to_string()), // UPDATE con campos NULL y llave anidada -> se llena
+                Some("2026-04-01".to_string()), // entrada ya ENVIADO -> se llena
+                None,                           // borrada a propósito (null pendiente) -> sigue NULL
+                Some("2026-12-15".to_string()), // pendiente en la misma columna -> conserva propio
+                None,                           // entrada ERROR con null -> sigue NULL
+                Some(false),                    // `false` propio pendiente -> no se pisa con `true`
+            )
+        );
+        let borrada_prorroga: Option<String> =
+            sqlx::query_scalar("SELECT fecha_solicitud_prorroga FROM revisiones WHERE id = ?")
+                .bind(rev_borrada)
+                .fetch_one(&mut *con)
+                .await
+                .unwrap();
+        assert_eq!(borrada_prorroga, None, "un DELETE pendiente bloquea toda la fila");
+        let leer_esp = |id: Uuid| {
+            sqlx::query_scalar::<_, Option<bool>>("SELECT correccion_espontanea FROM revisiones WHERE id = ?").bind(id)
+        };
+        assert_eq!(leer_esp(rev_baja_falso).fetch_one(&mut *con).await.unwrap(), Some(false));
+        assert_eq!(leer_esp(rev_baja_verdadero).fetch_one(&mut *con).await.unwrap(), Some(true));
+        assert_eq!(leer_esp(rev_local_falso).fetch_one(&mut *con).await.unwrap(), Some(false));
+        assert_eq!(leer_esp(rev_borrada).fetch_one(&mut *con).await.unwrap(), None);
+
+        drop(con);
+        base.cerrar().await;
     }
 
     /// Un solicitante no puede falsificar permisos en el servidor, aunque edite su base local a mano: el servidor

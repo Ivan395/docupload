@@ -1,10 +1,11 @@
 //! Lógica de interfaz del modal «Fechas y plazos» (vista de Revisiones).
 //!
-//! Lee y guarda `plazos_tramite:<id_revision>` en `sync_estado` sin cambiar el esquema.
-//! Si el analista no tiene permiso de edición sobre la revisión, el modal abre en solo lectura.
-//! Si al guardar cambia `entrega_complementaria`, también actualiza
-//! `revisiones.fecha_maxima_entrega_imss` usando `update_revision` (mismo camino que la edición
-//! de la revisión).
+//! Lee y guarda las fechas en columnas sincronizadas de `revisiones` y `registros_obras`
+//! (`fecha_registro_siroc`). Si el analista no tiene permiso de edición sobre la revisión,
+//! el modal abre en solo lectura.
+//! Si al guardar cambia cualquier fecha que mueva los límites (`notificacion_invitacion`,
+//! `solicitud_prorroga` o `entrega_complementaria`), también actualiza la revisión usando
+//! `update_revision` (mismo camino que la edición de la revisión).
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -19,13 +20,13 @@ use crate::db::corp02_datos;
 use crate::db::entregables::fetch_reporte_header_y_periodo;
 use crate::db::permisos;
 use crate::db::revisiones::{
-    fetch_imss_inhabiles, fetch_obras_by_revision, fetch_revisiones_by_rp, update_revision,
+    actualizar_limites_revision, fetch_imss_inhabiles, fetch_obras_by_revision,
 };
 use crate::db::DbPool;
 use crate::form_errors::{self, ErroresFormulario};
 use crate::operacion_ui::ejecutar_con_avance;
 use crate::plazos_tramite::{
-    self, EvaluacionSiroc, FechasRevision, ObraPlazo, Plazo, PlazosGuardados,
+    self, ConflictoFecha, EvaluacionSiroc, FechasRevision, ObraPlazo, Plazo, PlazosGuardados,
 };
 use crate::{AppData, AppLogic, MainWindow, PlazoFilaUi, PlazoObraSirocUi};
 
@@ -37,8 +38,11 @@ struct PlazosSessionState {
     fechas_rev: FechasRevision,
     obras: Vec<ObraPlazo>,
     inhabiles: HashSet<NaiveDate>,
+    notificacion_invitacion_anterior: Option<NaiveDate>,
+    solicitud_prorroga_anterior: Option<NaiveDate>,
     entrega_complementaria_anterior: Option<NaiveDate>,
     siroc_textos: BTreeMap<String, String>,
+    conflictos: Vec<ConflictoFecha>,
 }
 
 struct DatosAperturaDb {
@@ -51,6 +55,7 @@ struct DatosAperturaDb {
     obras: Vec<ObraPlazo>,
     inhabiles: HashSet<NaiveDate>,
     guardados: PlazosGuardados,
+    conflictos: Vec<ConflictoFecha>,
 }
 
 fn fecha_a_tabla(f: Option<NaiveDate>) -> SharedString {
@@ -149,7 +154,19 @@ fn publicar_resultados(
         &st.inhabiles,
         hoy,
     );
-    let mut avisos = plazos_tramite::validar_fechas(&st.fechas_rev, guardados, &st.obras, hoy);
+    let mut avisos = plazos_tramite::formatear_avisos_conflictos(
+        &st.conflictos,
+        guardados,
+        &st.obras,
+        st.fechas_rev.espontanea,
+    );
+    avisos.extend(plazos_tramite::validar_fechas(
+        &st.fechas_rev,
+        guardados,
+        &st.obras,
+        &st.inhabiles,
+        hoy,
+    ));
     for ev in &siroc {
         if let Some(a) = &ev.aviso {
             avisos.push(a.clone());
@@ -223,11 +240,14 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 let pidio_prorroga: bool = fila.get(4);
                 let fecha_aprobacion_prorroga: Option<NaiveDate> = fila.get(5);
 
-                let espontanea = corp02_datos::leer_revision(&mut client, id_rev)
-                    .ok()
-                    .flatten()
-                    .map(|g| g.espontanea)
-                    .unwrap_or(true);
+                match plazos_tramite::pasar_fechas_locales_de(&mut client, id_rev) {
+                    Ok(true) => crate::sync_local::notificar_cambios_locales(),
+                    Ok(false) => {}
+                    Err(e) => {
+                        log::warn!("Plazos: no se pudieron migrar fechas locales de la revisión {id_rev}: {e}");
+                    }
+                }
+                let espontanea = corp02_datos::leer_espontanea(&mut client, id_rev);
 
                 let estado_permiso =
                     permisos::estado_edicion(&mut client, id_rev, id_analista_actual())?;
@@ -247,6 +267,7 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
 
                 let inhabiles = fetch_imss_inhabiles(&mut client).unwrap_or_default();
                 let guardados = plazos_tramite::leer_guardados(&mut client, id_rev)?;
+                let conflictos = plazos_tramite::leer_conflictos(&mut client, id_rev)?;
 
                 Ok(DatosAperturaDb {
                     id_revision: id_rev,
@@ -265,6 +286,7 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     obras,
                     inhabiles,
                     guardados,
+                    conflictos,
                 })
             },
             move |win, resultado| match resultado {
@@ -285,8 +307,11 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     st.fechas_rev = datos.fechas_rev;
                     st.obras = datos.obras;
                     st.inhabiles = datos.inhabiles;
+                    st.notificacion_invitacion_anterior = datos.guardados.notificacion_invitacion;
+                    st.solicitud_prorroga_anterior = datos.guardados.solicitud_prorroga;
                     st.entrega_complementaria_anterior = datos.guardados.entrega_complementaria;
                     st.siroc_textos = siroc_textos;
+                    st.conflictos = datos.conflictos;
 
                     form_errors::limpiar(win);
                     let d = win.global::<AppData>();
@@ -296,6 +321,9 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     d.set_plazos_notif_invitacion(
                         formatear_fecha_dmy(datos.guardados.notificacion_invitacion).into(),
                     );
+                    d.set_plazos_solicitud_prorroga(
+                        formatear_fecha_dmy(datos.guardados.solicitud_prorroga).into(),
+                    );
                     d.set_plazos_notif_complementaria(
                         formatear_fecha_dmy(datos.guardados.notificacion_complementaria).into(),
                     );
@@ -304,6 +332,12 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     );
                     d.set_plazos_notif_diferencias(
                         formatear_fecha_dmy(datos.guardados.notificacion_oficio_diferencias).into(),
+                    );
+                    d.set_plazos_respuesta_diferencias(
+                        formatear_fecha_dmy(datos.guardados.respuesta_oficio_diferencias).into(),
+                    );
+                    d.set_plazos_conclusion_imss(
+                        formatear_fecha_dmy(datos.guardados.conclusion_imss).into(),
                     );
                     d.set_plazos_notif_no_validacion(
                         formatear_fecha_dmy(datos.guardados.notificacion_no_validacion).into(),
@@ -356,7 +390,7 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
             return;
         };
 
-        let (id_rev, id_rp, nuevos, cambio_complementaria, st_snapshot) = {
+        let (id_rev, id_rp, nuevos, cambio_limites) = {
             let Ok(st) = sess_save.lock() else { return };
             if st.solo_lectura {
                 crate::show_toast_message(
@@ -377,6 +411,12 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 &d.get_plazos_notif_invitacion(),
                 "Notificación de invitación",
             );
+            let solicitud_prorroga = parsear_fecha_campo(
+                &mut errores,
+                "plazos_solicitud_prorroga",
+                &d.get_plazos_solicitud_prorroga(),
+                "Solicitud de prórroga",
+            );
             let notificacion_complementaria = parsear_fecha_campo(
                 &mut errores,
                 "plazos_notif_complementaria",
@@ -394,6 +434,18 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 "plazos_notif_diferencias",
                 &d.get_plazos_notif_diferencias(),
                 "Notificación de oficio de diferencias",
+            );
+            let respuesta_oficio_diferencias = parsear_fecha_campo(
+                &mut errores,
+                "plazos_respuesta_diferencias",
+                &d.get_plazos_respuesta_diferencias(),
+                "Respuesta al oficio de diferencias",
+            );
+            let conclusion_imss = parsear_fecha_campo(
+                &mut errores,
+                "plazos_conclusion_imss",
+                &d.get_plazos_conclusion_imss(),
+                "Conclusión de la revisión del IMSS",
             );
             let notificacion_no_validacion = parsear_fecha_campo(
                 &mut errores,
@@ -432,9 +484,12 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
 
             let nuevos = PlazosGuardados {
                 notificacion_invitacion,
+                solicitud_prorroga,
                 notificacion_complementaria,
                 entrega_complementaria,
                 notificacion_oficio_diferencias,
+                respuesta_oficio_diferencias,
+                conclusion_imss,
                 notificacion_no_validacion,
                 entrega_escrito_retomar,
                 registro_siroc,
@@ -447,23 +502,15 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 return;
             }
 
-            let cambio_comp =
-                nuevos.entrega_complementaria != st.entrega_complementaria_anterior;
-            let snapshot = PlazosSessionState {
-                id_revision: st.id_revision,
-                id_rp: st.id_rp.clone(),
-                solo_lectura: st.solo_lectura,
-                fechas_rev: st.fechas_rev.clone(),
-                obras: st.obras.clone(),
-                inhabiles: st.inhabiles.clone(),
-                entrega_complementaria_anterior: st.entrega_complementaria_anterior,
-                siroc_textos: st.siroc_textos.clone(),
-            };
-            (id_rev, st.id_rp.clone(), nuevos, cambio_comp, snapshot)
+            let cambio_limites = nuevos.notificacion_invitacion != st.notificacion_invitacion_anterior
+                || nuevos.solicitud_prorroga != st.solicitud_prorroga_anterior
+                || nuevos.entrega_complementaria != st.entrega_complementaria_anterior;
+            (id_rev, st.id_rp.clone(), nuevos, cambio_limites)
         };
 
         let sess_cb = sess_save.clone();
         let pool_ui = pool.clone();
+        let id_rp_ui = id_rp.clone();
         ejecutar_con_avance(
             &win,
             "Guardando fechas y plazos",
@@ -488,34 +535,28 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 plazos_tramite::guardar_guardados(&mut client, id_rev, &nuevos)?;
 
                 let mut actualizo_revision = false;
-                if cambio_complementaria {
-                    let inhabiles = fetch_imss_inhabiles(&mut client).unwrap_or_default();
-                    let revs = fetch_revisiones_by_rp(&mut client, &id_rp)?;
-                    if let Some(mut item) =
-                        revs.into_iter().find(|r| r.id == id_rev.to_string())
-                    {
-                        item.fecha_maxima_entrega_imss = plazos_tramite::limite_revision_imss(
-                            item.fecha_entrega_revision,
-                            nuevos.entrega_complementaria,
-                            &inhabiles,
-                        );
-                        update_revision(&mut client, &item)?;
-                        crate::sync_local::notificar_cambios_locales();
-                        actualizo_revision = true;
-                    }
+                if cambio_limites {
+                    actualizo_revision =
+                        actualizar_limites_revision(&mut client, &id_rp, id_rev)?;
                 }
 
+                crate::sync_local::notificar_cambios_locales();
                 Ok(actualizo_revision)
             },
             move |win, resultado| match resultado {
                 Ok(actualizo_revision) => {
                     let hoy = chrono::Local::now().date_naive();
                     if let Ok(mut st) = sess_cb.lock() {
+                        // El aviso de conflicto solo se borra porque la persona guardó desde «Fechas y plazos».
+                        st.conflictos.clear();
                         // Releer de la UI ya validada para reflejar el nuevo estado guardado.
                         let d = win.global::<AppData>();
                         let guardados_actual = PlazosGuardados {
                             notificacion_invitacion: parsear_fecha_dmy(
                                 &d.get_plazos_notif_invitacion(),
+                            ),
+                            solicitud_prorroga: parsear_fecha_dmy(
+                                &d.get_plazos_solicitud_prorroga(),
                             ),
                             notificacion_complementaria: parsear_fecha_dmy(
                                 &d.get_plazos_notif_complementaria(),
@@ -525,6 +566,12 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                             ),
                             notificacion_oficio_diferencias: parsear_fecha_dmy(
                                 &d.get_plazos_notif_diferencias(),
+                            ),
+                            respuesta_oficio_diferencias: parsear_fecha_dmy(
+                                &d.get_plazos_respuesta_diferencias(),
+                            ),
+                            conclusion_imss: parsear_fecha_dmy(
+                                &d.get_plazos_conclusion_imss(),
                             ),
                             notificacion_no_validacion: parsear_fecha_dmy(
                                 &d.get_plazos_notif_no_validacion(),
@@ -541,6 +588,10 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                                 })
                                 .collect(),
                         };
+                        st.notificacion_invitacion_anterior =
+                            guardados_actual.notificacion_invitacion;
+                        st.solicitud_prorroga_anterior =
+                            guardados_actual.solicitud_prorroga;
                         st.entrega_complementaria_anterior =
                             guardados_actual.entrega_complementaria;
                         publicar_resultados(
@@ -553,10 +604,10 @@ pub fn wire_plazos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     }
 
                     if actualizo_revision {
-                        crate::load_revisiones_ui(win, &pool_ui, &st_snapshot.id_rp);
+                        crate::load_revisiones_ui(win, &pool_ui, &id_rp_ui);
                         crate::show_toast_message(
                             win,
-                            "Fechas y plazos guardados. Se actualizó la fecha máxima de revisión del IMSS (120 días hábiles).",
+                            "Fechas y plazos guardados. Se actualizaron las fechas límite de la revisión.",
                         );
                     } else {
                         crate::show_toast_message(win, "Fechas y plazos guardados.");
