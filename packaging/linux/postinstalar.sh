@@ -29,6 +29,12 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 fi
 
+# La app guarda la llave de sus datos en el llavero del escritorio (Secret Service). GNOME y KDE ya lo traen.
+if ! ls /usr/share/dbus-1/services/ 2>/dev/null | grep -qiE 'secret|kwallet'; then
+    echo "DocUpload: este equipo no tiene llavero del sistema y la app lo necesita."
+    echo "           Instala el paquete gnome-keyring y vuelve a iniciar sesión."
+fi
+
 # Sin systemd en marcha (contenedores, chroot de instalación) no se activa nada.
 [ -d /run/systemd/system ] || exit 0
 
