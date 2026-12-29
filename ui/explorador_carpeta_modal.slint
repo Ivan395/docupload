@@ -77,7 +77,7 @@ component FilaEntradaCarpeta inherits Rectangle {
 
         Text {
             text: root.entrada.es_carpeta ? "📁"
-                : (root.entrada.cargable ? "📄" : "📕");
+                : (root.entrada.cargable ? "📄" : "📕"); color: root.entrada.es_carpeta ? #0f172a : (root.entrada.cargable ? #065f46 : #94a3b8);
             font-size: 13px;
             vertical-alignment: center;
             opacity: root.entrada.cargable ? 1.0 : 0.55;

@@ -2470,8 +2470,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                     spacing: 6px;
                                     alignment: center;
                                     Image {
-                                        source: idx == 0 ? @image-url("assets/icons/calendar.svg") : @image-url("assets/icons/calendar.svg");
-                                        colorize: #0f172a;
+                                        source: @image-url("assets/icons/calendar.svg");
+                                        colorize: AppData.reporte_filter_periodo_idx == idx ? #ffffff : #0f172a;
                                         width: 14px;
                                         height: 14px;
                                     }

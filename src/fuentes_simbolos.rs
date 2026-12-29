@@ -8,12 +8,16 @@
 //! solo los símbolos que usa la interfaz) en la carpeta de datos del usuario y se anuncian a Slint con
 //! `SLINT_FONT_PATH`. Slint las pone en la familia genérica «sans-serif», que se consulta justo después de
 //! Noto Sans y antes del respaldo del sistema: los símbolos se ven igual en Windows, Linux y macOS.
-//! Los emoji de color no están en estas fuentes y siguen usando la fuente de emoji del sistema. Los que Unicode
-//! presenta como texto por defecto (✏ 🗑 ⚖ ⚙ 🏛 🗂…) sí están: Windows no los toma de su fuente de emoji.
+//! Los que Unicode presenta como texto por defecto (✏ 🗑 ⚖ ⚙ 🏛 🗂…) también están: Windows no los toma de su
+//! fuente de emoji.
+//!
+//! Los emoji de color (📅 📁 🔍…) dependen del sistema. En Windows se ven bien con la suya; en Linux puede no haber
+//! ninguna o ser de un formato que Slint no dibuja (COLRv1, la de Fedora) y los botones quedaban vacíos. Por eso en
+//! Linux se agrega un subconjunto de Noto Emoji (un solo tono, licencia OFL) con los iconos que usa la interfaz.
 
 use std::path::{Path, PathBuf};
 
-const FUENTES: [(&str, &[u8]); 3] = [
+const FUENTES: &[(&str, &[u8])] = &[
     (
         "NotoSansSymbols2-Simbolos.ttf",
         include_bytes!("../ui/fonts/NotoSansSymbols2-Simbolos.ttf"),
@@ -25,6 +29,11 @@ const FUENTES: [(&str, &[u8]); 3] = [
     (
         "NotoSansSymbols-Simbolos.ttf",
         include_bytes!("../ui/fonts/NotoSansSymbols-Simbolos.ttf"),
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "NotoEmoji-Iconos.ttf",
+        include_bytes!("../ui/fonts/NotoEmoji-Iconos.ttf"),
     ),
 ];
 
@@ -59,7 +68,7 @@ pub fn registrar_respaldo_de_simbolos() {
 /// Escribe cada fuente solo si falta o cambió (por una versión nueva de la app).
 fn escribir_fuentes(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    for (nombre, datos) in FUENTES {
+    for &(nombre, datos) in FUENTES {
         let ruta = dir.join(nombre);
         if std::fs::read(&ruta).is_ok_and(|actual| actual == datos) {
             continue;
@@ -76,11 +85,44 @@ mod pruebas {
     /// Cada símbolo que la interfaz usa fuera de Noto Sans debe estar en alguna de las fuentes.
     #[test]
     fn las_fuentes_cubren_los_simbolos_sin_glifo_en_windows() {
-        let simbolos = "←→⇅⇒⇧∅∑∩≈≠⌘─═▲▸▼○●★☐☰✎✓✕➔⟳⏱☁☑⚠✏⬇🏗🏛🗂🗎🗑🗓⚖⚙";
+        let simbolos = "←→↑⇅⇒⇧∅∑∩≈≠≤⌘─═▲▸▼○●★☐☰✎✓✕➔⟳⏱☁☑⚠✏⬇🏗🏛🗂🗎🗑🗓⚖⚙";
         for c in simbolos.chars() {
             let cubierto = FUENTES.iter().any(|(_, datos)| fuente_tiene(datos, c));
             assert!(cubierto, "falta el símbolo {c} (U+{:04X}) en las fuentes de respaldo", c as u32);
         }
+    }
+
+    /// En Linux ningún icono de la interfaz debe depender de la fuente de emoji del sistema.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn la_interfaz_no_depende_de_la_fuente_de_emoji_del_sistema() {
+        let texto_base: &[u8] = include_bytes!("../ui/fonts/NotoSans-Regular.ttf");
+        let raiz = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut pendientes = vec![raiz.join("ui"), raiz.join("src")];
+        let mut faltan = std::collections::BTreeSet::new();
+        let mut archivos = 0;
+        while let Some(ruta) = pendientes.pop() {
+            if ruta.is_dir() {
+                let hijos = std::fs::read_dir(&ruta).expect("carpeta de código");
+                pendientes.extend(hijos.map(|h| h.expect("entrada").path()));
+                continue;
+            }
+            if !ruta.extension().is_some_and(|e| e == "slint" || e == "rs") {
+                continue;
+            }
+            archivos += 1;
+            for c in std::fs::read_to_string(&ruta).expect("archivo de código").chars() {
+                // U+3000 (espacio) y U+FE0F (selector de variante) no se dibujan.
+                if (c as u32) < 0x2100 || matches!(c, '\u{3000}' | '\u{FE0F}') {
+                    continue;
+                }
+                if !fuente_tiene(texto_base, c) && !FUENTES.iter().any(|(_, datos)| fuente_tiene(datos, c)) {
+                    faltan.insert(c);
+                }
+            }
+        }
+        assert!(archivos > 50, "solo se revisaron {archivos} archivos");
+        assert!(faltan.is_empty(), "iconos sin fuente incluida: {faltan:?}");
     }
 
     #[test]
