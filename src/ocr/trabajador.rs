@@ -89,6 +89,27 @@ impl MotorOcr {
     }
 }
 
+/// Carga la biblioteca de Visual C++ que solo usa el complemento de tarjeta gráfica. ONNX Runtime busca lo que
+/// necesita ese complemento en su carpeta y en la de Windows, no junto al ejecutable, donde la deja el instalador;
+/// ya cargada, Windows la reutiliza. Si falta, el lector sigue con el procesador.
+fn cargar_bibliotecas_vecinas() {
+    #[cfg(windows)]
+    {
+        let Some(ruta) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|c| c.join("msvcp140_atomic_wait.dll")))
+            .filter(|ruta| ruta.is_file())
+        else {
+            return;
+        };
+        match unsafe { libloading::Library::new(&ruta) } {
+            // Se queda cargada mientras viva el proceso.
+            Ok(biblioteca) => std::mem::forget(biblioteca),
+            Err(e) => eprintln!("ocr-trabajador: no se pudo cargar {}: {e}", ruta.display()),
+        }
+    }
+}
+
 fn crear_pipeline(
     carpeta: &Path,
     runtime: &OcrRuntime,
@@ -101,6 +122,7 @@ fn crear_pipeline(
         if let Some(nombre_gpu) = nombre_lib_webgpu() {
             let ruta_gpu = carpeta.join(nombre_gpu);
             if ruta_gpu.is_file() {
+                cargar_bibliotecas_vecinas();
                 match runtime.register_webgpu(&ruta_gpu) {
                     Ok(()) if runtime.has_gpu() => {
                         let mut cfg = PPOCRV6_MEDIUM
@@ -161,6 +183,54 @@ pub fn comprobar(carpeta: &Path) -> Result<(), String> {
     MotorOcr::inicializar(carpeta, true).map(|_| ())
 }
 
+/// Aparta la salida estándar para los resultados y manda a stderr lo que impriman las bibliotecas: el complemento
+/// de tarjeta gráfica escribe avisos en stdout y se mezclaban con los marcos.
+fn abrir_canal_resultados() -> io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        let canal = io::stdout().as_fd().try_clone_to_owned()?;
+        if unsafe { libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(canal.into())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        let canal = io::stdout().as_handle().try_clone_to_owned()?;
+        let redirigir = || {
+            if unsafe { SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE)) } == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        redirigir()?;
+        // Las bibliotecas imprimen con el C de Windows, que guarda su propia copia de stdout si ya estaba cargado.
+        type Dup2 = unsafe extern "C" fn(i32, i32) -> i32;
+        match unsafe { libloading::Library::new("ucrtbase.dll") } {
+            Ok(crt) => {
+                match unsafe { crt.get::<Dup2>(b"_dup2\0") } {
+                    Ok(dup2) => {
+                        if unsafe { dup2(2, 1) } != 0 {
+                            eprintln!("ocr-trabajador: el C de Windows no aceptó cambiar su salida");
+                        }
+                    }
+                    Err(e) => eprintln!("ocr-trabajador: no se encontró _dup2: {e}"),
+                }
+                std::mem::forget(crt);
+            }
+            Err(e) => eprintln!("ocr-trabajador: no se pudo abrir ucrtbase.dll: {e}"),
+        }
+        redirigir()?;
+        Ok(canal.into())
+    }
+}
+
 /// Punto de entrada del subproceso `docu_ffacd --ocr-trabajador`.
 /// Atiende peticiones sucesivas hasta que se cierra `stdin`.
 pub fn ejecutar() -> i32 {
@@ -180,10 +250,16 @@ pub fn ejecutar() -> i32 {
         }
     };
 
+    let canal = match abrir_canal_resultados() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("ocr-trabajador: no se pudo preparar el canal de resultados: {e}");
+            return 1;
+        }
+    };
     let stdin = io::stdin();
-    let stdout = io::stdout();
     let mut entrada = io::BufReader::new(stdin.lock());
-    let mut salida = io::BufWriter::new(stdout.lock());
+    let mut salida = io::BufWriter::new(canal);
     let mut motor: Option<MotorOcr> = None;
 
     loop {
@@ -530,4 +606,68 @@ fn convertir_lineas_a_letras(lineas: &[OcrLine], sx: f32, sy: f32) -> Vec<LetraO
         }
     }
     salida
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ocr::protocolo::escribir_marco;
+
+    const VARIABLE: &str = "OCR_PRUEBA_CANAL";
+
+    /// Imprime con el C del sistema, como lo hacen las bibliotecas del lector.
+    fn imprimir_desde_c(texto: &std::ffi::CStr) {
+        #[cfg(unix)]
+        unsafe {
+            libc::puts(texto.as_ptr());
+            libc::fflush(std::ptr::null_mut());
+        }
+        #[cfg(windows)]
+        unsafe {
+            let crt = libloading::Library::new("ucrtbase.dll").unwrap();
+            let puts = crt
+                .get::<unsafe extern "C" fn(*const std::ffi::c_char) -> i32>(b"puts\0")
+                .unwrap();
+            let fflush = crt
+                .get::<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>(b"fflush\0")
+                .unwrap();
+            puts(texto.as_ptr());
+            fflush(std::ptr::null_mut());
+        }
+    }
+
+    /// Proceso hijo de la prueba siguiente; por sí sola no hace nada.
+    #[test]
+    fn canal_hijo() {
+        if std::env::var_os(VARIABLE).is_none() {
+            return;
+        }
+        // La biblioteca ya estaba en uso antes de separar la salida.
+        imprimir_desde_c(c"antes");
+        let mut canal = abrir_canal_resultados().unwrap();
+        imprimir_desde_c(c"Info: aviso de la biblioteca");
+        println!("aviso de Rust");
+        escribir_marco(&mut canal, b"resultado").unwrap();
+        imprimir_desde_c(c"Info: aviso posterior");
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn los_avisos_de_las_bibliotecas_no_ensucian_los_resultados() {
+        let salida = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "ocr::trabajador::tests::canal_hijo", "--nocapture", "--test-threads=1"])
+            .env(VARIABLE, "1")
+            .output()
+            .unwrap();
+        let mut marco = Vec::new();
+        escribir_marco(&mut marco, b"resultado").unwrap();
+        let recibido = String::from_utf8_lossy(&salida.stdout).into_owned();
+        let errores = String::from_utf8_lossy(&salida.stderr).into_owned();
+        assert!(salida.stdout.ends_with(&marco), "stdout: {recibido:?}\nstderr: {errores:?}");
+        assert!(recibido.contains("antes"), "stdout: {recibido:?}");
+        assert!(!recibido.contains("aviso"), "stdout: {recibido:?}");
+        for aviso in ["aviso de la biblioteca", "aviso de Rust", "aviso posterior"] {
+            assert!(errores.contains(aviso), "falta «{aviso}» en stderr: {errores:?}");
+        }
+    }
 }
