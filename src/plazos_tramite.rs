@@ -431,11 +431,9 @@ fn columnas_por_descargar_pendientes(c: &mut Client) -> Result<bool, String> {
     let marca = docu_local::esquema::CLAVE_COLUMNAS_POR_DESCARGAR;
     Ok(c.query_opt("SELECT valor FROM sync_estado WHERE clave = $1", &[&marca])
         .map_err(|e| format!("No se pudo verificar «{marca}»: {}", format_pg_error(&e)))?
-        .is_some_and(|fila| {
-            fila.get::<_, Option<String>>(0)
-                .as_deref()
-                .is_none_or(|s| !s.trim().is_empty())
-        }))
+        .and_then(|fila| fila.get::<_, Option<String>>(0))
+        // La sincronización no borra la marca al terminar: la deja en NULL.
+        .is_some_and(|s| !s.trim().is_empty()))
 }
 
 /// Pasa las fechas locales viejas (`plazos_tramite:<id_revision>`) a las columnas sincronizadas.
@@ -2266,8 +2264,8 @@ mod tests {
         assert_eq!(pasar_fechas_locales_para_analista(&mut c, Some(analista_a)).unwrap(), 0);
         assert!(corp02_datos::leer_json::<PlazosGuardados>(&mut c, &clave_a).unwrap().is_some());
 
-        // Quitamos la marca y migramos: rev_a sí se migra, rev_b (ajena) queda intacta.
-        c.execute("DELETE FROM sync_estado WHERE clave = $1", &[&marca]).unwrap();
+        // La sincronización terminó (deja la marca en NULL) y migramos: rev_a sí se migra, rev_b (ajena) queda intacta.
+        c.execute("UPDATE sync_estado SET valor = NULL WHERE clave = $1", &[&marca]).unwrap();
         assert_eq!(pasar_fechas_locales_para_analista(&mut c, Some(analista_a)).unwrap(), 1);
 
         // JSON viejo de rev_a borrado; JSON viejo de rev_b intacto.
@@ -2365,7 +2363,7 @@ mod tests {
         assert!(corp02_datos::leer_json::<PlazosGuardados>(&mut c, &clave_a).unwrap().is_some());
 
         // Sin marca: revisión ajena no se migra.
-        c.execute("DELETE FROM sync_estado WHERE clave = $1", &[&marca]).unwrap();
+        c.execute("UPDATE sync_estado SET valor = NULL WHERE clave = $1", &[&marca]).unwrap();
         assert!(!pasar_fechas_locales_de_para_analista(&mut c, rev_b, Some(analista_a)).unwrap());
         assert!(corp02_datos::leer_json::<PlazosGuardados>(&mut c, &clave_b).unwrap().is_some());
 
@@ -2545,7 +2543,7 @@ mod tests {
         )
         .unwrap();
         assert!(!pasar_fechas_locales_de_para_analista(&mut c, r_de, Some(analista_a)).unwrap());
-        c.execute("DELETE FROM sync_estado WHERE clave = $1", &[&marca]).unwrap();
+        c.execute("UPDATE sync_estado SET valor = NULL WHERE clave = $1", &[&marca]).unwrap();
 
         // `pasar_fechas_locales_de` migra solo r_de (sin tener `plazos_tramite:`).
         assert!(pasar_fechas_locales_de_para_analista(&mut c, r_de, Some(analista_a)).unwrap());
