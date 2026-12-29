@@ -2000,16 +2000,8 @@ mod tests {
         let en_cola_despues: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(&mut *con).await.unwrap();
         assert_eq!(en_cola_despues, en_cola_antes, "no debe encolar renglones nuevos en sync_salida");
 
-        let leidas: (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<bool>,
-        ) = sqlx::query_as(
+        type Texto = Option<String>;
+        let leidas: (Texto, Texto, Texto, Texto, Texto, Texto, Texto, Option<bool>) = sqlx::query_as(
             "SELECT fecha_notificacion_invitacion, fecha_solicitud_prorroga, fecha_entrega_complementaria, \
                     fecha_notificacion_diferencias, fecha_respuesta_diferencias, fecha_conclusion_imss, \
                     fecha_notificacion_no_validacion, correccion_espontanea \
