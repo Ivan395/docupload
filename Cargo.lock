@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "docu_ffacd"
-version = "0.6.29"
+version = "0.6.30"
 dependencies = [
  "anyhow",
  "arboard",

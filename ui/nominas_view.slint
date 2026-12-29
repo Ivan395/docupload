@@ -175,7 +175,7 @@ export component NominasView inherits Rectangle {
                     cross-axis-alignment: center;
 
                     Text {
-                        text: "💵";
+                        text: "💵"; color: #0f172a;
                         font-size: 24px;
                         vertical-alignment: center;
                     }
@@ -265,7 +265,7 @@ export component NominasView inherits Rectangle {
                         padding-right: 16px;
                         alignment: center;
                         spacing: 6px;
-                        Text { text: "🔍"; font-size: 13px; vertical-alignment: center; }
+                        Text { text: "🔍"; color: #ffffff; font-size: 13px; vertical-alignment: center; }
                         Text {
                             text: AppData.nominas_faltantes_count > 0 ? ("Faltan " + AppData.nominas_faltantes_count + " Nóminas") : "Detectar Faltantes";
                             font-size: 13px;
@@ -397,7 +397,7 @@ export component NominasView inherits Rectangle {
                         padding-right: 16px;
                         alignment: center;
                         spacing: 6px;
-                        Text { text: "📥"; font-size: 13px; vertical-alignment: center; }
+                        Text { text: "📥"; color: #ffffff; font-size: 13px; vertical-alignment: center; }
                         Text {
                             text: "Exportar a Excel (.xlsx)";
                             font-size: 13px;
@@ -671,7 +671,7 @@ export component NominasView inherits Rectangle {
                                 width: tabla_nominas.visible-width;
                                 alignment: center;
                                 spacing: 8px;
-                                Text { text: "📭"; font-size: 32px; horizontal-alignment: center; }
+                                Text { text: "📭"; color: #64748b; font-size: 32px; horizontal-alignment: center; }
                                 Text {
                                     text: "No hay nóminas para mostrar";
                                     font-size: 14px;
@@ -1893,7 +1893,7 @@ export component NominasView inherits Rectangle {
                             HorizontalLayout {
                                 alignment: center;
                                 spacing: 6px;
-                                Text { text: "⚡"; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "⚡"; color: #ffffff; font-size: 12px; vertical-alignment: center; }
                                 Text {
                                     text: "Crear Faltantes de Forma Masiva";
                                     font-size: 12px;
@@ -1946,7 +1946,7 @@ export component NominasView inherits Rectangle {
                             VerticalLayout {
                                 alignment: center;
                                 spacing: 6px;
-                                Text { text: "🎉"; font-size: 28px; horizontal-alignment: center; }
+                                Text { text: "🎉"; color: #166534; font-size: 28px; horizontal-alignment: center; }
                                 Text {
                                     text: "¡No se detectaron nóminas faltantes!";
                                     font-size: 13.5px;
@@ -2051,7 +2051,7 @@ export component NominasView inherits Rectangle {
                                     HorizontalLayout {
                                         alignment: center;
                                         spacing: 4px;
-                                        Text { text: "📋"; font-size: 9px; vertical-alignment: center; }
+                                        Text { text: "📋"; color: #1d4ed8; font-size: 9px; vertical-alignment: center; }
                                         Text {
                                             text: "Crear / Copiar";
                                             font-size: 10px;
