@@ -154,6 +154,7 @@ pub fn obtener_o_crear_dek(
 ) -> Resultado<Llave> {
     let id = rutas.id_llavero();
     let envuelta = rutas.llave_envuelta();
+    let mut sin_llavero = false;
     match llavero.leer(&id) {
         Ok(Some(dek)) => {
             if envuelta.exists() {
@@ -167,13 +168,18 @@ pub fn obtener_o_crear_dek(
             return Ok(dek);
         }
         Ok(None) => {}
-        Err(e) => log::warn!("No se pudo leer el llavero del sistema: {e}"),
+        Err(e) => {
+            sin_llavero = true;
+            log::warn!("No se pudo leer el llavero del sistema: {e}");
+        }
     }
     if envuelta.exists() {
         let sobre = std::fs::read(&envuelta)?;
         let mut motivo = "Escribe la contraseña maestra para abrir los datos de este equipo.".to_string();
         for _ in 0..5 {
-            let pw = fuente.contrasena_maestra(&motivo).ok_or(Error::Cancelado)?;
+            // Sin llavero y sin contraseña no canceló nadie: el aviso dice qué falta en el equipo.
+            let falta = if sin_llavero { Error::SinLlavero } else { Error::Cancelado };
+            let pw = fuente.contrasena_maestra(&motivo).ok_or(falta)?;
             match crypto::desenvolver_dek(&pw, &sobre) {
                 Ok(dek) => {
                     if let Err(e) = llavero.guardar(&id, &dek) {
@@ -271,6 +277,31 @@ mod tests {
         cambiar_contrasena_maestra(&rutas, &dek, "nueva", ParamsArgon::pruebas()).unwrap();
         let mut f = |_: &str| Some("nueva".to_string());
         assert_eq!(obtener_o_crear_dek(&rutas, &LlaveroMemoria::default(), &mut f, ParamsArgon::pruebas()).unwrap(), dek);
+    }
+
+    #[test]
+    fn sin_llavero_el_error_dice_que_falta() {
+        struct Roto;
+        impl AlmacenLlaves for Roto {
+            fn leer(&self, _: &str) -> Resultado<Option<Llave>> {
+                Err(Error::otro("sin servicio"))
+            }
+            fn guardar(&self, _: &str, _: &Llave) -> Resultado<()> {
+                Err(Error::otro("sin servicio"))
+            }
+            fn borrar(&self, _: &str) -> Resultado<()> {
+                Err(Error::otro("sin servicio"))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let rutas = RutasPerfil::new(dir.path().join("perfil"));
+        rutas.preparar().unwrap();
+        let mut f = |_: &str| Some("maestra".to_string());
+        let dek = obtener_o_crear_dek(&rutas, &Roto, &mut f, ParamsArgon::pruebas()).unwrap();
+        // Con la contraseña sigue abriendo sin llavero; sin ella, el error no culpa a la persona.
+        assert_eq!(obtener_o_crear_dek(&rutas, &Roto, &mut f, ParamsArgon::pruebas()).unwrap(), dek);
+        let r = obtener_o_crear_dek(&rutas, &Roto, &mut |_: &str| None, ParamsArgon::pruebas());
+        assert!(matches!(r, Err(Error::SinLlavero)));
     }
 
     #[test]
