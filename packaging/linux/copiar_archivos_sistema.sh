@@ -9,7 +9,7 @@ install -Dm755 "$L/instalar-dependencias.sh" "$D/usr/lib/docu_ffacd/instalar-dep
 if [ "${2:-}" != "--sin-systemd" ]; then
     install -Dm755 "$L/postinstalar.sh" "$D/usr/lib/docu_ffacd/postinstalar"
     install -Dm755 "$L/prequitar.sh" "$D/usr/lib/docu_ffacd/prequitar"
-    for u in docu-ffacd-sync.service docu-ffacd-sync.timer docu-ffacd-dependencias.service; do
+    for u in docu-ffacd-sync.service docu-ffacd-sync.timer docu-ffacd-dependencias.service docu-ffacd-lector.service; do
         install -Dm644 "$L/$u" "$D/usr/lib/systemd/system/$u"
     done
 fi

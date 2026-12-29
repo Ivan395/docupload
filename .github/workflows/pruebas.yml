@@ -78,6 +78,12 @@ jobs:
           SLINT_BACKEND: winit-software
         run: xvfb-run -a cargo test --bin docu_ffacd
 
+      # Carga de cédulas, obras, nóminas y prorrateo de principio a fin sobre una base local temporal. Van de una
+      # en una porque comparten la base; tardan segundos y reutilizan lo compilado en el paso anterior.
+      - name: Pruebas de integración de docu_ffacd (Linux)
+        if: runner.os == 'Linux'
+        run: cargo test --bin docu_ffacd -- --ignored --test-threads=1 db::pruebas_integracion
+
   # ---------------------------------------------------------------------------
   # Pruebas de punta a punta contra un PostgreSQL 19 desechable.
   # ---------------------------------------------------------------------------

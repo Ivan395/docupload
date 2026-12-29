@@ -14,6 +14,7 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::{Decimal, RoundingStrategy};
 use uuid::Uuid;
 
+use crate::cuotas_diferencias::TOLERANCIA_BASE_PAGADA;
 use crate::db::calendario_obra::{limites_mes, CalendarioObra};
 pub use crate::db::corp02_datos::NombrePartido;
 use crate::db::prorrateo::decimal_desde_f64;
@@ -39,6 +40,8 @@ pub struct Trabajador {
     pub altas: Vec<NaiveDate>,
     /// Días ocupados por obras de otras revisiones y su descripción («obra X de la revisión Y»).
     pub otras: Vec<(NaiveDate, String)>,
+    /// Última fecha de fin de obra de la revisión en que la persona tiene días (o la de la revisión).
+    pub fin_obra: Option<NaiveDate>,
 }
 
 /// Sentido del movimiento de modificación de salario.
@@ -78,11 +81,21 @@ pub struct Resultado {
     pub movimientos: Vec<Movimiento>,
     pub base_objetivo: Decimal,
     pub base_resultante: Decimal,
-    /// `base_objetivo - base_resultante`. Con ajuste válido queda exactamente en `0.00`.
+    /// Base estimada que calculará el SUA a partir de Guarderías.
+    pub base_sua: Decimal,
+    /// `base_objetivo - base_resultante`. Con ajuste válido y sin redondeo SUA queda en `0.00`.
     pub diferencia: Decimal,
     /// `(nss, fecha, sdi)` del ajuste aplicado para cuadrar la base.
     pub ajuste: Option<(String, NaiveDate, Decimal)>,
     pub avisos: Vec<String>,
+}
+
+impl Resultado {
+    /// `true` si la base estimada en el SUA alcanza la base omitida y no rebasa [`TOLERANCIA_BASE_PAGADA`].
+    pub fn cuadra(&self) -> bool {
+        self.base_sua >= self.base_objetivo
+            && self.base_sua - self.base_objetivo <= TOLERANCIA_BASE_PAGADA
+    }
 }
 
 /// Redondea a 2 decimales con estrategia mitad lejos de cero.
@@ -143,24 +156,32 @@ fn sdi_cotizado_en(sdi_mes: &BTreeMap<(i32, u32), Decimal>, fecha: NaiveDate) ->
         .copied()
 }
 
-/// Calcula la base generada por los días en obra con el salario realmente vigente cada día.
-fn calcular_base_resultante(
-    elegibles: &[(&Trabajador, Vec<NaiveDate>)],
+/// Limpia y normaliza un nombre para archivos de afiliación (ASC/DESC).
+/// Igual que [`clean_ascii_sua`], pero `Ñ`, `ñ` y `/` se escriben como `#`
+/// (como en los acuses del IMSS) y se conserva una `#` ya escrita.
+pub fn limpiar_nombre_afiliacion(texto: &str) -> String {
+    clean_ascii_sua(texto).replace('/', "#")
+}
+
+/// Recorre los días de obra con SDI cotizado y entrega `(nss, (año, mes), sdi_vigente, sdi_cotizado)`.
+fn recorrer_dias_cotizados<'a>(
+    elegibles: &'a [(&'a Trabajador, Vec<NaiveDate>)],
     movimientos: &[Movimiento],
-) -> Decimal {
+    mut f: impl FnMut(&'a str, (i32, u32), Decimal, Decimal),
+) {
     let mut por_nss: HashMap<&str, Vec<(NaiveDate, Tipo, Decimal)>> = HashMap::new();
     for m in movimientos.iter().filter(|m| m.incluido) {
         por_nss.entry(m.nss.as_str()).or_default().push((m.fecha, m.tipo, m.sdi));
     }
     for lista in por_nss.values_mut() {
-        lista.sort_by_key(|(f, t, _)| (*f, *t));
+        lista.sort_by_key(|(fm, t, _)| (*fm, *t));
     }
 
-    let mut total = Decimal::ZERO;
     for (t, dias) in elegibles {
         let movs = por_nss.get(t.nss.as_str()).map(Vec::as_slice).unwrap_or(&[]);
         for &d in dias {
-            let Some(cot) = t.sdi_mes.get(&(d.year(), d.month())).filter(|v| **v > Decimal::ZERO) else {
+            let ym = (d.year(), d.month());
+            let Some(cot) = t.sdi_mes.get(&ym).filter(|v| **v > Decimal::ZERO) else {
                 continue;
             };
             let cot = r2(*cot);
@@ -170,10 +191,105 @@ fn calcular_base_resultante(
                 .find(|(fm, _, _)| *fm <= d)
                 .map(|(_, _, sdi)| r2(*sdi))
                 .unwrap_or(cot);
-            total += vigente - cot;
+            f(t.nss.as_str(), ym, vigente, cot);
         }
     }
+}
+
+/// Calcula la base generada por los días en obra con el salario realmente vigente cada día.
+fn calcular_base_resultante(
+    elegibles: &[(&Trabajador, Vec<NaiveDate>)],
+    movimientos: &[Movimiento],
+) -> Decimal {
+    let mut total = Decimal::ZERO;
+    recorrer_dias_cotizados(elegibles, movimientos, |_, _, vigente, cot| {
+        total += vigente - cot;
+    });
     r2(total)
+}
+
+/// Estima la base que reflejará el SUA según Guarderías:
+/// suma por persona y mes de `r2(1 % × Σ SDI nuevo) − r2(1 % × Σ SDI cotizado)`, todo × 100.
+/// Los meses sin SDI cotizado no suman.
+pub fn base_sua_estimada(
+    elegibles: &[(&Trabajador, Vec<NaiveDate>)],
+    movimientos: &[Movimiento],
+) -> Decimal {
+    let mut por_persona_mes: BTreeMap<(&str, (i32, u32)), (Decimal, Decimal)> = BTreeMap::new();
+    recorrer_dias_cotizados(elegibles, movimientos, |nss, ym, vigente, cot| {
+        let entrada = por_persona_mes
+            .entry((nss, ym))
+            .or_insert((Decimal::ZERO, Decimal::ZERO));
+        entrada.0 += vigente;
+        entrada.1 += cot;
+    });
+
+    let tasa = Decimal::new(1, 2); // 0.01
+    let cien = Decimal::from(100);
+    let mut guarderias = Decimal::ZERO;
+    for (sum_nuevo, sum_cot) in por_persona_mes.into_values() {
+        guarderias += r2(tasa * sum_nuevo) - r2(tasa * sum_cot);
+    }
+    r2(guarderias * cien)
+}
+
+/// Elige el candidato para ajustar la base: último día más tardío;
+/// empate por paterno, materno, nombres y NSS.
+fn elegir_candidato_ajuste<'a>(
+    elegibles: &'a [(&'a Trabajador, Vec<NaiveDate>)],
+    movimientos: &[Movimiento],
+) -> Option<(&'a Trabajador, NaiveDate, Decimal)> {
+    let mut incluidos_por_nss: HashMap<&str, Vec<(NaiveDate, Tipo, Decimal)>> = HashMap::new();
+    for m in movimientos.iter().filter(|m| m.incluido) {
+        incluidos_por_nss
+            .entry(m.nss.as_str())
+            .or_default()
+            .push((m.fecha, m.tipo, m.sdi));
+    }
+    for lista in incluidos_por_nss.values_mut() {
+        lista.sort_by_key(|(f, t, _)| (*f, *t));
+    }
+
+    elegibles
+        .iter()
+        .filter_map(|(t, dias)| {
+            let ultimo = *dias.last()?;
+            let cot_ultimo = t
+                .sdi_mes
+                .get(&(ultimo.year(), ultimo.month()))
+                .filter(|v| **v > Decimal::ZERO)?;
+            let sdi_prop = r2(t.sdi_propuesto);
+            let movs = incluidos_por_nss
+                .get(t.nss.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let vigente = movs
+                .iter()
+                .rev()
+                .find(|(fm, _, _)| *fm <= ultimo)
+                .map(|(_, _, sdi)| r2(*sdi))
+                .unwrap_or_else(|| r2(*cot_ultimo));
+            if vigente != sdi_prop {
+                return None;
+            }
+            Some((*t, ultimo, r2(*cot_ultimo)))
+        })
+        .min_by(|(ta, ua, _), (tb, ub, _)| {
+            (
+                Reverse(*ua),
+                &ta.nombre.paterno,
+                &ta.nombre.materno,
+                &ta.nombre.nombres,
+                &ta.nss,
+            )
+                .cmp(&(
+                    Reverse(*ub),
+                    &tb.nombre.paterno,
+                    &tb.nombre.materno,
+                    &tb.nombre.nombres,
+                    &tb.nss,
+                ))
+        })
 }
 
 /// `true` si el movimiento es un ajuste creado como ASC propio (no el único ASC de un tramo de un día).
@@ -289,8 +405,13 @@ pub fn calcular(
 
         elegibles.push((t, dias.clone()));
 
+        let tramos = agrupar_tramos(&dias);
+        let mut bajas_ord = t.bajas.clone();
+        bajas_ord.sort();
+        bajas_ord.dedup();
+
         // Regla (a): tramos consecutivos → ASC al inicio, DESC al día siguiente del fin
-        for (ini, fin) in agrupar_tramos(&dias) {
+        for &(ini, fin) in &tramos {
             // Regla (d): ASC el mismo día de alta o reingreso
             if t.altas.contains(&ini) {
                 avisos.push(format!(
@@ -314,22 +435,74 @@ pub fn calcular(
                 if let Some(sdi_regreso) = sdi_cotizado_en(&t.sdi_mes, fecha_desc).map(r2) {
                     let mut incluido = true;
                     let mut motivo = String::new();
+                    let clave_desc = crear_clave(&t.nss, Tipo::Desc, fecha_desc);
+                    let limite_baja = t.fin_obra.map_or(fecha_desc, |fo| fo.max(fecha_desc));
 
-                    // Regla (c): baja en el último día del tramo o en el siguiente
-                    if let Some(&fecha_baja) = t.bajas.iter().find(|&&b| b == fin || b == fecha_desc) {
+                    // Regla (c): baja entre el inicio del tramo y max(fin_obra, fecha_desc),
+                    // sin reingreso en (b, fecha_desc]. Si la persona vuelve a la obra después del DESC y
+                    // antes de la baja, el DESC sí hace falta: quedaría con el salario alto entre los tramos.
+                    let baja_excluye = bajas_ord.iter().copied().find(|&b| {
+                        b >= ini
+                            && b <= limite_baja
+                            && !t.altas.iter().any(|&a| a > b && a <= fecha_desc)
+                            && !tramos.iter().any(|&(ini_otro, _)| ini_otro > fin && ini_otro <= b)
+                    });
+
+                    if let Some(fecha_baja) = baja_excluye {
                         incluido = false;
-                        motivo = format!("Causó baja el {}.", fmt_fecha(fecha_baja));
+                        if fecha_baja < fin {
+                            motivo = format!(
+                                "Causó baja el {} (antes de terminar el tramo el {}).",
+                                fmt_fecha(fecha_baja),
+                                fmt_fecha(fin)
+                            );
+                            avisos.push(format!(
+                                "{nom}: causó baja el {}, pero tiene días asignados a la obra después de la baja (hasta el {}); revisa la asignación y el descenso del {}.",
+                                fmt_fecha(fecha_baja),
+                                fmt_fecha(fin),
+                                fmt_fecha(fecha_desc)
+                            ));
+                        } else if fecha_baja == fin || fecha_baja == fecha_desc {
+                            motivo = format!("Causó baja el {}.", fmt_fecha(fecha_baja));
+                        } else {
+                            motivo = match t.fin_obra {
+                                Some(fo) if fecha_baja == fo => {
+                                    format!("Causó baja el {} (fin de la obra).", fmt_fecha(fecha_baja))
+                                }
+                                Some(fo) => format!(
+                                    "Causó baja el {}, antes del fin de la obra ({}).",
+                                    fmt_fecha(fecha_baja),
+                                    fmt_fecha(fo)
+                                ),
+                                None => format!("Causó baja el {}.", fmt_fecha(fecha_baja)),
+                            };
+                            let incluido_final = cambios.get(&clave_desc).copied().unwrap_or(incluido);
+                            if !incluido_final {
+                                let hasta = fecha_baja.pred_opt().unwrap_or(fecha_baja);
+                                avisos.push(format!(
+                                    "{nom}: causó baja el {}; se excluyó el descenso del {}, pero el salario alto seguiría vigente del {} al {}, fuera de la obra; revisa si conviene incluir el DESC.",
+                                    fmt_fecha(fecha_baja),
+                                    fmt_fecha(fecha_desc),
+                                    fmt_fecha(fecha_desc),
+                                    fmt_fecha(hasta)
+                                ));
+                            }
+                        }
                     } else if let Some((_, desc_otra)) = t.otras.iter().find(|(f, _)| *f == fecha_desc) {
-                        // Regla (b): ya está en otra obra el día del DESC
-                        incluido = false;
+                        // Regla (b): ya está en otra obra el día del DESC. Se presenta de todos modos,
+                        // porque es lo que el auditor verá en las cédulas de diferencias.
                         motivo = format!(
-                            "El {} empieza en {}: ese movimiento sustituye al regreso.",
+                            "El {} empieza en {}: el IMSS probablemente rechace este descenso.",
                             fmt_fecha(fecha_desc),
                             desc_otra
                         );
+                        avisos.push(format!(
+                            "{nom}: el descenso del {} coincide con su entrada a {}. Se incluye, pero el IMSS probablemente lo rechace; compara la respuesta sellada (2 a 3 días hábiles) contra lo que entregaste.",
+                            fmt_fecha(fecha_desc),
+                            desc_otra
+                        ));
                     }
 
-                    let clave_desc = crear_clave(&t.nss, Tipo::Desc, fecha_desc);
                     pares_tramo.push((clave_asc, ini, clave_desc.clone(), fecha_desc, nom.clone()));
                     movimientos.push(Movimiento {
                         nss: t.nss.clone(),
@@ -387,106 +560,181 @@ pub fn calcular(
     let mut ajuste: Option<(String, NaiveDate, Decimal)> = None;
 
     // Regla (h): ajuste al último día en obra de una sola persona para cuadrar al centavo
-    if ajustar && diferencia != Decimal::ZERO {
-        let mut incluidos_por_nss: HashMap<&str, Vec<(NaiveDate, Tipo, Decimal)>> = HashMap::new();
-        for m in movimientos.iter().filter(|m| m.incluido) {
-            incluidos_por_nss.entry(m.nss.as_str()).or_default().push((m.fecha, m.tipo, m.sdi));
-        }
-        for lista in incluidos_por_nss.values_mut() {
-            lista.sort_by_key(|(f, t, _)| (*f, *t));
-        }
+    if ajustar {
+        let mut ajuste_base_fallo = false;
+        let mut candidato_sua: Option<(String, NaiveDate, Decimal, String)> = None;
 
-        // Elegir candidato: último día más tardío; empate: paterno, materno, nombres, nss
-        let candidato = elegibles
-            .iter()
-            .filter_map(|(t, dias)| {
-                let ultimo = *dias.last()?;
-                let cot_ultimo = t.sdi_mes.get(&(ultimo.year(), ultimo.month())).filter(|v| **v > Decimal::ZERO)?;
-                let sdi_prop = r2(t.sdi_propuesto);
-                let movs = incluidos_por_nss.get(t.nss.as_str()).map(Vec::as_slice).unwrap_or(&[]);
-                let vigente = movs
-                    .iter()
-                    .rev()
-                    .find(|(fm, _, _)| *fm <= ultimo)
-                    .map(|(_, _, sdi)| r2(*sdi))
-                    .unwrap_or_else(|| r2(*cot_ultimo));
-                if vigente != sdi_prop {
-                    return None;
-                }
-                Some((t, ultimo, r2(*cot_ultimo)))
-            })
-            .min_by(|(ta, ua, _), (tb, ub, _)| {
-                (
-                    Reverse(*ua),
-                    &ta.nombre.paterno,
-                    &ta.nombre.materno,
-                    &ta.nombre.nombres,
-                    &ta.nss,
-                )
-                    .cmp(&(
-                        Reverse(*ub),
-                        &tb.nombre.paterno,
-                        &tb.nombre.materno,
-                        &tb.nombre.nombres,
-                        &tb.nss,
-                    ))
-            });
+        if diferencia != Decimal::ZERO {
+            if let Some((t, ultimo, cot_ultimo)) = elegir_candidato_ajuste(&elegibles, &movimientos) {
+                let clave_aj = crear_clave(&t.nss, Tipo::Asc, ultimo);
+                // Regla (i): si el usuario quitó el propio ajuste, no se vuelve a poner
+                if cambios.get(&clave_aj) != Some(&false) {
+                    let sdi_prop = r2(t.sdi_propuesto);
+                    let sdi_ajustado = r2(sdi_prop + diferencia);
+                    let limite_20 = sdi_prop * Decimal::new(20, 2);
+                    let nom = nombre_legible(&t.nombre);
 
-        if let Some((t, ultimo, cot_ultimo)) = candidato {
-            let clave_aj = crear_clave(&t.nss, Tipo::Asc, ultimo);
-            // Regla (i): si el usuario quitó el propio ajuste, no se vuelve a poner
-            if cambios.get(&clave_aj) != Some(&false) {
-                let sdi_prop = r2(t.sdi_propuesto);
-                let sdi_ajustado = r2(sdi_prop + diferencia);
-                let limite_20 = sdi_prop * Decimal::new(20, 2);
-                let nom = nombre_legible(&t.nombre);
-
-                if sdi_ajustado <= cot_ultimo || diferencia.abs() > limite_20 {
-                    let mut dias_totales = 0u64;
-                    let mut suma_cot = Decimal::ZERO;
-                    for (te, dias) in &elegibles {
-                        for d in dias {
-                            if let Some(c) = te.sdi_mes.get(&(d.year(), d.month())).filter(|v| **v > Decimal::ZERO) {
-                                dias_totales += 1;
-                                suma_cot += r2(*c);
+                    if sdi_ajustado <= cot_ultimo || diferencia.abs() > limite_20 {
+                        let mut dias_totales = 0u64;
+                        let mut suma_cot = Decimal::ZERO;
+                        for (te, dias) in &elegibles {
+                            for d in dias {
+                                if let Some(c) = te.sdi_mes.get(&(d.year(), d.month())).filter(|v| **v > Decimal::ZERO) {
+                                    dias_totales += 1;
+                                    suma_cot += r2(*c);
+                                }
                             }
                         }
-                    }
-                    let detalle_nec = if dias_totales > 0 {
-                        let sdi_nec = r2((suma_cot + objetivo) / Decimal::from(dias_totales));
-                        format!(" SDI necesario por persona: {sdi_nec:.2}.")
+                        let detalle_nec = if dias_totales > 0 {
+                            let sdi_nec = r2((suma_cot + objetivo) / Decimal::from(dias_totales));
+                            format!(" SDI necesario por persona: {sdi_nec:.2}.")
+                        } else {
+                            String::new()
+                        };
+                        avisos.push(format!(
+                            "{nom}: no se pudo ajustar la base (diferencia {diferencia:.2}, SDI resultante {sdi_ajustado:.2}, cotizado {cot_ultimo:.2}).{detalle_nec}"
+                        ));
+                        ajuste_base_fallo = true;
                     } else {
-                        String::new()
-                    };
-                    avisos.push(format!(
-                        "{nom}: no se pudo ajustar la base (diferencia {diferencia:.2}, SDI resultante {sdi_ajustado:.2}, cotizado {cot_ultimo:.2}).{detalle_nec}"
-                    ));
-                } else {
-                    if let Some(existente) = movimientos
-                        .iter_mut()
-                        .find(|m| m.nss == t.nss && m.tipo == Tipo::Asc && m.fecha == ultimo)
-                    {
-                        existente.sdi = sdi_ajustado;
-                        existente.motivo = MOTIVO_AJUSTE.to_string();
-                        existente.incluido = true;
-                        existente.es_ajuste = true;
-                    } else {
-                        movimientos.push(Movimiento {
-                            nss: t.nss.clone(),
-                            tipo: Tipo::Asc,
-                            fecha: ultimo,
-                            sdi: sdi_ajustado,
-                            motivo: MOTIVO_AJUSTE.to_string(),
-                            incluido: true,
-                            clave: clave_aj,
-                            es_ajuste: true,
-                        });
+                        if let Some(existente) = movimientos
+                            .iter_mut()
+                            .find(|m| m.nss == t.nss && m.tipo == Tipo::Asc && m.fecha == ultimo)
+                        {
+                            existente.sdi = sdi_ajustado;
+                            existente.motivo = MOTIVO_AJUSTE.to_string();
+                            existente.incluido = true;
+                            existente.es_ajuste = true;
+                        } else {
+                            movimientos.push(Movimiento {
+                                nss: t.nss.clone(),
+                                tipo: Tipo::Asc,
+                                fecha: ultimo,
+                                sdi: sdi_ajustado,
+                                motivo: MOTIVO_AJUSTE.to_string(),
+                                incluido: true,
+                                clave: clave_aj,
+                                es_ajuste: true,
+                            });
+                        }
+                        ajuste = Some((t.nss.clone(), ultimo, sdi_ajustado));
+                        candidato_sua = Some((t.nss.clone(), ultimo, sdi_ajustado, nom));
                     }
-                    ajuste = Some((t.nss.clone(), ultimo, sdi_ajustado));
-                    base_resultante = calcular_base_resultante(&elegibles, &movimientos);
-                    diferencia = r2(objetivo - base_resultante);
                 }
             }
+        }
+
+        // Ajuste adicional por redondeo del SUA (solo hacia arriba, máximo +$10.00 sobre el ajuste)
+        if !ajuste_base_fallo && base_sua_estimada(&elegibles, &movimientos) < objetivo {
+            let cand = candidato_sua.or_else(|| {
+                let (t, ultimo, _) = elegir_candidato_ajuste(&elegibles, &movimientos)?;
+                let clave_aj = crear_clave(&t.nss, Tipo::Asc, ultimo);
+                if cambios.get(&clave_aj) == Some(&false) {
+                    return None;
+                }
+                Some((t.nss.clone(), ultimo, r2(t.sdi_propuesto), nombre_legible(&t.nombre)))
+            });
+
+            if let Some((nss_cand, ultimo_cand, sdi_base, nom_cand)) = cand {
+                let clave_aj = crear_clave(&nss_cand, Tipo::Asc, ultimo_cand);
+                let mov_existente_idx = movimientos
+                    .iter()
+                    .position(|m| m.nss == nss_cand && m.tipo == Tipo::Asc && m.fecha == ultimo_cand);
+                let mov_original = mov_existente_idx.map(|i| movimientos[i].clone());
+
+                let idx_mov = if let Some(idx) = mov_existente_idx {
+                    movimientos[idx].motivo = MOTIVO_AJUSTE.to_string();
+                    movimientos[idx].incluido = true;
+                    movimientos[idx].es_ajuste = true;
+                    idx
+                } else {
+                    movimientos.push(Movimiento {
+                        nss: nss_cand.clone(),
+                        tipo: Tipo::Asc,
+                        fecha: ultimo_cand,
+                        sdi: sdi_base,
+                        motivo: MOTIVO_AJUSTE.to_string(),
+                        incluido: true,
+                        clave: clave_aj,
+                        es_ajuste: true,
+                    });
+                    movimientos.len() - 1
+                };
+
+                let centavo = Decimal::new(1, 2);
+                let limite_sua = sdi_base + TOLERANCIA_BASE_PAGADA;
+                let mut sdi_prueba = sdi_base;
+                let mut alcanzado: Option<Decimal> = None;
+
+                while sdi_prueba < limite_sua {
+                    sdi_prueba = r2(sdi_prueba + centavo);
+                    movimientos[idx_mov].sdi = sdi_prueba;
+                    if base_sua_estimada(&elegibles, &movimientos) >= objetivo {
+                        alcanzado = Some(sdi_prueba);
+                        break;
+                    }
+                }
+
+                if let Some(sdi_final) = alcanzado {
+                    if let Some(sdi_prop_cand) = elegibles
+                        .iter()
+                        .find(|(t, _)| t.nss == nss_cand)
+                        .map(|(t, _)| r2(t.sdi_propuesto))
+                    {
+                        let limite_20 = sdi_prop_cand * Decimal::new(20, 2);
+                        let delta = r2(sdi_final - sdi_prop_cand);
+                        if delta.abs() > limite_20 {
+                            avisos.push(format!(
+                                "{nom_cand}: tras el ajuste al SUA, el salario (${sdi_final:.2}) se aleja ${:.2} del propuesto (${sdi_prop_cand:.2}), rebasando el tope de 20 % (${limite_20:.2}).",
+                                delta.abs()
+                            ));
+                        }
+                    }
+                    ajuste = Some((nss_cand, ultimo_cand, sdi_final));
+                } else {
+                    match mov_original {
+                        Some(orig) => movimientos[idx_mov] = orig,
+                        None => {
+                            movimientos.pop();
+                        }
+                    }
+                    avisos.push(format!(
+                        "{nom_cand}: aun subiendo el ajuste hasta ${TOLERANCIA_BASE_PAGADA:.2}, el SUA no alcanza la base omitida (${objetivo:.2}). Se conserva el ajuste original."
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some((ref nss_aj, fecha_aj, sdi_aj)) = ajuste {
+        let es_asc = movimientos
+            .iter()
+            .any(|m| m.nss == *nss_aj && m.fecha == fecha_aj && m.tipo == Tipo::Asc && m.incluido);
+        if es_asc {
+            if let Some((t_aj, _)) = elegibles.iter().find(|(t, _)| &t.nss == nss_aj) {
+                if sdi_aj < r2(t_aj.sdi_propuesto) {
+                    let nom_aj = nombre_legible(&t_aj.nombre);
+                    avisos.push(format!(
+                        "El ajuste de {nom_aj} baja el salario a ${sdi_aj:.2}; revisa el movimiento antes de enviarlo."
+                    ));
+                }
+            }
+        }
+    }
+
+    base_resultante = calcular_base_resultante(&elegibles, &movimientos);
+    diferencia = r2(objetivo - base_resultante);
+    let base_sua = base_sua_estimada(&elegibles, &movimientos);
+
+    if movimientos.iter().any(|m| m.incluido) {
+        if base_sua < objetivo {
+            avisos.push(format!(
+                "Con estos movimientos el SUA daría una base de ${base_sua:.2}, menor que la omitida (${objetivo:.2}). Falta subir el salario de algún día."
+            ));
+        } else if base_sua - objetivo > TOLERANCIA_BASE_PAGADA {
+            let exceso = r2(base_sua - objetivo);
+            avisos.push(format!(
+                "Con estos movimientos el SUA daría una base de ${base_sua:.2}, que supera por ${exceso:.2} a la omitida (${objetivo:.2}); lo aceptable es hasta ${TOLERANCIA_BASE_PAGADA:.2}."
+            ));
         }
     }
 
@@ -516,6 +764,7 @@ pub fn calcular(
         movimientos,
         base_objetivo: objetivo,
         base_resultante,
+        base_sua,
         diferencia,
         ajuste,
         avisos,
@@ -561,9 +810,9 @@ pub fn renglon(
         ));
     }
 
-    let paterno = clean_ascii_sua(&t.nombre.paterno).trim().to_string();
-    let materno = clean_ascii_sua(&t.nombre.materno).trim().to_string();
-    let nombres = clean_ascii_sua(&t.nombre.nombres).trim().to_string();
+    let paterno = limpiar_nombre_afiliacion(&t.nombre.paterno).trim().to_string();
+    let materno = limpiar_nombre_afiliacion(&t.nombre.materno).trim().to_string();
+    let nombres = limpiar_nombre_afiliacion(&t.nombre.nombres).trim().to_string();
 
     if paterno.is_empty() {
         return Err(format!("{nom_err}: falta el apellido paterno."));
@@ -588,6 +837,9 @@ pub fn renglon(
     }
 
     let sdi_r2 = r2(m.sdi);
+    if sdi_r2 == Decimal::ZERO {
+        return Err(format!("{nom_err}: el salario del movimiento está en cero."));
+    }
     let Some(centavos) = (sdi_r2 * Decimal::from(100)).to_i64() else {
         return Err(format!("{nom_err}: el SDI {sdi_r2} no es válido."));
     };
@@ -686,6 +938,8 @@ pub fn trabajadores(
     sdi_general: f64,
     sdi_por_persona: &HashMap<String, f64>,
     nombres_guardados: &BTreeMap<String, NombrePartido>,
+    fin_obras: &HashMap<Uuid, NaiveDate>,
+    fin_revision: Option<NaiveDate>,
 ) -> Vec<Trabajador> {
     struct Acumulado<'a> {
         nss: String,
@@ -694,6 +948,7 @@ pub fn trabajadores(
         mes_min: Option<(i32, u32)>,
         mes_max: Option<(i32, u32)>,
         claves_fechas: Vec<(&'a str, Option<NaiveDate>)>,
+        obras: BTreeSet<Uuid>,
     }
 
     let mut por_emp: BTreeMap<Uuid, Acumulado<'_>> = BTreeMap::new();
@@ -705,6 +960,7 @@ pub fn trabajadores(
             mes_min: None,
             mes_max: None,
             claves_fechas: Vec::new(),
+            obras: BTreeSet::new(),
         });
         if acc.nss.is_empty() && !l.nss.trim().is_empty() {
             acc.nss = l.nss.trim().to_string();
@@ -715,7 +971,8 @@ pub fn trabajadores(
         // Altas y bajas salen de TODOS los renglones de la persona (incluidos los de 0 días)
         acc.claves_fechas.push((l.clave.as_str(), l.fecha));
 
-        if l.id_registro_obra.is_some() && l.dias_obra > 0 {
+        if let Some(id_obra) = l.id_registro_obra.filter(|_| l.dias_obra > 0) {
+            acc.obras.insert(id_obra);
             let ym = (i32::from(l.anio_periodo), u32::try_from(l.mes_periodo_int).unwrap_or(0));
             if (1..=12).contains(&ym.1) {
                 acc.mes_min = Some(acc.mes_min.map_or(ym, |m| m.min(ym)));
@@ -782,6 +1039,13 @@ pub fn trabajadores(
                 NombrePartido { paterno, materno, nombres }
             });
 
+        let fin_obra = acc
+            .obras
+            .iter()
+            .filter_map(|id_obra| fin_obras.get(id_obra).copied())
+            .max()
+            .or(fin_revision);
+
         resultado.push(Trabajador {
             nss: acc.nss,
             nombre,
@@ -791,6 +1055,7 @@ pub fn trabajadores(
             bajas,
             altas,
             otras,
+            fin_obra,
         });
     }
 
@@ -803,6 +1068,73 @@ pub fn trabajadores(
         ))
     });
     resultado
+}
+
+/// Detecta personas con más de un SDI distinto en el mismo mes de la cédula.
+/// El cálculo conserva el último valor; aquí solo se avisa.
+pub fn avisos_de_sdi_duplicado(liquidaciones: &[ReporteLiquidacionRowDb]) -> Vec<String> {
+    let mut sdi_por_emp_mes: BTreeMap<(Uuid, i32, u32), (String, Decimal, Option<Decimal>)> =
+        BTreeMap::new();
+    for l in liquidaciones {
+        if l.id_registro_obra.is_none() || l.dias_obra <= 0 || l.sdi <= 0.0 {
+            continue;
+        }
+        let ym = (
+            i32::from(l.anio_periodo),
+            u32::try_from(l.mes_periodo_int).unwrap_or(0),
+        );
+        if !(1..=12).contains(&ym.1) {
+            continue;
+        }
+        let nuevo = r2(decimal_desde_f64(l.sdi));
+        let nombre = if !l.nombre_trabajador.trim().is_empty() {
+            l.nombre_trabajador.trim()
+        } else {
+            l.nss.trim()
+        };
+        match sdi_por_emp_mes.get_mut(&(l.id_empleado, ym.0, ym.1)) {
+            None => {
+                sdi_por_emp_mes.insert(
+                    (l.id_empleado, ym.0, ym.1),
+                    (nombre.to_string(), nuevo, None),
+                );
+            }
+            Some(ent) => {
+                if ent.0.is_empty() && !nombre.is_empty() {
+                    ent.0 = nombre.to_string();
+                }
+                if ent.1 != nuevo {
+                    let prev = ent.1;
+                    ent.1 = nuevo;
+                    ent.2 = Some(prev);
+                }
+            }
+        }
+    }
+
+    let mut avisos = Vec::new();
+    for ((_, anio, mes), (nombre, ultimo, prev_opt)) in sdi_por_emp_mes {
+        if let Some(prev) = prev_opt {
+            avisos.push(format!(
+                "{nombre} tiene más de un salario en la cédula de {mes:02}/{anio} (${prev:.2} y ${ultimo:.2}); se usó ${ultimo:.2}."
+            ));
+        }
+    }
+    avisos
+}
+
+/// Aviso en una sola línea cuando el calendario de obra reporta días traslapados.
+pub fn aviso_de_traslapes(cal: &CalendarioObra) -> Option<String> {
+    let n = cal.traslapes.len();
+    if n == 0 {
+        None
+    } else if n == 1 {
+        Some("Hay 1 traslape de días entre obras en el calendario; revisa las asignaciones.".to_string())
+    } else {
+        Some(format!(
+            "Hay {n} traslapes de días entre obras en el calendario; revisa las asignaciones."
+        ))
+    }
 }
 
 /// Detecta nombres con apellidos compuestos dudosos (más de 4 palabras o prefijos DE/DEL/LA/LOS/SAN/SANTA).
@@ -827,10 +1159,10 @@ pub fn avisos_de_nombres(trabajadores: &[Trabajador]) -> Vec<String> {
             t.nombre.nombres.as_str(),
         ]
         .iter()
-        .any(|campo| campo.chars().any(|c| matches!(c, '/' | 'Ñ' | 'ñ')));
+        .any(|campo| campo.chars().any(|c| matches!(c, '/' | '#' | 'Ñ' | 'ñ')));
         if tiene_enie {
             avisos.push(format!(
-                "El nombre de «{completo}» lleva Ñ: en el archivo se escribe «/», como en el SUA. Confirma que el IMSS lo reciba así."
+                "El nombre de «{completo}» lleva Ñ: en el archivo se escribe «#», como en los acuses del IMSS."
             ));
         }
     }
@@ -873,6 +1205,7 @@ mod tests {
             bajas: Vec::new(),
             altas: Vec::new(),
             otras: Vec::new(),
+            fin_obra: None,
         }
     }
 
@@ -910,19 +1243,34 @@ mod tests {
         assert_eq!(sdi_cotizado_en(&t2.sdi_mes, f(2026, 5, 4)), Some(dec("310.00")));
     }
 
-    // Regla (b): si el día del DESC empieza otra obra, se propone excluido con motivo
+    // Regla (b): si el día del DESC empieza otra obra, se incluye y se avisa del posible rechazo
     #[test]
-    fn regla_b_otra_obra_excluye_desc() {
+    fn regla_b_otra_obra_incluye_desc_con_aviso() {
         let mut t = base_trab("01000000001", nom("GOMEZ", "SOTO", "MARIO"), rango(f(2026, 5, 1), f(2026, 5, 10)));
         t.otras.push((f(2026, 5, 11), "obra B-99 de la revisión R-02".into()));
 
         let res = calcular(&[t], dec("500.00"), false, &BTreeMap::new());
         let desc = res.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
-        assert!(!desc.incluido);
+        assert!(desc.incluido);
         assert_eq!(
             desc.motivo,
-            "El 11/05/2026 empieza en obra B-99 de la revisión R-02: ese movimiento sustituye al regreso."
+            "El 11/05/2026 empieza en obra B-99 de la revisión R-02: el IMSS probablemente rechace este descenso."
         );
+        assert_eq!(res.avisos.iter().filter(|a| a.contains("probablemente lo rechace")).count(), 1);
+        // El descenso cae fuera de la obra: incluirlo no cambia la base.
+        assert_eq!(res.base_resultante, dec("500.00"));
+    }
+
+    // Regla (c): si la baja es posterior al día del DESC, el descenso sí se presenta
+    #[test]
+    fn regla_c_baja_posterior_conserva_desc() {
+        let mut t = base_trab("01000000001", nom("LUNA", "CRUZ", "ELENA"), rango(f(2026, 5, 1), f(2026, 5, 10)));
+        t.bajas.push(f(2026, 5, 25));
+        let res = calcular(&[t], dec("500.00"), false, &BTreeMap::new());
+        let desc = res.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
+        assert!(desc.incluido);
+        assert_eq!(desc.fecha, f(2026, 5, 11));
+        assert!(desc.motivo.is_empty());
     }
 
     // Regla (c): baja en el último día o al día siguiente excluye el DESC
@@ -1010,6 +1358,7 @@ mod tests {
             bajas: Vec::new(),
             altas: Vec::new(),
             otras: Vec::new(),
+            fin_obra: None,
         };
         let t2 = Trabajador {
             nss: "01000000002".into(),
@@ -1020,21 +1369,25 @@ mod tests {
             bajas: Vec::new(),
             altas: Vec::new(),
             otras: Vec::new(),
+            fin_obra: None,
         };
 
-        // 300 * (350.00 - 331.57) = 5529.00; objetivo = 5529.27 → diferencia = +0.27
+        // 300 * (350.00 - 331.57) = 5529.00; objetivo = 5529.27 → diferencia = +0.27 → 350.27.
+        // Con el redondeo de Guarderías (1 % por persona y mes) 350.27 da $5,528.00 en el SUA;
+        // al subir centavo a centavo hasta alcanzar $5,529.27 se detiene en 351.50 ($5,530.00).
         let res = calcular(&[t2, t1], dec("5529.27"), true, &BTreeMap::new());
-        assert_eq!(res.base_resultante, dec("5529.27"));
-        assert_eq!(res.diferencia, dec("0.00"));
+        assert_eq!(res.base_resultante, dec("5530.50"));
+        assert_eq!(res.diferencia, dec("-1.23"));
+        assert_eq!(res.base_sua, dec("5530.00"));
         // Empate en último día (09/09/2026): gana ALVAREZ por orden alfabético
-        assert_eq!(res.ajuste, Some(("01000000001".into(), f(2026, 9, 9), dec("350.27"))));
+        assert_eq!(res.ajuste, Some(("01000000001".into(), f(2026, 9, 9), dec("351.50"))));
         let aj = res
             .movimientos
             .iter()
             .find(|m| m.nss == "01000000001" && m.fecha == f(2026, 9, 9))
             .unwrap();
         assert_eq!(aj.tipo, Tipo::Asc);
-        assert_eq!(aj.sdi, dec("350.27"));
+        assert_eq!(aj.sdi, dec("351.50"));
         assert_eq!(aj.motivo, "Ajuste para cuadrar la base.");
     }
 
@@ -1042,11 +1395,13 @@ mod tests {
     #[test]
     fn regla_h_diferencia_negativa() {
         let t = base_trab("01000000001", nom("CANO", "REY", "PAULA"), rango(f(2026, 5, 1), f(2026, 5, 10)));
-        // Sin ajuste: 10 * 50 = 500.00; objetivo = 499.45 → diferencia = -0.55 → último día 349.45
+        // Sin ajuste: 10 * 50 = 500.00; objetivo = 499.45 → ajuste inicial 349.45 (SUA daría 499.00).
+        // Al subir centavo a centavo para no quedar abajo del objetivo en el SUA, queda en 349.50 (500.00).
         let res = calcular(&[t], dec("499.45"), true, &BTreeMap::new());
-        assert_eq!(res.base_resultante, dec("499.45"));
-        assert_eq!(res.diferencia, dec("0.00"));
-        assert_eq!(res.ajuste, Some(("01000000001".into(), f(2026, 5, 10), dec("349.45"))));
+        assert_eq!(res.base_resultante, dec("499.50"));
+        assert_eq!(res.diferencia, dec("-0.05"));
+        assert_eq!(res.base_sua, dec("500.00"));
+        assert_eq!(res.ajuste, Some(("01000000001".into(), f(2026, 5, 10), dec("349.50"))));
     }
 
     // Regla (h): no ajusta si rebasa 20% o queda <= cotizado
@@ -1070,14 +1425,17 @@ mod tests {
     #[test]
     fn regla_h_tramo_de_un_dia_no_duplica_asc() {
         let t = base_trab("01000000001", nom("PARRA", "MENDOZA", "EVA"), vec![f(2026, 5, 7)]);
-        // 1 * 50 = 50; objetivo = 50.35 → diferencia +0.35 → ASC único en 350.35
+        // 1 * 50 = 50; objetivo = 50.35 → ajuste inicial 350.35 (SUA daría 50.00).
+        // Al subir centavo a centavo para alcanzar 50.35 en el SUA, queda en 350.50 (51.00).
         let res = calcular(&[t], dec("50.35"), true, &BTreeMap::new());
         let ascs: Vec<&Movimiento> = res.movimientos.iter().filter(|m| m.tipo == Tipo::Asc).collect();
         assert_eq!(ascs.len(), 1);
         assert_eq!(ascs[0].fecha, f(2026, 5, 7));
-        assert_eq!(ascs[0].sdi, dec("350.35"));
+        assert_eq!(ascs[0].sdi, dec("350.50"));
         assert_eq!(ascs[0].motivo, "Ajuste para cuadrar la base.");
-        assert_eq!(res.diferencia, dec("0.00"));
+        assert_eq!(res.base_resultante, dec("50.50"));
+        assert_eq!(res.diferencia, dec("-0.15"));
+        assert_eq!(res.base_sua, dec("51.00"));
     }
 
     // Regla (i): quitar un DESC avisa que el salario sigue alto; quitar el ajuste impide volver a ponerlo
@@ -1176,7 +1534,16 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let trabs = trabajadores(&liqs, &cal, r1, 330.0, &HashMap::new(), &BTreeMap::new());
+        let trabs = trabajadores(
+            &liqs,
+            &cal,
+            r1,
+            330.0,
+            &HashMap::new(),
+            &BTreeMap::new(),
+            &HashMap::new(),
+            None,
+        );
         assert_eq!(trabs.len(), 1);
         assert_eq!(trabs[0].bajas, vec![f(2025, 11, 20)]);
         assert_eq!(trabs[0].otras[0].0, f(2025, 11, 14));
@@ -1184,7 +1551,7 @@ mod tests {
 
         let res = calcular(&trabs, dec("486.98"), false, &BTreeMap::new());
         let desc = res.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
-        assert!(!desc.incluido);
+        assert!(desc.incluido);
         assert_eq!(desc.fecha, f(2025, 11, 14));
         assert!(desc.motivo.contains("obra OBRA-2 de la revisión R-02"));
     }
@@ -1218,7 +1585,16 @@ mod tests {
             ..Default::default()
         }];
         let propios = HashMap::from([("01000000009".to_string(), 375.25)]);
-        let trabs = trabajadores(&liqs, &cal, rev, 350.0, &propios, &BTreeMap::new());
+        let trabs = trabajadores(
+            &liqs,
+            &cal,
+            rev,
+            350.0,
+            &propios,
+            &BTreeMap::new(),
+            &HashMap::new(),
+            None,
+        );
         assert_eq!(trabs[0].sdi_propuesto, dec("375.25"));
     }
 
@@ -1245,7 +1621,7 @@ mod tests {
         let esperado = concat!(
             "A1234567890",                  // 1-11
             "01234567890",                  // 12-22
-            "PE/A                       ",  // 23-49 (27)
+            "PE#A                       ",  // 23-49 (27)
             "GOMEZ                      ",  // 50-76 (27)
             "JOSE                       ",  // 77-103 (27)
             "035000",                       // 104-109
@@ -1400,27 +1776,623 @@ mod tests {
         assert!(!res_ambos.avisos.iter().any(|a| a.contains("pero su descenso")));
     }
 
-    // C6: aviso por Ñ o "/" en cualquier campo del nombre
+    // C6: aviso por Ñ, "/", "ñ" o "#" en cualquier campo del nombre
     #[test]
     fn c6_aviso_enie_y_diagonal_en_nombres() {
         let t_enie = base_trab("01000000001", nom("PEÑA", "GOMEZ", "JOSE"), vec![f(2026, 5, 1)]);
         let t_diag = base_trab("01000000002", nom("RUIZ", "MU/OZ", "ANA"), vec![f(2026, 5, 1)]);
         let t_min = base_trab("01000000003", nom("LOPEZ", "PAZ", "iñigo"), vec![f(2026, 5, 1)]);
-        let t_ok = base_trab("01000000004", nom("PEREZ", "SOTO", "LUIS"), vec![f(2026, 5, 1)]);
+        let t_gato = base_trab("01000000004", nom("NU#EZ", "SOTO", "LUIS"), vec![f(2026, 5, 1)]);
+        let t_ok = base_trab("01000000005", nom("PEREZ", "SOTO", "LUIS"), vec![f(2026, 5, 1)]);
 
-        let av = avisos_de_nombres(&[t_enie, t_diag, t_min, t_ok]);
-        assert_eq!(av.len(), 3);
+        let av = avisos_de_nombres(&[t_enie, t_diag, t_min, t_gato, t_ok]);
+        assert_eq!(av.len(), 4);
         assert_eq!(
             av[0],
-            "El nombre de «PEÑA GOMEZ JOSE» lleva Ñ: en el archivo se escribe «/», como en el SUA. Confirma que el IMSS lo reciba así."
+            "El nombre de «PEÑA GOMEZ JOSE» lleva Ñ: en el archivo se escribe «#», como en los acuses del IMSS."
         );
         assert_eq!(
             av[1],
-            "El nombre de «RUIZ MU/OZ ANA» lleva Ñ: en el archivo se escribe «/», como en el SUA. Confirma que el IMSS lo reciba así."
+            "El nombre de «RUIZ MU/OZ ANA» lleva Ñ: en el archivo se escribe «#», como en los acuses del IMSS."
         );
         assert_eq!(
             av[2],
-            "El nombre de «LOPEZ PAZ iñigo» lleva Ñ: en el archivo se escribe «/», como en el SUA. Confirma que el IMSS lo reciba así."
+            "El nombre de «LOPEZ PAZ iñigo» lleva Ñ: en el archivo se escribe «#», como en los acuses del IMSS."
+        );
+        assert_eq!(
+            av[3],
+            "El nombre de «NU#EZ SOTO LUIS» lleva Ñ: en el archivo se escribe «#», como en los acuses del IMSS."
+        );
+    }
+
+    #[test]
+    fn renglon_convierte_enie_diagonal_y_conserva_gato_con_168_mas_crlf() {
+        let t = base_trab(
+            "01234567890",
+            nom("PEÑA", "MU/OZ", "iñigo #1"),
+            vec![f(2026, 4, 13)],
+        );
+        let m = Movimiento {
+            nss: "01234567890".into(),
+            tipo: Tipo::Asc,
+            fecha: f(2026, 4, 13),
+            sdi: dec("350.00"),
+            motivo: String::new(),
+            incluido: true,
+            clave: "k".into(),
+            es_ajuste: false,
+        };
+        let linea = renglon("A1234567890", "03405", &t, &m).unwrap();
+        assert_eq!(linea.len(), 170);
+        assert!(linea.ends_with("\r\n"));
+        assert_eq!(&linea[22..49], "PE#A                       ");
+        assert_eq!(&linea[49..76], "MU#OZ                      ");
+        assert_eq!(&linea[76..103], "I#IGO #1                   ");
+    }
+
+    #[test]
+    fn base_sua_caso_normal_y_mes_sin_cotizado() {
+        let mut t = base_trab(
+            "01000000001",
+            nom("LOPEZ", "RIOS", "ELENA"),
+            rango(f(2026, 5, 30), f(2026, 6, 2)),
+        );
+        t.sdi_propuesto = dec("350.00");
+        // Solo mayo (2 días) tiene SDI cotizado; junio no suma.
+        let res = calcular(&[t], dec("100.00"), false, &BTreeMap::new());
+        assert_eq!(res.base_resultante, dec("100.00"));
+        assert_eq!(res.base_sua, dec("100.00"));
+        assert_eq!(res.diferencia, dec("0.00"));
+        assert!(res.ajuste.is_none());
+        assert!(!res.avisos.iter().any(|a| a.contains("el SUA daría")));
+    }
+
+    #[test]
+    fn base_sua_redondeo_ajusta_sin_pasarse_de_10() {
+        // 1 día: cot = 300.50 (1% = 3.0050 → r2 = 3.01), prop = 301.49 (1% = 3.0149 → r2 = 3.01).
+        // base_resultante = 0.99 = objetivo, pero base_sua = 0.00 < 0.99.
+        // Con ajustar=true sube a 301.50 (1% = 3.0150 → r2 = 3.02 → base_sua = 1.00 >= 0.99).
+        let mut t = base_trab("01000000001", nom("SALAS", "VERA", "OMAR"), vec![f(2026, 5, 1)]);
+        t.sdi_mes = BTreeMap::from([((2026, 5), dec("300.50"))]);
+        t.sdi_propuesto = dec("301.49");
+
+        let res = calcular(&[t], dec("0.99"), true, &BTreeMap::new());
+        assert_eq!(res.ajuste, Some(("01000000001".into(), f(2026, 5, 1), dec("301.50"))));
+        assert_eq!(res.base_resultante, dec("1.00"));
+        assert_eq!(res.diferencia, dec("-0.01"));
+        assert_eq!(res.base_sua, dec("1.00"));
+        assert!(!res.avisos.iter().any(|a| a.contains("el SUA daría")));
+    }
+
+    #[test]
+    fn base_sua_ajustar_false_no_modifica_y_avisa() {
+        let mut t = base_trab("01000000001", nom("SALAS", "VERA", "OMAR"), vec![f(2026, 5, 1)]);
+        t.sdi_mes = BTreeMap::from([((2026, 5), dec("300.50"))]);
+        t.sdi_propuesto = dec("301.49");
+
+        let res = calcular(&[t], dec("0.99"), false, &BTreeMap::new());
+        assert!(res.ajuste.is_none());
+        assert_eq!(res.base_resultante, dec("0.99"));
+        assert_eq!(res.diferencia, dec("0.00"));
+        assert_eq!(res.base_sua, dec("0.00"));
+        assert!(res.avisos.contains(&
+            "Con estos movimientos el SUA daría una base de $0.00, menor que la omitida ($0.99). Falta subir el salario de algún día."
+                .to_string()
+        ));
+    }
+
+    #[test]
+    fn base_sua_respeta_ajuste_quitado_por_persona() {
+        // Dos días: el segundo día lleva el ajuste potencial; si la persona lo quita, no se recrea.
+        // cot = 300.25 (2 días = 600.50 → 1% = 6.0050 → r2 = 6.01).
+        // prop = 300.74 (2 días = 601.48 → 1% = 6.0148 → r2 = 6.01).
+        // base_resultante = 0.98 = objetivo, base_sua = 0.00 < 0.98.
+        let mut t = base_trab(
+            "01000000001",
+            nom("MORENO", "CASTRO", "RITA"),
+            rango(f(2026, 5, 1), f(2026, 5, 2)),
+        );
+        t.sdi_mes = BTreeMap::from([((2026, 5), dec("300.25"))]);
+        t.sdi_propuesto = dec("300.74");
+
+        let cambios = BTreeMap::from([("01000000001|ASC|2026-05-02".into(), false)]);
+        let res = calcular(&[t], dec("0.98"), true, &cambios);
+        assert!(res.ajuste.is_none());
+        assert_eq!(res.base_sua, dec("0.00"));
+        assert!(res.avisos.iter().any(|a| a.contains("el SUA daría una base de $0.00")));
+    }
+
+    #[test]
+    fn base_sua_sin_movimientos_incluidos_no_avisa() {
+        let t = base_trab("01000000001", nom("CRUZ", "DIAZ", "LALO"), vec![f(2026, 5, 1)]);
+        let cambios = BTreeMap::from([
+            ("01000000001|ASC|2026-05-01".into(), false),
+            ("01000000001|DESC|2026-05-02".into(), false),
+        ]);
+        let res = calcular(&[t], dec("50.00"), false, &cambios);
+        assert!(!res.movimientos.iter().any(|m| m.incluido));
+        assert!(!res.avisos.iter().any(|a| a.contains("el SUA daría")));
+    }
+
+    #[test]
+    fn resultado_cuadra_en_los_limites() {
+        let caso = |base_sua: &str, base_objetivo: &str| Resultado {
+            movimientos: Vec::new(),
+            base_objetivo: dec(base_objetivo),
+            base_resultante: dec(base_objetivo),
+            base_sua: dec(base_sua),
+            diferencia: Decimal::ZERO,
+            ajuste: None,
+            avisos: Vec::new(),
+        };
+
+        assert!(caso("100.00", "100.00").cuadra()); // 0.00
+        assert!(!caso("99.99", "100.00").cuadra()); // -0.01
+        assert!(caso("110.00", "100.00").cuadra()); // +10.00
+        assert!(!caso("110.01", "100.00").cuadra()); // +10.01
+    }
+
+    #[test]
+    fn desc_baja_a_mitad_del_tramo_excluye_y_avisa() {
+        let mut t = base_trab(
+            "01000000011",
+            nom("MENDEZ", "ROBLES", "LUCIA"),
+            rango(f(2026, 5, 1), f(2026, 5, 10)),
+        );
+        t.fin_obra = Some(f(2026, 5, 31));
+        t.bajas.push(f(2026, 5, 5));
+
+        let res = calcular(&[t], dec("500.00"), false, &BTreeMap::new());
+        let desc = res.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
+        assert!(!desc.incluido);
+        assert!(desc.motivo.contains("05/05/2026"));
+        assert!(desc.motivo.contains("10/05/2026"));
+        assert!(res.avisos.iter().any(|a| {
+            a.contains("MENDEZ ROBLES LUCIA")
+                && a.contains("días asignados a la obra después de la baja")
+                && a.contains("05/05/2026")
+                && a.contains("10/05/2026")
+        }));
+    }
+
+    #[test]
+    fn desc_baja_ultimo_dia_y_dia_siguiente_con_fin_obra() {
+        let mut t1 = base_trab(
+            "01000000012",
+            nom("SERRANO", "GIL", "JORGE"),
+            rango(f(2026, 5, 1), f(2026, 5, 10)),
+        );
+        t1.fin_obra = Some(f(2026, 5, 31));
+        t1.bajas.push(f(2026, 5, 10));
+
+        let mut t2 = base_trab(
+            "01000000013",
+            nom("CASTRO", "LARA", "NORA"),
+            rango(f(2026, 5, 1), f(2026, 5, 10)),
+        );
+        t2.fin_obra = Some(f(2026, 5, 31));
+        t2.bajas.push(f(2026, 5, 11));
+
+        let res = calcular(&[t1, t2], dec("1000.00"), false, &BTreeMap::new());
+        let d1 = res.movimientos.iter().find(|m| m.nss == "01000000012" && m.tipo == Tipo::Desc).unwrap();
+        let d2 = res.movimientos.iter().find(|m| m.nss == "01000000013" && m.tipo == Tipo::Desc).unwrap();
+        assert!(!d1.incluido);
+        assert_eq!(d1.motivo, "Causó baja el 10/05/2026.");
+        assert!(!d2.incluido);
+        assert_eq!(d2.motivo, "Causó baja el 11/05/2026.");
+        assert!(!res.avisos.iter().any(|a| a.contains("fuera de la obra")));
+    }
+
+    #[test]
+    fn desc_baja_entre_desc_y_fin_obra_excluye_y_avisa_vigencia() {
+        let mut t = base_trab(
+            "01000000014",
+            nom("ORTEGA", "MEJIA", "BRUNO"),
+            rango(f(2026, 5, 1), f(2026, 5, 10)),
+        );
+        t.fin_obra = Some(f(2026, 5, 31));
+        t.bajas.push(f(2026, 5, 20));
+
+        let res = calcular(std::slice::from_ref(&t), dec("500.00"), false, &BTreeMap::new());
+        let desc = res.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
+        assert!(!desc.incluido);
+        assert_eq!(
+            desc.motivo,
+            "Causó baja el 20/05/2026, antes del fin de la obra (31/05/2026)."
+        );
+        assert!(res.avisos.iter().any(|a| {
+            a.contains("ORTEGA MEJIA BRUNO")
+                && a.contains("el salario alto seguiría vigente del 11/05/2026 al 19/05/2026, fuera de la obra; revisa si conviene incluir el DESC")
+        }));
+
+        // Baja exactamente el día de fin_obra también excluye con motivo específico.
+        let mut t_fin = t;
+        t_fin.bajas = vec![f(2026, 5, 31)];
+        let res_fin = calcular(&[t_fin], dec("500.00"), false, &BTreeMap::new());
+        let desc_fin = res_fin.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
+        assert!(!desc_fin.incluido);
+        assert_eq!(desc_fin.motivo, "Causó baja el 31/05/2026 (fin de la obra).");
+        assert!(res_fin.avisos.iter().any(|a| {
+            a.contains("del 11/05/2026 al 30/05/2026, fuera de la obra")
+        }));
+    }
+
+    #[test]
+    fn desc_baja_despues_del_fin_de_obra_incluye_desc() {
+        let mut t = base_trab(
+            "01000000015",
+            nom("VARGAS", "LUNA", "SOFIA"),
+            rango(f(2026, 5, 1), f(2026, 5, 10)),
+        );
+        t.fin_obra = Some(f(2026, 5, 20));
+        t.bajas.push(f(2026, 5, 21));
+
+        let res = calcular(&[t], dec("500.00"), false, &BTreeMap::new());
+        let desc = res.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
+        assert!(desc.incluido);
+        assert!(desc.motivo.is_empty());
+        assert!(!res.avisos.iter().any(|a| a.contains("fuera de la obra")));
+    }
+
+    #[test]
+    fn desc_reingreso_exige_desc_cuando_es_antes_o_igual_a_fecha_desc() {
+        let mut t = base_trab(
+            "01000000016",
+            nom("CAMPOS", "REYES", "ELENA"),
+            rango(f(2026, 5, 1), f(2026, 5, 10)),
+        );
+        t.fin_obra = Some(f(2026, 5, 31));
+        t.bajas.push(f(2026, 5, 4));
+        t.altas.push(f(2026, 5, 7));
+
+        let res = calcular(std::slice::from_ref(&t), dec("500.00"), false, &BTreeMap::new());
+        let desc = res.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
+        assert!(desc.incluido);
+        assert!(desc.motivo.is_empty());
+        assert!(!res.avisos.iter().any(|a| a.contains("después de la baja")));
+
+        // Alta el mismo día que la baja no cuenta como reingreso (b < a).
+        let mut t_mismo = t.clone();
+        t_mismo.altas = vec![f(2026, 5, 4)];
+        let res_mismo = calcular(&[t_mismo], dec("500.00"), false, &BTreeMap::new());
+        assert!(!res_mismo.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap().incluido);
+
+        // Alta el día exacto del DESC sí cuenta como reingreso (a <= fecha_desc).
+        let mut t_igual_desc = t.clone();
+        t_igual_desc.altas = vec![f(2026, 5, 11)];
+        let res_igual = calcular(&[t_igual_desc], dec("500.00"), false, &BTreeMap::new());
+        assert!(res_igual.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap().incluido);
+
+        // Alta después de la fecha del DESC no evita la exclusión.
+        t.altas = vec![f(2026, 5, 12)];
+        let res_tarde = calcular(&[t], dec("500.00"), false, &BTreeMap::new());
+        assert!(!res_tarde.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap().incluido);
+    }
+
+    #[test]
+    fn desc_dos_tramos_con_baja_intermedia_y_final() {
+        let mut dias = rango(f(2026, 5, 1), f(2026, 5, 5));
+        dias.extend(rango(f(2026, 5, 10), f(2026, 5, 15)));
+        let mut t = base_trab("01000000017", nom("PACHECO", "SOTO", "IVAN"), dias);
+        t.fin_obra = Some(f(2026, 5, 31));
+        t.bajas.push(f(2026, 5, 8));
+
+        // Baja el 08/05, antes del fin de la obra y antes de volver el 10/05: el primer DESC no hace falta.
+        let res = calcular(std::slice::from_ref(&t), dec("550.00"), false, &BTreeMap::new());
+        let d1 = res.movimientos.iter().find(|m| m.clave == "01000000017|DESC|2026-05-06").unwrap();
+        let d2 = res.movimientos.iter().find(|m| m.clave == "01000000017|DESC|2026-05-16").unwrap();
+        assert!(!d1.incluido);
+        assert!(d2.incluido);
+
+        // Baja al final del segundo tramo: el primer DESC sí va (del 06/05 al 09/05 siguió activo fuera de la obra).
+        t.bajas = vec![f(2026, 5, 15)];
+        let res2 = calcular(&[t], dec("550.00"), false, &BTreeMap::new());
+        let d1b = res2.movimientos.iter().find(|m| m.clave == "01000000017|DESC|2026-05-06").unwrap();
+        let d2b = res2.movimientos.iter().find(|m| m.clave == "01000000017|DESC|2026-05-16").unwrap();
+        assert!(d1b.incluido);
+        assert!(!d2b.incluido);
+        assert_eq!(d2b.motivo, "Causó baja el 15/05/2026.");
+        assert!(!res2.avisos.iter().any(|a| a.contains("fuera de la obra")));
+    }
+
+    #[test]
+    fn desc_sin_fin_obra_solo_excluye_hasta_fecha_desc() {
+        let mut t = base_trab(
+            "01000000018",
+            nom("MEDINA", "PAZ", "ROSA"),
+            rango(f(2026, 5, 1), f(2026, 5, 10)),
+        );
+        t.fin_obra = None;
+        t.bajas.push(f(2026, 5, 20));
+        let res_despues = calcular(std::slice::from_ref(&t), dec("500.00"), false, &BTreeMap::new());
+        assert!(res_despues.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap().incluido);
+
+        t.bajas = vec![f(2026, 5, 6)];
+        let res_media = calcular(&[t], dec("500.00"), false, &BTreeMap::new());
+        let desc = res_media.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
+        assert!(!desc.incluido);
+        assert!(res_media.avisos.iter().any(|a| a.contains("días asignados a la obra después de la baja")));
+    }
+
+    #[test]
+    fn desc_cambio_manual_prevalece_sobre_regla_de_baja() {
+        let mut t = base_trab(
+            "01000000019",
+            nom("JUAREZ", "MORA", "TOMAS"),
+            rango(f(2026, 5, 1), f(2026, 5, 10)),
+        );
+        t.fin_obra = Some(f(2026, 5, 31));
+        t.bajas.push(f(2026, 5, 20));
+
+        let cambios = BTreeMap::from([("01000000019|DESC|2026-05-11".into(), true)]);
+        let res = calcular(std::slice::from_ref(&t), dec("500.00"), false, &cambios);
+        let desc = res.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap();
+        assert!(desc.incluido);
+        assert!(!res.avisos.iter().any(|a| a.contains("se excluyó el descenso")));
+
+        // Si la baja fue después de fin_obra pero el usuario desmarca manualmente, manda el usuario.
+        t.bajas = vec![f(2026, 6, 5)];
+        let cambios_no = BTreeMap::from([("01000000019|DESC|2026-05-11".into(), false)]);
+        let res_no = calcular(&[t], dec("500.00"), false, &cambios_no);
+        assert!(!res_no.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap().incluido);
+        assert!(res_no.avisos.iter().any(|a| a.contains("sigue alto")));
+    }
+
+    #[test]
+    fn excluir_desc_posterior_no_cambia_base_ni_ajuste() {
+        let mut t_sin_baja = base_trab(
+            "01000000020",
+            nom("NAVARRO", "PEÑA", "DARIO"),
+            rango(f(2026, 5, 1), f(2026, 5, 10)),
+        );
+        t_sin_baja.fin_obra = Some(f(2026, 5, 31));
+
+        let mut t_con_baja = t_sin_baja.clone();
+        t_con_baja.bajas.push(f(2026, 5, 15));
+
+        let res_con_desc = calcular(&[t_sin_baja], dec("500.35"), true, &BTreeMap::new());
+        let res_sin_desc = calcular(&[t_con_baja], dec("500.35"), true, &BTreeMap::new());
+
+        assert!(res_con_desc.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap().incluido);
+        assert!(!res_sin_desc.movimientos.iter().find(|m| m.tipo == Tipo::Desc).unwrap().incluido);
+        assert_eq!(res_sin_desc.base_resultante, res_con_desc.base_resultante);
+        assert_eq!(res_sin_desc.base_sua, res_con_desc.base_sua);
+        assert_eq!(res_sin_desc.diferencia, res_con_desc.diferencia);
+        assert_eq!(res_sin_desc.ajuste, res_con_desc.ajuste);
+    }
+
+    #[test]
+    fn trabajadores_usa_ultima_fecha_fin_de_sus_obras_y_respaldo_revision() {
+        let emp = Uuid::from_u128(30);
+        let emp2 = Uuid::from_u128(31);
+        let rev = Uuid::from_u128(300);
+        let (obra_a, obra_b, obra_c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let cal = CalendarioObra::colocar(&[
+            AsignacionObraMes {
+                id_empleado: emp,
+                id_revision: rev,
+                revision: "R".into(),
+                obra: "O-A".into(),
+                anio: 2026,
+                mes: 5,
+                dias: 5,
+                inicio: Some(f(2026, 5, 1)),
+                fin: Some(f(2026, 5, 5)),
+                movimientos: Vec::new(),
+            },
+            AsignacionObraMes {
+                id_empleado: emp2,
+                id_revision: rev,
+                revision: "R".into(),
+                obra: "O-SIN-FIN".into(),
+                anio: 2026,
+                mes: 5,
+                dias: 5,
+                inicio: Some(f(2026, 5, 1)),
+                fin: Some(f(2026, 5, 5)),
+                movimientos: Vec::new(),
+            },
+        ]);
+        let liqs = vec![
+            ReporteLiquidacionRowDb {
+                id_empleado: emp,
+                id_registro_obra: Some(obra_a),
+                nss: "01000000030".into(),
+                nombre_trabajador: "AVILA CRUZ PEDRO".into(),
+                anio_periodo: 2026,
+                mes_periodo_int: 5,
+                dias_obra: 2,
+                sdi: 300.0,
+                ..Default::default()
+            },
+            ReporteLiquidacionRowDb {
+                id_empleado: emp,
+                id_registro_obra: Some(obra_b),
+                nss: "01000000030".into(),
+                nombre_trabajador: "AVILA CRUZ PEDRO".into(),
+                anio_periodo: 2026,
+                mes_periodo_int: 5,
+                dias_obra: 3,
+                sdi: 300.0,
+                ..Default::default()
+            },
+            ReporteLiquidacionRowDb {
+                id_empleado: emp2,
+                id_registro_obra: Some(obra_c),
+                nss: "01000000031".into(),
+                nombre_trabajador: "ZAVALA DIAZ LUIS".into(),
+                anio_periodo: 2026,
+                mes_periodo_int: 5,
+                dias_obra: 5,
+                sdi: 300.0,
+                ..Default::default()
+            },
+        ];
+        let fin_obras = HashMap::from([
+            (obra_a, f(2026, 5, 20)),
+            (obra_b, f(2026, 6, 15)),
+            (Uuid::from_u128(99), f(2026, 12, 31)),
+        ]);
+        let trabs = trabajadores(
+            &liqs,
+            &cal,
+            rev,
+            350.0,
+            &HashMap::new(),
+            &BTreeMap::new(),
+            &fin_obras,
+            Some(f(2026, 7, 31)),
+        );
+        let p = trabs.iter().find(|t| t.nss == "01000000030").unwrap();
+        let l = trabs.iter().find(|t| t.nss == "01000000031").unwrap();
+        assert_eq!(p.fin_obra, Some(f(2026, 6, 15)));
+        assert_eq!(l.fin_obra, Some(f(2026, 7, 31)));
+    }
+
+    #[test]
+    fn renglon_rechaza_sdi_cero() {
+        let t = base_trab("01234567890", nom("PEREZ", "LOPEZ", "ANA"), vec![f(2026, 5, 1)]);
+        let m = Movimiento {
+            nss: "01234567890".into(),
+            tipo: Tipo::Asc,
+            fecha: f(2026, 5, 1),
+            sdi: Decimal::ZERO,
+            motivo: String::new(),
+            incluido: true,
+            clave: "k".into(),
+            es_ajuste: false,
+        };
+        let err = renglon("A1234567890", "03405", &t, &m).unwrap_err();
+        assert_eq!(err, "PEREZ LOPEZ ANA: el salario del movimiento está en cero.");
+    }
+
+    #[test]
+    fn avisa_sdi_duplicado_en_mismo_mes_de_cedula_sin_cambiar_ultimo_valor() {
+        let emp = Uuid::from_u128(41);
+        let rev = Uuid::from_u128(401);
+        let obra = Uuid::from_u128(402);
+        let cal = CalendarioObra::colocar(&[AsignacionObraMes {
+            id_empleado: emp,
+            id_revision: rev,
+            revision: "R".into(),
+            obra: "O-1".into(),
+            anio: 2026,
+            mes: 5,
+            dias: 10,
+            inicio: Some(f(2026, 5, 1)),
+            fin: Some(f(2026, 5, 10)),
+            movimientos: Vec::new(),
+        }]);
+        let liqs = vec![
+            ReporteLiquidacionRowDb {
+                id_empleado: emp,
+                id_registro_obra: Some(obra),
+                nss: "01000000041".into(),
+                nombre_trabajador: "GOMEZ VERA LUIS".into(),
+                anio_periodo: 2026,
+                mes_periodo_int: 5,
+                dias_obra: 5,
+                sdi: 300.0,
+                ..Default::default()
+            },
+            ReporteLiquidacionRowDb {
+                id_empleado: emp,
+                id_registro_obra: Some(obra),
+                nss: "01000000041".into(),
+                nombre_trabajador: "GOMEZ VERA LUIS".into(),
+                anio_periodo: 2026,
+                mes_periodo_int: 5,
+                dias_obra: 5,
+                sdi: 320.5,
+                ..Default::default()
+            },
+        ];
+
+        let trabs = trabajadores(
+            &liqs,
+            &cal,
+            rev,
+            350.0,
+            &HashMap::new(),
+            &BTreeMap::new(),
+            &HashMap::new(),
+            None,
+        );
+        assert_eq!(trabs[0].sdi_mes.get(&(2026, 5)), Some(&dec("320.50")));
+        let avisos = avisos_de_sdi_duplicado(&liqs);
+        assert_eq!(
+            avisos,
+            vec!["GOMEZ VERA LUIS tiene más de un salario en la cédula de 05/2026 ($300.00 y $320.50); se usó $320.50."]
+        );
+    }
+
+    #[test]
+    fn avisa_ajuste_baja_salario_y_aviso_traslapes() {
+        let t = base_trab("01000000001", nom("CANO", "REY", "PAULA"), rango(f(2026, 5, 1), f(2026, 5, 10)));
+        let res = calcular(&[t], dec("499.45"), true, &BTreeMap::new());
+        assert_eq!(res.ajuste, Some(("01000000001".into(), f(2026, 5, 10), dec("349.50"))));
+        assert!(res.avisos.contains(&
+            "El ajuste de CANO REY PAULA baja el salario a $349.50; revisa el movimiento antes de enviarlo."
+                .to_string()
+        ));
+
+        let emp = Uuid::from_u128(55);
+        let cal_vacio = CalendarioObra::default();
+        assert_eq!(aviso_de_traslapes(&cal_vacio), None);
+        let cal_traslape = CalendarioObra::colocar(&[
+            AsignacionObraMes {
+                id_empleado: emp,
+                id_revision: Uuid::from_u128(1),
+                revision: "R1".into(),
+                obra: "O1".into(),
+                anio: 2026,
+                mes: 4,
+                dias: 20,
+                inicio: Some(f(2026, 4, 1)),
+                fin: Some(f(2026, 4, 30)),
+                movimientos: Vec::new(),
+            },
+            AsignacionObraMes {
+                id_empleado: emp,
+                id_revision: Uuid::from_u128(2),
+                revision: "R2".into(),
+                obra: "O2".into(),
+                anio: 2026,
+                mes: 4,
+                dias: 20,
+                inicio: Some(f(2026, 4, 1)),
+                fin: Some(f(2026, 4, 30)),
+                movimientos: Vec::new(),
+            },
+        ]);
+        assert_eq!(cal_traslape.traslapes.len(), 1);
+        assert_eq!(
+            aviso_de_traslapes(&cal_traslape),
+            Some("Hay 1 traslape de días entre obras en el calendario; revisa las asignaciones.".to_string())
+        );
+    }
+
+    #[test]
+    fn avisa_si_ajuste_sua_rebasa_tope_de_20_por_ciento() {
+        // sdi_prop = 30.00 -> limite_20 = 6.00.
+        // cot = 29.50 (1% = 0.295 -> r2 = 0.30). prop = 30.00 (1% = 0.30 -> base_sua = 0.00).
+        // objetivo = 0.50 -> base_resultante = 0.50 (dif = 0.00, sin ajuste base).
+        // SUA loop necesita subir 30.00 -> 30.50? No, 1% * 30.50 = 0.305 -> r2 = 0.31 -> base_sua = 1.00.
+        // Con sdi_prop = 2.00 -> limite_20 = 0.40:
+        // cot = 1.50 (1% = 0.015 -> r2 = 0.02), prop = 2.00 (1% = 0.02 -> base_sua = 0.00).
+        // objetivo = 0.50 -> dif = 0.00, SUA loop sube hasta 2.50 (delta = 0.50 > limite_20 = 0.40).
+        let mut t = base_trab("01000000099", nom("LOPEZ", "SOLIS", "MARTA"), vec![f(2026, 5, 1)]);
+        t.sdi_mes = BTreeMap::from([((2026, 5), dec("1.50"))]);
+        t.sdi_propuesto = dec("2.00");
+
+        let res = calcular(&[t], dec("0.50"), true, &BTreeMap::new());
+        assert_eq!(res.ajuste, Some(("01000000099".into(), f(2026, 5, 1), dec("2.50"))));
+        assert!(
+            res.avisos
+                .iter()
+                .any(|a| a.contains("LOPEZ SOLIS MARTA") && a.contains("rebasando el tope de 20 %") && a.contains("2.50") && a.contains("0.40")),
+            "{:?}",
+            res.avisos
         );
     }
 }

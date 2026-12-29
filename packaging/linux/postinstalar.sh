@@ -35,6 +35,15 @@ fi
 systemctl daemon-reload || true
 systemctl enable --now docu-ffacd-sync.timer || true
 
+# Lector de documentos escaneados (175 MB, para todas las cuentas). Queda activado para reintentar al encender
+# si ahora no hay internet; cuando ya está descargado el servicio no hace nada.
+if [ "${DOCU_SIN_LECTOR:-0}" != "1" ] && [ ! -e /var/lib/docu_ffacd/lector-ocr/1/manifiesto.json ]; then
+    systemctl enable docu-ffacd-lector.service >/dev/null 2>&1 || true
+    systemctl start --no-block docu-ffacd-lector.service || true
+    echo "DocUpload: el lector de documentos escaneados se descarga en segundo plano."
+    echo "           Avance: journalctl -u docu-ffacd-lector -f"
+fi
+
 if ! command -v nordvpn >/dev/null 2>&1 && [ "${DOCU_SIN_NORDVPN:-0}" != "1" ]; then
     systemctl start --no-block docu-ffacd-dependencias.service || true
     echo "DocUpload: NordVPN se instalará en segundo plano en cuanto termine esta instalación."

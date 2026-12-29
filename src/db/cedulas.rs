@@ -593,7 +593,7 @@ pub fn resolve_business_context_for_revision(
         .unwrap_or_default();
     let reg_11: String = raw_reg.chars().take(11).collect();
 
-    // Si el Registro Patronal ya existe en la base de datos (ej. 'Z9900000100' perteneciente al cliente activo),
+    // Si el Registro Patronal ya existe en la base de datos (ej. 'A0000105105' perteneciente al cliente activo),
     // recuperar exactamente su UUID real y el id_cliente al que pertenece para asegurar la integridad referencial.
     if !reg_11.is_empty() {
         let rp_by_reg_opt = tx.query_opt(
@@ -2224,12 +2224,12 @@ mod tests_emparejamiento {
         let id_destino = Uuid::now_v7();
         tx.execute(
             "INSERT INTO empleados (id, id_cliente, nombre, nss) VALUES ($1, $2, $3, $4)",
-            &[&id_destino, &id_cliente, &"JARAL VEREDA PERSONA FICTICIA", &"99000000180"],
+            &[&id_destino, &id_cliente, &"MONTOYA RIVAS SERGIO", &"00826400152"],
         )
         .expect("insert de empleado destino");
 
-        let nss_alterno: Option<String> = Some("99000000020".to_string());
-        let nombre: Option<String> = Some("JARAL VEREDA PERSONA FICTICIA".to_string());
+        let nss_alterno: Option<String> = Some("00176400166".to_string());
+        let nombre: Option<String> = Some("MONTOYA RIVAS SERGIO".to_string());
         let buscar = |tx: &mut crate::db::local::Transaction| -> Vec<Uuid> {
             tx.query(
                 SQL_BUSCAR_EMPLEADO_CEDULA,
@@ -2246,7 +2246,7 @@ mod tests_emparejamiento {
 
         tx.execute(
             "INSERT INTO empleados_nss_equivalencias (id_cliente, nss_alterno, id_empleado) VALUES ($1, $2, $3)",
-            &[&id_cliente, &"99000000020", &id_destino],
+            &[&id_cliente, &"00176400166", &id_destino],
         )
         .expect("insert de equivalencia");
         assert_eq!(buscar(&mut tx), vec![id_destino], "la equivalencia debe resolver al destino");

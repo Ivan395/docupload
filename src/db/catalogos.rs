@@ -1533,7 +1533,7 @@ mod tests {
     #[test]
     fn test_clean_alphanumeric_and_uppercase() {
         // RP, RFC, NSS, CURP must be strictly alphanumeric (no '-', ' ', '@', etc.)
-        assert_eq!(clean_alphanumeric("Z99-00002-100"), "Z9900002100");
+        assert_eq!(clean_alphanumeric("A00-00102-102"), "A0000102102");
         assert_eq!(clean_alphanumeric(" rfc-123456-abc "), "RFC123456ABC");
         assert_eq!(clean_alphanumeric("0123-45-6789-0"), "01234567890");
         assert_eq!(clean_alphanumeric("ABCD-901201-XYZ@"), "ABCD901201XYZ");

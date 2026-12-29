@@ -1,6 +1,6 @@
 // Modal de «Solicitud CORP-01» (solo hoja 1): pestaña 1 captura los datos sobre la
 // plantilla oficial del IMSS; pestaña 2 muestra la vista previa real del PDF generado.
-import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
+import { ScrollView, LineEdit, ComboBox, CheckBox } from "std-widgets.slint";
 import { AppData, AppLogic } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
@@ -536,6 +536,7 @@ export component Corp01Modal inherits ModalOverlay {
                                     label: "Trabajadores";
                                     campo: "corp01_trabajadores";
                                     required: true;
+                                    ayuda: "Es un estimado y no afecta la revisión.";
                                     LineEdit {
                                         height: 34px;
                                         text: AppData.corp01_trabajadores;
@@ -817,11 +818,15 @@ export component Corp01Modal inherits ModalOverlay {
                                     label: "Prima";
                                     campo: "corp01_prima";
                                     required: true;
-                                    ayuda: "Se agregará «%» al final en el PDF si no lo trae.";
+                                    ayuda: "Vigente al presentar la solicitud, no la de la obra (cambia cada 1 de marzo). Se agregará «%» si no lo trae.";
                                     LineEdit {
                                         height: 34px;
                                         text: AppData.corp01_prima;
-                                        edited(v) => { AppLogic.limpiar_error_campo("corp01_prima"); AppData.corp01_prima = v; }
+                                        edited(v) => {
+                                            AppLogic.limpiar_error_campo("corp01_prima");
+                                            AppData.corp01_prima = v;
+                                            AppLogic.corp01_refrescar_avisos();
+                                        }
                                     }
                                 }
                             }
@@ -961,6 +966,35 @@ export component Corp01Modal inherits ModalOverlay {
                     btn_c01_can := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { AppLogic.corp01_cerrar(); }
+                    }
+                }
+
+                if AppData.corp01_tiene_membrete : CheckBox {
+                    text: "Usar membrete del cliente";
+                    checked <=> AppData.corp01_usar_membrete;
+                    cross-axis-self-alignment: center;
+                }
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: btn_c01_word.has-hover ? #1d4ed8 : #2563eb;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Escrito (Word)…";
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_c01_word := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.corp01_exportar_word(); }
                     }
                 }
 

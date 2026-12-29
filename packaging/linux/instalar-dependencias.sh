@@ -1,7 +1,7 @@
 #!/bin/sh
 # DocUpload: instala lo que el programa necesita fuera de su propio paquete.
 #
-#   - NordVPN: el servidor central (angelivan395-himalayas.nord) solo se alcanza por Meshnet. Se usa el instalador
+#   - NordVPN: el servidor central solo se alcanza por Meshnet. Se usa el instalador
 #     oficial de NordVPN (repositorio firmado con GPG para apt, dnf/yum y zypper). En Arch, NordVPN solo está en
 #     AUR (nordvpn-bin): se instala con paru o yay si existen; si no, se compila con makepkg.
 #   - Agrega a las cuentas de usuario del equipo al grupo "nordvpn" (sin él, el usuario no puede usar NordVPN).

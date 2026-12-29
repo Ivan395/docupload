@@ -286,6 +286,85 @@ pub fn calcular_digito_verificador_sat(rfc_12: &str) -> char {
     }
 }
 
+/// Comprueba un RFC (longitud, estructura, fecha AAMMDD y dígito verificador del SAT).
+/// Es solo un aviso: nunca bloquea.
+/// - Vacío (tras quitar guiones y espacios): `None` (lo cubren los faltantes).
+/// - Genéricos `XAXX010101000` y `XEXX010101000`: `None`.
+/// - Para persona moral (12 caracteres), se antepone un espacio a los primeros 11 al calcular el dígito.
+pub fn aviso_rfc(rfc: &str) -> Option<String> {
+    let limpio: String = rfc
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .flat_map(|c| c.to_uppercase())
+        .collect();
+    if limpio.is_empty() {
+        return None;
+    }
+    if matches!(limpio.as_str(), "XAXX010101000" | "XEXX010101000") {
+        return None;
+    }
+
+    let chars: Vec<char> = limpio.chars().collect();
+    let len = chars.len();
+    let n_letras = match len {
+        12 => 3,
+        13 => 4,
+        _ => {
+            return Some(format!(
+                "El RFC «{limpio}» tiene {len} caracteres; debe tener 12 (persona moral) o 13 (persona física)."
+            ));
+        }
+    };
+
+    if !chars[..n_letras]
+        .iter()
+        .all(|c| c.is_ascii_alphabetic() || *c == '&' || *c == 'Ñ')
+    {
+        return Some(format!(
+            "El RFC «{limpio}» debe empezar con {n_letras} letras (se permiten & y Ñ): revisa que no haya un número en lugar de una letra (5 y S, 0 y O)."
+        ));
+    }
+
+    let fecha_chars = &chars[n_letras..n_letras + 6];
+    if !fecha_chars.iter().all(|c| c.is_ascii_digit()) {
+        return Some(format!(
+            "La fecha en el RFC «{limpio}» debe tener 6 dígitos (AAMMDD)."
+        ));
+    }
+    let fecha_str: String = fecha_chars.iter().collect();
+    let aa: u32 = fecha_str[0..2].parse().unwrap_or(0);
+    let mm: u32 = fecha_str[2..4].parse().unwrap_or(0);
+    let dd: u32 = fecha_str[4..6].parse().unwrap_or(0);
+    if !crate::validation::is_valid_yymmdd(aa, mm, dd) {
+        return Some(format!(
+            "La fecha «{fecha_str}» del RFC «{limpio}» no es válida (AAMMDD)."
+        ));
+    }
+
+    if !chars[n_letras + 6..].iter().all(|c| c.is_ascii_alphanumeric()) {
+        return Some(format!(
+            "Los últimos 3 caracteres del RFC «{limpio}» deben ser letras o números."
+        ));
+    }
+
+    let rfc_12: String = if len == 12 {
+        std::iter::once(' ')
+            .chain(chars[..11].iter().copied())
+            .collect()
+    } else {
+        chars[..12].iter().collect()
+    };
+    let dv_esperado = calcular_digito_verificador_sat(&rfc_12);
+    let dv_actual = chars[len - 1];
+    if dv_actual != dv_esperado {
+        return Some(format!(
+            "El RFC «{limpio}» no pasa la comprobación del SAT: revisa que no haya un número en lugar de una letra (5 y S, 0 y O)."
+        ));
+    }
+
+    None
+}
+
 /// Genera el RFC oficial de 13 caracteres para una persona física utilizando el algoritmo del SAT.
 /// - Si la persona tiene CURP válida, se toma la base oficial de 10 caracteres (`curp[..10]`).
 /// - Si la persona tiene CURP válida con fecha real, se toma la base oficial de 10 caracteres (`curp[..10]`).
@@ -365,14 +444,81 @@ mod tests {
 
     #[test]
     fn test_rfc_empleado_con_curp() {
-        let rfc = calcular_rfc_sat("OLMO ALAMO PERSONA", Some("XEXX010101HNEXXXB1"), Some("99000000140"));
+        let rfc = calcular_rfc_sat("SALAZAR MENA TOMAS", Some("SAMT840512HCLLNM00"), Some("00998400014"));
         assert_eq!(rfc.len(), 13);
-        assert!(rfc.starts_with("XEXX010101"));
+        assert!(rfc.starts_with("SAMT840512"));
     }
 
     #[test]
     fn test_rfc_sin_curp_retorna_generico_sua() {
-        let rfc = calcular_rfc_sat("ISLOTE OLMO PERSONA FICTICIA", None, Some("99000000090"));
+        let rfc = calcular_rfc_sat("IBARRA SALAS JOSE HUMBERTO", None, Some("00098900186"));
         assert_eq!(rfc, "XAXX010101000");
+    }
+
+    #[test]
+    fn test_aviso_rfc_vacios_y_genericos() {
+        assert_eq!(aviso_rfc(""), None);
+        assert_eq!(aviso_rfc("   --  "), None);
+        assert_eq!(aviso_rfc("XAXX010101000"), None);
+        assert_eq!(aviso_rfc("xexx-010101 000"), None);
+    }
+
+    #[test]
+    fn test_aviso_rfc_validos_fisica_y_moral() {
+        // Ejemplo oficial del SAT (persona física, 13 caracteres).
+        assert_eq!(aviso_rfc("GODE561231GR8"), None);
+        assert_eq!(aviso_rfc(" gode 561231-gr8 "), None);
+
+        // Persona moral (12 caracteres, se antepone espacio a los primeros 11):
+        // ' '=37*13 + C=12*12 + P=26*11 + R=28*10 + 0 + 1*8 + 0 + 1*6 + 0 + 1*4 + A=10*3 + B=11*2
+        // = 481 + 144 + 286 + 280 + 8 + 6 + 4 + 30 + 22 = 1261; 1261 % 11 = 7; dv = 11 - 7 = 4.
+        assert_eq!(aviso_rfc("CPR010101AB4"), None);
+        assert_eq!(aviso_rfc("cpr-010101 ab4"), None);
+
+        // Con '&': ' '=37*13 + A=10*12 + '&'=24*11 + B=11*10 + 8 + 6 + 4 + 30 + 22 = 1045; 1045 % 11 = 0 -> '0'.
+        assert_eq!(aviso_rfc("A&B010101AB0"), None);
+
+        // Con 'Ñ': ' '=37*13 + 'Ñ'=38*12 + A=10*11 + B=11*10 + 8 + 6 + 4 + 30 + 22 = 1227; 1227 % 11 = 6; dv = 5.
+        assert_eq!(aviso_rfc("ÑAB010101AB5"), None);
+        assert_eq!(aviso_rfc("ñab010101ab5"), None);
+
+        // Caso dv == 10 ('A'): CPR010101JB = 1261 + (19-10)*3 = 1288; 1288 % 11 = 1; dv = 10 -> 'A'.
+        assert_eq!(aviso_rfc("CPR010101JBA"), None);
+
+        // Año bisiesto válido (00-02-29), generando dígito con la propia función.
+        let base_bis = "CPR000229AB";
+        let dv_bis = calcular_digito_verificador_sat(&format!(" {base_bis}"));
+        assert_eq!(aviso_rfc(&format!("{base_bis}{dv_bis}")), None);
+    }
+
+    #[test]
+    fn test_aviso_rfc_detecta_errores() {
+        // Longitud distinta de 12 o 13.
+        let av_len = aviso_rfc("ABC123").expect("debe avisar longitud");
+        assert!(av_len.contains("12") && av_len.contains("13"));
+
+        // Número en lugar de letra (5 en vez de S).
+        let av_letra = aviso_rfc("E5A010101AB6").expect("debe avisar letras iniciales");
+        assert!(av_letra.contains("letras"));
+
+        // Fecha no válida en AAMMDD (mes 13 y 29 de febrero no bisiesto).
+        let av_mes = aviso_rfc("CPR011301AB4").expect("debe avisar mes inválido");
+        assert!(av_mes.contains("011301"));
+        let av_bis = aviso_rfc("CPR010229AB4").expect("debe avisar fecha no bisiesta");
+        assert!(av_bis.contains("010229"));
+
+        // Dígito no numérico en fecha y símbolo en homoclave.
+        assert!(aviso_rfc("CPR010X01AB4").is_some());
+        assert!(aviso_rfc("CPR010101A$4").is_some());
+
+        // Dígito verificador incorrecto (mensaje exacto).
+        assert_eq!(
+            aviso_rfc("CPR010101AB1").as_deref(),
+            Some("El RFC «CPR010101AB1» no pasa la comprobación del SAT: revisa que no haya un número en lugar de una letra (5 y S, 0 y O).")
+        );
+        assert_eq!(
+            aviso_rfc("GODE 561231-GR9").as_deref(),
+            Some("El RFC «GODE561231GR9» no pasa la comprobación del SAT: revisa que no haya un número en lugar de una letra (5 y S, 0 y O).")
+        );
     }
 }

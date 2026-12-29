@@ -1,6 +1,6 @@
 // Modal de «Movimientos ASC/DESC»: revisa los movimientos de modificación de salario tipo 07,
 // permite editar nombres y SDI por persona, incluir o quitar movimientos y guardar los archivos ASCII.
-import { ScrollView, LineEdit } from "std-widgets.slint";
+import { ScrollView, LineEdit, CheckBox } from "std-widgets.slint";
 import { AppData, AppLogic, MovimientoFila, MovimientoSinPersona } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
@@ -313,7 +313,13 @@ export component MovimientosModal inherits ModalOverlay {
                         }
                         ResumenMovCard {
                             horizontal-stretch: 1;
-                            etiqueta: "Diferencia";
+                            etiqueta: "Base estimada en el SUA";
+                            valor: AppData.mov_base_sua_str;
+                            acento: #0369a1;
+                        }
+                        ResumenMovCard {
+                            horizontal-stretch: 1;
+                            etiqueta: "Diferencia en el SUA";
                             valor: AppData.mov_diferencia_str;
                             acento: AppData.mov_cuadra ? #15803d : #b91c1c;
                         }
@@ -775,13 +781,36 @@ export component MovimientosModal inherits ModalOverlay {
                             }
                         }
                     }
+
+                    // Recordatorio permanente de seguimiento de la respuesta del IMSS
+                    Rectangle {
+                        background: #eff6ff;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #bfdbfe;
+
+                        HorizontalLayout {
+                            padding: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                text: "Recoge la respuesta del IMSS en cuanto esté lista y revisa los movimientos rechazados: un rechazo deja el salario sin modificar y después genera diferencias (SIVEPA).";
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: #1e3a8a;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
                 }
             }
 
             // Pie siempre visible
-            HorizontalLayout {
+            FlexboxLayout {
                 alignment: end;
                 spacing: 8px;
+                cross-axis-alignment: center;
 
                 Rectangle {
                     height: 36px;
@@ -806,6 +835,64 @@ export component MovimientosModal inherits ModalOverlay {
                     btn_mov_can := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { AppLogic.movimientos_cerrar(); }
+                    }
+                }
+
+                if AppData.mov_tiene_membrete : CheckBox {
+                    text: "Usar membrete del cliente";
+                    checked <=> AppData.mov_usar_membrete;
+                    cross-axis-self-alignment: center;
+                }
+
+                Rectangle {
+                    height: 36px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_mov_escrito.has-hover ? #dbeafe : #eff6ff;
+                    border-width: 1px;
+                    border-color: #93c5fd;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Escrito MOV AFIL (Word)…";
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: #1d4ed8;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_mov_escrito := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.movimientos_exportar_escrito(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 36px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_mov_saiia.has-hover ? #dbeafe : #eff6ff;
+                    border-width: 1px;
+                    border-color: #93c5fd;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "SAIIA-01 (PDF)…";
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: #1d4ed8;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_mov_saiia := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.movimientos_exportar_saiia(); }
                     }
                 }
 

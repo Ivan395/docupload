@@ -38,6 +38,18 @@ pub fn exportar(
     meses: &[CuotaMes],
     base_omitida: Option<f64>,
 ) -> Result<(), String> {
+    exportar_con_avisos(ruta, datos, meta, meses, base_omitida).map(|_| ())
+}
+
+/// Exporta el libro `.xlsx` con las hojas `CUOTAS` y `CORP-02` y devuelve los avisos de
+/// campos que rebasaron las casillas disponibles y fueron recortados.
+pub fn exportar_con_avisos(
+    ruta: &Path,
+    datos: &DatosCorp02,
+    meta: &ReporteFinalHeaderMeta,
+    meses: &[CuotaMes],
+    base_omitida: Option<f64>,
+) -> Result<Vec<String>, String> {
     let mut workbook = Workbook::new();
 
     let fila_total_1 = {
@@ -46,15 +58,17 @@ pub fn exportar(
         escribir_hoja_cuotas(ws, datos, meta, meses, base_omitida)?
     };
 
-    {
+    let avisos = {
         let ws = workbook.add_worksheet();
         ws.set_name("CORP-02").map_err(|e| e.to_string())?;
-        escribir_hoja_corp02(ws, datos, meta, meses, fila_total_1)?;
-    }
+        escribir_hoja_corp02(ws, datos, meta, meses, fila_total_1)?
+    };
 
     workbook
         .save(ruta)
-        .map_err(|e| format!("No se pudo guardar el libro Excel CORP-02: {e}"))
+        .map_err(|e| format!("No se pudo guardar el libro Excel CORP-02: {e}"))?;
+
+    Ok(avisos)
 }
 
 fn valor_o_respaldo<'a>(primario: &'a str, respaldo: &'a str) -> &'a str {
@@ -453,8 +467,17 @@ fn escribir_casillas(
     cantidad: usize,
     texto: &str,
     alinear_derecha: bool,
+    campo: &str,
+    avisos: &mut Vec<String>,
 ) -> Result<(), String> {
     let chars: Vec<char> = texto.chars().collect();
+    if chars.len() > cantidad {
+        let palabra = if cantidad == 1 { "casilla" } else { "casillas" };
+        avisos.push(format!(
+            "{campo}: {} caracteres en {cantidad} {palabra}",
+            chars.len()
+        ));
+    }
     let offset = if alinear_derecha && chars.len() < cantidad {
         cantidad - chars.len()
     } else {
@@ -478,6 +501,8 @@ fn escribir_fecha_casillas(
     fila: u32,
     col_dia: u16,
     fecha: Option<chrono::NaiveDate>,
+    campo: &str,
+    avisos: &mut Vec<String>,
 ) -> Result<(), String> {
     let (d, m, a) = match fecha {
         Some(f) => (
@@ -488,9 +513,9 @@ fn escribir_fecha_casillas(
         None => (String::new(), String::new(), String::new()),
     };
     // DD (2), espacio (1), MM (2), espacio (1), AAAA (4)
-    escribir_casillas(ws, fila, col_dia, 2, &d, true)?;
-    escribir_casillas(ws, fila, col_dia + 3, 2, &m, true)?;
-    escribir_casillas(ws, fila, col_dia + 6, 4, &a, true)?;
+    escribir_casillas(ws, fila, col_dia, 2, &d, true, &format!("{campo} (día)"), avisos)?;
+    escribir_casillas(ws, fila, col_dia + 3, 2, &m, true, &format!("{campo} (mes)"), avisos)?;
+    escribir_casillas(ws, fila, col_dia + 6, 4, &a, true, &format!("{campo} (año)"), avisos)?;
     Ok(())
 }
 
@@ -528,7 +553,8 @@ fn escribir_hoja_corp02(
     meta: &ReporteFinalHeaderMeta,
     meses: &[CuotaMes],
     fila_total_cuotas_1: u32,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
+    let mut avisos = Vec::new();
     ws.set_screen_gridlines(false);
     ws.set_print_gridlines(false);
     ws.set_portrait();
@@ -707,7 +733,7 @@ fn escribir_hoja_corp02(
     ws.merge_range(5, 14, 5, 33, &subdelegacion, &fmt_val_linea)
         .map_err(err_xl)?;
 
-    escribir_casillas(ws, 6, 36, 9, "", false)?;
+    escribir_casillas(ws, 6, 36, 9, "", false, "No. de presentación", &mut avisos)?;
 
     // ── Bloque 2: Razón social, folio, registro, CURP, RFC (filas 8..=12) ──
     alto(ws, 7, 6.0)?;
@@ -726,14 +752,35 @@ fn escribir_hoja_corp02(
         .map_err(err_xl)?;
 
     // Registro patronal: 10 caracteres + gap + dígito verificador
+    let reg_len = registro.chars().count();
+    if reg_len > 11 {
+        avisos.push(format!(
+            "Registro patronal: {reg_len} caracteres en 11 casillas"
+        ));
+    }
     let reg_base: String = registro.chars().take(10).collect();
     let reg_dv: String = registro.chars().nth(10).map(|c| c.to_string()).unwrap_or_default();
-    escribir_casillas(ws, 10, 0, 10, &reg_base, false)?;
-    escribir_casillas(ws, 10, 11, 1, &reg_dv, false)?;
+    escribir_casillas(ws, 10, 0, 10, &reg_base, false, "Registro patronal", &mut avisos)?;
+    escribir_casillas(
+        ws,
+        10,
+        11,
+        1,
+        &reg_dv,
+        false,
+        "Dígito verificador del registro patronal",
+        &mut avisos,
+    )?;
     // CURP: 18 casillas
-    escribir_casillas(ws, 10, 13, 18, &curp, false)?;
+    escribir_casillas(ws, 10, 13, 18, &curp, false, "CURP", &mut avisos)?;
     // RFC: 10 casillas + gap + 3 homoclave (moral 12 deja casilla 10 vacía)
     let rfc_chars: Vec<char> = rfc.chars().collect();
+    if rfc_chars.len() > 13 {
+        avisos.push(format!(
+            "RFC: {} caracteres en 13 casillas",
+            rfc_chars.len()
+        ));
+    }
     let (rfc_base, rfc_homo): (String, String) = if rfc_chars.len() == 12 {
         (
             rfc_chars[..9].iter().collect(),
@@ -747,8 +794,8 @@ fn escribir_hoja_corp02(
     } else {
         (rfc.clone(), String::new())
     };
-    escribir_casillas(ws, 10, 32, 10, &rfc_base, false)?;
-    escribir_casillas(ws, 10, 43, 3, &rfc_homo, false)?;
+    escribir_casillas(ws, 10, 32, 10, &rfc_base, false, "RFC", &mut avisos)?;
+    escribir_casillas(ws, 10, 43, 3, &rfc_homo, false, "RFC (homoclave)", &mut avisos)?;
 
     ws.merge_range(11, 0, 11, 9, "NÚMERO DE REGISTRO PATRONAL", &fmt_lbl)
         .map_err(err_xl)?;
@@ -854,7 +901,7 @@ fn escribir_hoja_corp02(
         &fmt_lbl_bold,
     )
     .map_err(err_xl)?;
-    escribir_fecha_casillas(ws, 21, 17, None)?;
+    escribir_fecha_casillas(ws, 21, 17, None, "Notificación de la autorización", &mut avisos)?;
     escribir_etiqueta_fecha(ws, 22, 17, &fmt_lbl)?;
 
     ws.write_string_with_format(
@@ -868,7 +915,7 @@ fn escribir_hoja_corp02(
         .map_err(err_xl)?;
     ws.merge_range(21, 33, 21, 35, "FECHA DE\nACEPTACIÓN", &fmt_lbl_bold)
         .map_err(err_xl)?;
-    escribir_fecha_casillas(ws, 21, 36, None)?;
+    escribir_fecha_casillas(ws, 21, 36, None, "Fecha de aceptación", &mut avisos)?;
     escribir_etiqueta_fecha(ws, 22, 36, &fmt_lbl)?;
 
     ws.merge_range(
@@ -880,15 +927,15 @@ fn escribir_hoja_corp02(
         &fmt_lbl_izq,
     )
     .map_err(err_xl)?;
-    escribir_fecha_casillas(ws, 23, 11, datos.periodo_inicio)?;
+    escribir_fecha_casillas(ws, 23, 11, datos.periodo_inicio, "Inicio del periodo", &mut avisos)?;
     escribir_etiqueta_fecha(ws, 24, 11, &fmt_lbl)?;
     ws.merge_range(23, 21, 23, 22, "AL", &fmt_lbl_bold)
         .map_err(err_xl)?;
-    escribir_fecha_casillas(ws, 23, 23, datos.periodo_fin)?;
+    escribir_fecha_casillas(ws, 23, 23, datos.periodo_fin, "Fin del periodo", &mut avisos)?;
     escribir_etiqueta_fecha(ws, 24, 23, &fmt_lbl)?;
     ws.merge_range(23, 33, 23, 35, "PRÓRROGA", &fmt_lbl_bold)
         .map_err(err_xl)?;
-    escribir_fecha_casillas(ws, 23, 36, None)?;
+    escribir_fecha_casillas(ws, 23, 36, None, "Prórroga", &mut avisos)?;
     escribir_etiqueta_fecha(ws, 24, 36, &fmt_lbl)?;
 
     ws.merge_range(
@@ -905,7 +952,7 @@ fn escribir_hoja_corp02(
     } else {
         format!("{:02}", datos.trabajadores)
     };
-    escribir_casillas(ws, 25, 16, 8, &trab_txt, true)?;
+    escribir_casillas(ws, 25, 16, 8, &trab_txt, true, "Número de trabajadores", &mut avisos)?;
 
     // ── Bloque 5: Total de C.O.P. pagadas (filas 27..=30) ──
     // Sin INFONAVIT: únicamente IMSS y R.C.V., enlazados a la hoja CUOTAS.
@@ -1269,7 +1316,7 @@ fn escribir_hoja_corp02(
     ws.merge_range(53, 34, 53, 45, "SE PRESENTA POR", &fmt_lbl.clone().set_font_size(5.5))
         .map_err(err_xl)?;
 
-    Ok(())
+    Ok(avisos)
 }
 
 #[cfg(test)]
@@ -1387,6 +1434,7 @@ mod tests {
                     recargos: d_num("2.00"),
                 },
                 guarderias: d_num("10.00"),
+                escaneado: false,
             },
             CuotaMes {
                 anio: 2025,
@@ -1403,6 +1451,7 @@ mod tests {
                 rcv: Rama::default(),
                 infonavit: Rama::default(),
                 guarderias: d_num("5.00"),
+                escaneado: false,
             },
         ];
         exportar(&ruta, &datos, &meta, &meses, Some(1501.00)).unwrap();
@@ -1440,5 +1489,49 @@ mod tests {
         assert!((dato_f64(&k_data, 29, 40) - 172.5).abs() < 0.001);
         assert!((dato_f64(&k_data, 30, 40) - 92.0).abs() < 0.001);
         assert!((dato_f64(&k_data, 31, 40) - 264.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn exportar_con_avisos_reporta_campos_que_rebasan_casillas_y_genera_archivo() {
+        let dir = tempfile::tempdir().unwrap();
+        let ruta_ok = dir.path().join("corp02_ok.xlsx");
+        let meta = ReporteFinalHeaderMeta {
+            delegacion: "COAHUILA".into(),
+            subdelegacion: "SALTILLO".into(),
+            cliente_nombre: "EMPRESA PRUEBA SA DE CV".into(),
+            rp_registro: "A0000000101".into(),
+            rfc: "CPR010101AB4".into(),
+            periodo_obra: "01/06/2025 AL 31/07/2025".into(),
+            representante_legal: "REPRESENTANTE PRUEBA".into(),
+            revision_folio: "0000/CCE/2026/0001".into(),
+        };
+        let datos_ok = DatosCorp02 {
+            subdelegacion: "SALTILLO".into(),
+            razon_social: "EMPRESA PRUEBA SA DE CV".into(),
+            folio: "0000/CCE/2026/0001".into(),
+            registro: "A0000000101".into(),
+            curp: "PEGL800101HCOXPR01".into(),
+            rfc: "CPR010101AB4".into(),
+            trabajadores: 2,
+            ..Default::default()
+        };
+        let avisos_ok = exportar_con_avisos(&ruta_ok, &datos_ok, &meta, &[], None).unwrap();
+        assert!(avisos_ok.is_empty(), "sin desbordes no debe avisar: {avisos_ok:?}");
+        assert!(ruta_ok.exists());
+
+        let ruta_largo = dir.path().join("corp02_largo.xlsx");
+        let datos_largo = DatosCorp02 {
+            registro: "A00000001019".into(),
+            curp: "PEGL800101HCOXPR019".into(),
+            rfc: "PEGL800101AB89".into(),
+            trabajadores: 123_456_789,
+            ..datos_ok
+        };
+        let avisos_largo = exportar_con_avisos(&ruta_largo, &datos_largo, &meta, &[], None).unwrap();
+        assert!(ruta_largo.exists(), "el archivo debe seguir generándose");
+        assert!(avisos_largo.contains(&"Registro patronal: 12 caracteres en 11 casillas".to_string()));
+        assert!(avisos_largo.contains(&"CURP: 19 caracteres en 18 casillas".to_string()));
+        assert!(avisos_largo.contains(&"RFC: 14 caracteres en 13 casillas".to_string()));
+        assert!(avisos_largo.contains(&"Número de trabajadores: 9 caracteres en 8 casillas".to_string()));
     }
 }

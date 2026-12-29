@@ -49,6 +49,8 @@ Name: "{commonappdata}\DocUpload\llaves"; Flags: uninsneveruninstall
 [Files]
 Source: "..\..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\release\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; Bibliotecas de Microsoft Visual C++ que necesita el lector de escaneados (las prepara build_windows.bat).
+Source: "..\..\target\vc_crt\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\ui\assets\app_icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -63,6 +65,11 @@ Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\DocUpload\llaves"" 
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--preparar-maquina"; StatusMsg: "Preparando la llave del equipo..."; Flags: runhidden waituntilterminated
 ; Sincronización cada 5 minutos como SYSTEM, también sin sesión iniciada; si el equipo estaba apagado, al encender (StartWhenAvailable).
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$a = New-ScheduledTaskAction -Execute '{app}\{#MyAppExeName}' -Argument '--sync-once --todos-los-perfiles'; $t = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5); $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 50); $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; Register-ScheduledTask -TaskPath '\DocUpload\' -TaskName 'Sincronizacion' -Description 'DocUpload: sincronizacion con el servidor central' -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null"""; StatusMsg: "Programando la sincronización..."; Flags: runhidden waituntilterminated
+; Lector de documentos escaneados (175 MB) para todas las cuentas: lo descarga, verifica su huella y comprueba que
+; carga. Si falla (sin internet), la app lo descarga después. En la actualización automática va en segundo plano
+; para que la app vuelva a abrir enseguida.
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--instalar-lector"; StatusMsg: "Descargando el lector de documentos escaneados (175 MB, puede tardar unos minutos)..."; Flags: runhidden waituntilterminated; Check: not DebeRelanzar
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--instalar-lector"; Flags: runhidden nowait; Check: DebeRelanzar
 ; Asigna la computadora al analista del archivo (como administrador; también reasigna al reinstalar con otro archivo).
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--asignar-equipo ""{code:ArchivoConexion}"""; StatusMsg: "Asignando la computadora al analista..."; Flags: runhidden waituntilterminated; Check: HayArchivoConexion
 ; Archivo de conexión del analista (cred-server-remote-*.json o conexion_docu_*.json) junto al instalador: se importa como el usuario
@@ -70,6 +77,9 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--asignar-equipo ""{code:Archivo
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--importar-conexion ""{code:ArchivoConexion}"""; StatusMsg: "Configurando la conexión al servidor..."; Flags: runasoriginaluser runhidden waituntilterminated; Check: HayArchivoConexion
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: DebeRelanzar
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\lector-ocr"
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Unregister-ScheduledTask -TaskPath '\DocUpload\' -TaskName 'Sincronizacion' -Confirm:$false -ErrorAction SilentlyContinue"""; Flags: runhidden waituntilterminated; RunOnceId: "QuitarTareaSync"

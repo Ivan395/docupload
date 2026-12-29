@@ -1,7 +1,10 @@
 //! Datos puros, validaciones de catálogo y avisos del formato CORP-01
 //! «Solicitud de Corrección Patronal» (solo hoja 1).
 
+use std::str::FromStr;
+
 use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::corp02::Domicilio;
@@ -65,6 +68,62 @@ pub fn prefijo_folio(codigo_delegacion: &str, codigo_subdelegacion: &str) -> Str
     format!("{del:0>2}{sub:0>2}")
 }
 
+/// Comprueba que el primer segmento del folio coincida con el prefijo esperado
+/// (delegación + subdelegación a dos dígitos cada una). Si no hay prefijo esperado,
+/// exige al menos que sean 4 dígitos antes de la primera diagonal.
+pub fn aviso_prefijo_folio(folio: &str, prefijo_folio_esperado: &str) -> Option<String> {
+    let folio = folio.trim();
+    if folio.is_empty() {
+        return None;
+    }
+    let primer_seg = folio.split('/').next().unwrap_or("").trim();
+    let pref = prefijo_folio_esperado.trim();
+    let es_4_digitos = primer_seg.len() == 4 && primer_seg.bytes().all(|b| b.is_ascii_digit());
+    if !pref.is_empty() {
+        if primer_seg != pref {
+            return Some(format!(
+                "El folio «{folio}» no inicia con el código de delegación y subdelegación esperado («{pref}»)."
+            ));
+        }
+    } else if !es_4_digitos {
+        return Some(format!(
+            "El folio «{folio}» no inicia con código de delegación y subdelegación a dos dígitos cada uno (4 dígitos antes de la primera diagonal)."
+        ));
+    }
+    None
+}
+
+/// Comprueba el año del folio (tercer segmento, p. ej. `0503/CCE/2026/0001s`).
+/// Avisa si al tercer segmento parece faltarle una diagonal después del año (`20xx...`),
+/// o si existe el año de la solicitud o aceptación y el año del folio difiere (anterior o posterior).
+pub fn aviso_anio_folio(folio: &str, anio_solicitud: Option<i32>) -> Option<String> {
+    let folio = folio.trim();
+    if folio.is_empty() {
+        return None;
+    }
+    let tercer_seg = folio.split('/').nth(2)?.trim();
+    if tercer_seg.len() > 4
+        && tercer_seg.starts_with("20")
+        && tercer_seg.as_bytes()[..4].iter().all(|b| b.is_ascii_digit())
+    {
+        return Some(format!(
+            "Al folio «{folio}» parece faltarle una diagonal después del año."
+        ));
+    }
+    let anio_sol = anio_solicitud?;
+    if tercer_seg.len() != 4 || !tercer_seg.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let anio_folio: i32 = tercer_seg.parse().ok()?;
+    if anio_folio != anio_sol {
+        Some(format!(
+            "El folio «{folio}» dice {anio_folio}, pero la solicitud es de {anio_sol}. Confirma el año."
+        ))
+    } else {
+        None
+    }
+}
+
 /// Asegura que la prima termine con «%» si tiene valor.
 pub fn formatear_prima(prima: &str) -> String {
     let t = prima.trim();
@@ -74,6 +133,29 @@ pub fn formatear_prima(prima: &str) -> String {
         t.to_string()
     } else {
         format!("{t}%")
+    }
+}
+
+/// Compara la prima capturada o guardada contra la del registro patronal (`rp.prima_riesgo`).
+/// Devuelve un aviso no bloqueante con ambos valores cuando difieren.
+pub fn aviso_prima_difiere(prima_capturada: &str, prima_catalogo: &str) -> Option<String> {
+    let cap = prima_capturada.trim().trim_end_matches('%').trim();
+    let cat = prima_catalogo.trim().trim_end_matches('%').trim();
+    if cap.is_empty() || cat.is_empty() {
+        return None;
+    }
+    let iguales = match (Decimal::from_str(cap), Decimal::from_str(cat)) {
+        (Ok(d_cap), Ok(d_cat)) => d_cap == d_cat,
+        _ => cap.eq_ignore_ascii_case(cat),
+    };
+    if iguales {
+        None
+    } else {
+        Some(format!(
+            "La prima escrita es {} y la última cédula cargada dice {}; usa la vigente al presentar la solicitud.",
+            formatear_prima(cap),
+            formatear_prima(cat),
+        ))
     }
 }
 
@@ -115,17 +197,31 @@ impl DatosCorp01 {
 
     /// Avisos informativos (no bloquean la generación del PDF).
     pub fn avisos(&self, entidad_registro: &str, prefijo_folio_esperado: &str) -> Vec<String> {
+        self.avisos_con_contexto(entidad_registro, prefijo_folio_esperado, None, None)
+    }
+
+    /// Avisos informativos incluyendo año de solicitud/aceptación.
+    /// El parámetro `trabajadores_revision` se conserva por compatibilidad de firma, pero no genera aviso:
+    /// el contador confirmó que la casilla 14 es solo un estimado y no afecta la revisión.
+    pub fn avisos_con_contexto(
+        &self,
+        entidad_registro: &str,
+        prefijo_folio_esperado: &str,
+        anio_solicitud: Option<i32>,
+        _trabajadores_revision: Option<u32>,
+    ) -> Vec<String> {
         let mut out = Vec::new();
 
-        let rfc = self.rfc.trim();
-        let rfc_len = rfc.chars().count();
-        if !rfc.is_empty() && rfc_len != 12 && rfc_len != 13 {
-            out.push(format!(
-                "El RFC «{rfc}» tiene {rfc_len} caracteres; debe tener 12 (persona moral) o 13 (persona física)."
-            ));
+        if let Some(aviso) = crate::cedulas::rfc_sat::aviso_rfc(&self.rfc) {
+            out.push(aviso);
         }
 
-        if rfc_len == 13 && self.curp.trim().is_empty() {
+        let rfc_limpio_len = self
+            .rfc
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .count();
+        if rfc_limpio_len == 13 && self.curp.trim().is_empty() {
             out.push(
                 "El RFC corresponde a persona física (13 caracteres) y la CURP está vacía."
                     .to_string(),
@@ -151,22 +247,12 @@ impl DatosCorp01 {
             ));
         }
 
-        let folio = self.folio.trim();
-        if !folio.is_empty() {
-            let primer_seg = folio.split('/').next().unwrap_or("").trim();
-            let pref = prefijo_folio_esperado.trim();
-            let es_4_digitos = primer_seg.len() == 4 && primer_seg.bytes().all(|b| b.is_ascii_digit());
-            if !pref.is_empty() {
-                if primer_seg != pref {
-                    out.push(format!(
-                        "El folio «{folio}» no inicia con el código de delegación y subdelegación esperado («{pref}»)."
-                    ));
-                }
-            } else if !es_4_digitos {
-                out.push(format!(
-                    "El folio «{folio}» no inicia con código de delegación y subdelegación a dos dígitos cada uno (4 dígitos antes de la primera diagonal)."
-                ));
-            }
+        if let Some(aviso) = aviso_prefijo_folio(&self.folio, prefijo_folio_esperado) {
+            out.push(aviso);
+        }
+
+        if let Some(aviso) = aviso_anio_folio(&self.folio, anio_solicitud) {
+            out.push(aviso);
         }
 
         out
@@ -184,7 +270,10 @@ mod tests {
             folio: String::new(),
             registro: "A0000000101".into(),
             curp: String::new(),
-            rfc: "CPR010101AB1".into(),
+            // Dígito verificador calculado a mano anteponiendo ' ' a los primeros 11:
+            // 37*13 + 12*12 + 26*11 + 28*10 + 0 + 1*8 + 0 + 1*6 + 0 + 1*4 + 10*3 + 11*2
+            // = 1261; 1261 % 11 = 7; dv = 11 - 7 = 4.
+            rfc: "CPR010101AB4".into(),
             fiscal: Domicilio {
                 entidad: "COAHUILA".into(),
                 ..Default::default()
@@ -225,7 +314,10 @@ mod tests {
         assert!(d_rfc.avisos("COAHUILA", "0501")[0].contains("12"));
 
         let d_fisica = DatosCorp01 {
-            rfc: "PEGL800101AB1".into(),
+            // Persona física (13 caracteres):
+            // 26*13 + 14*12 + 16*11 + 21*10 + 8*9 + 0 + 0 + 1*6 + 0 + 1*4 + 10*3 + 11*2
+            // = 1026; 1026 % 11 = 3; dv = 11 - 3 = 8.
+            rfc: "PEGL800101AB8".into(),
             curp: " ".into(),
             ..datos_base()
         };
@@ -293,5 +385,112 @@ mod tests {
         assert_eq!(prima_desde_catalogo(7.58875), "7.58875");
         assert_eq!(prima_desde_catalogo(2.5), "2.5");
         assert_eq!(prima_desde_catalogo(0.0), "");
+    }
+
+    #[test]
+    fn avisos_detecta_digito_rfc_anio_folio_y_trabajadores() {
+        let d_dv_mal = DatosCorp01 {
+            rfc: "CPR010101AB1".into(),
+            ..datos_base()
+        };
+        let av_dv = d_dv_mal.avisos("COAHUILA", "0501");
+        assert_eq!(
+            av_dv,
+            vec!["El RFC «CPR010101AB1» no pasa la comprobación del SAT: revisa que no haya un número en lugar de una letra (5 y S, 0 y O)."]
+        );
+
+        let d_anio_ant = DatosCorp01 {
+            folio: "0501/CCE/2025/0001s".into(),
+            trabajadores: 5,
+            ..datos_base()
+        };
+        let av_ctx = d_anio_ant.avisos_con_contexto("COAHUILA", "0501", Some(2026), Some(8));
+        assert_eq!(
+            av_ctx,
+            vec![
+                "El folio «0501/CCE/2025/0001s» dice 2025, pero la solicitud es de 2026. Confirma el año.",
+            ]
+        );
+
+        // Sin fecha de solicitud o con mismo año no avisa el año del folio.
+        assert!(d_anio_ant
+            .avisos_con_contexto("COAHUILA", "0501", None, Some(5))
+            .is_empty());
+        assert!(d_anio_ant
+            .avisos_con_contexto("COAHUILA", "0501", Some(2025), Some(5))
+            .is_empty());
+        // Año del folio posterior al de la solicitud sí avisa.
+        assert_eq!(
+            d_anio_ant.avisos_con_contexto("COAHUILA", "0501", Some(2024), Some(5)),
+            vec![
+                "El folio «0501/CCE/2025/0001s» dice 2025, pero la solicitud es de 2024. Confirma el año.",
+            ]
+        );
+
+        // Sin trabajadores en liquidaciones (None o 0) o casilla 14 vacía (0), no avisa conteo.
+        assert!(d_anio_ant
+            .avisos_con_contexto("COAHUILA", "0501", None, None)
+            .is_empty());
+        assert!(d_anio_ant
+            .avisos_con_contexto("COAHUILA", "0501", None, Some(0))
+            .is_empty());
+        let d_trab_cero = DatosCorp01 {
+            trabajadores: 0,
+            ..datos_base()
+        };
+        assert!(d_trab_cero
+            .avisos_con_contexto("COAHUILA", "0501", None, Some(8))
+            .is_empty());
+
+        // Diferencia en el número de trabajadores (estimado) no genera aviso.
+        let d_trab_distinto = DatosCorp01 {
+            trabajadores: 3,
+            ..datos_base()
+        };
+        assert!(d_trab_distinto
+            .avisos_con_contexto("COAHUILA", "0501", None, Some(12))
+            .is_empty());
+    }
+
+    #[test]
+    fn aviso_prima_difiere_compara_valores_e_ignora_formato() {
+        assert_eq!(
+            aviso_prima_difiere("5.25", "7.58875"),
+            Some("La prima escrita es 5.25% y la última cédula cargada dice 7.58875%; usa la vigente al presentar la solicitud.".to_string())
+        );
+        assert_eq!(
+            aviso_prima_difiere(" 5.25 % ", "7.58875%"),
+            Some("La prima escrita es 5.25% y la última cédula cargada dice 7.58875%; usa la vigente al presentar la solicitud.".to_string())
+        );
+        assert_eq!(aviso_prima_difiere("7.58875%", "7.58875"), None);
+        assert_eq!(aviso_prima_difiere("2.50000", "2.5"), None);
+        assert_eq!(aviso_prima_difiere("2.50 %", "2.5"), None);
+        assert_eq!(aviso_prima_difiere("", "7.58875"), None);
+        assert_eq!(aviso_prima_difiere("7.58875", ""), None);
+        assert_eq!(aviso_prima_difiere(" % ", "7.58875"), None);
+        assert_eq!(
+            aviso_prima_difiere("abc", "7.58875"),
+            Some("La prima escrita es abc% y la última cédula cargada dice 7.58875%; usa la vigente al presentar la solicitud.".to_string())
+        );
+    }
+
+    #[test]
+    fn aviso_anio_folio_detecta_posterior_y_diagonal_faltante() {
+        // Año igual: sin aviso.
+        assert_eq!(aviso_anio_folio("0503/CCE/2026/0001S", Some(2026)), None);
+        // Año posterior: avisa.
+        assert_eq!(
+            aviso_anio_folio("0503/CCE/2027/0001S", Some(2026)),
+            Some("El folio «0503/CCE/2027/0001S» dice 2027, pero la solicitud es de 2026. Confirma el año.".to_string())
+        );
+        // Diagonal faltante después del año 20xx: avisa incluso sin año de solicitud.
+        assert_eq!(
+            aviso_anio_folio("0503/CCE/20260999S", None),
+            Some("Al folio «0503/CCE/20260999S» parece faltarle una diagonal después del año.".to_string())
+        );
+        assert_eq!(
+            aviso_anio_folio("0503/CCE/20260999S", Some(2026)),
+            Some("Al folio «0503/CCE/20260999S» parece faltarle una diagonal después del año.".to_string())
+        );
     }
 }

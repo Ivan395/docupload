@@ -1,0 +1,592 @@
+// Modal «Fechas y plazos»: captura local de fechas adicionales del trámite y
+// fecha de registro SIROC por obra, tabla de plazos con color por estado y avisos.
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { AppData, AppLogic } from "models.slint";
+import { ModalOverlay } from "modal_shell.slint";
+import { FormField, FormErrorBanner } from "form_field.slint";
+import { DatePickerField } from "date_picker.slint";
+
+component InsigniaEstadoPlazo inherits Rectangle {
+    in property <string> texto;
+    in property <string> codigo;
+
+    height: 24px;
+    border-radius: 12px;
+    border-width: 1px;
+    background: root.codigo == "vencido" ? #fee2e2
+        : root.codigo == "por_vencer" ? #fef3c7
+        : root.codigo == "cumplido" ? #dcfce7
+        : root.codigo == "cumplido_tarde" ? #ffedd5
+        : root.codigo == "pendiente" ? #dbeafe
+        : #f1f5f9;
+    border-color: root.codigo == "vencido" ? #fca5a5
+        : root.codigo == "por_vencer" ? #fcd34d
+        : root.codigo == "cumplido" ? #86efac
+        : root.codigo == "cumplido_tarde" ? #fdba74
+        : root.codigo == "pendiente" ? #93c5fd
+        : #cbd5e1;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        alignment: center;
+
+        Text {
+            text: root.texto;
+            font-size: 10.5px;
+            font-weight: 700;
+            color: root.codigo == "vencido" ? #991b1b
+                : root.codigo == "por_vencer" ? #92400e
+                : root.codigo == "cumplido" ? #166534
+                : root.codigo == "cumplido_tarde" ? #9a3412
+                : root.codigo == "pendiente" ? #1e40af
+                : #475569;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component PlazosModal inherits ModalOverlay {
+    ancho-max: 920px;
+    alto-contenido: 780px;
+    cerrar-con-fondo: false;
+
+    init => {
+        scope.focus();
+    }
+
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AppLogic.plazos_cerrar();
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            // Encabezado
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    Text {
+                        text: "Fechas y plazos";
+                        font-size: 17px;
+                        font-weight: 800;
+                        color: #0f172a;
+                        wrap: word-wrap;
+                    }
+                    if AppData.plazos_subtitulo != "" : Text {
+                        text: AppData.plazos_subtitulo;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #64748b;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: close_plazos.has-hover ? #fee2e2 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+
+                    Text {
+                        text: "✕";
+                        font-size: 14px;
+                        font-weight: 800;
+                        color: #b91c1c;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    close_plazos := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.plazos_cerrar(); }
+                    }
+                }
+            }
+
+            if AppData.plazos_solo_lectura : Rectangle {
+                background: #fef3c7;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #fcd34d;
+
+                VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: AppData.plazos_dueno_nombre != ""
+                            ? "Solo lectura: esta revisión pertenece a " + AppData.plazos_dueno_nombre + ". Puedes consultar los plazos, pero no modificar fechas."
+                            : "Solo lectura: no tienes permiso para editar esta revisión.";
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: #92400e;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            FormErrorBanner { }
+
+            ScrollView {
+                content-width: self.width;
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    padding-right: 12px;
+                    padding-bottom: 10px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "Las fechas adicionales se guardan en este equipo (dd/mm/aaaa; deja el campo vacío para borrar). Todos los plazos cuentan desde el día siguiente.";
+                        font-size: 11.5px;
+                        color: #64748b;
+                        wrap: word-wrap;
+                    }
+
+                    // Avisos (no bloqueantes)
+                    if AppData.plazos_avisos.length > 0 : Rectangle {
+                        background: #fffbeb;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #fcd34d;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 4px;
+
+                            Text {
+                                text: "Avisos";
+                                font-size: 12px;
+                                font-weight: 800;
+                                color: #92400e;
+                                wrap: word-wrap;
+                            }
+                            for aviso in AppData.plazos_avisos : Text {
+                                text: "• " + aviso;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: #92400e;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Sección: Fechas adicionales del trámite
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Fechas adicionales del trámite";
+                                font-size: 12.5px;
+                                font-weight: 800;
+                                color: #0f172a;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Notificación de invitación";
+                                    campo: "plazos_notif_invitacion";
+                                    DatePickerField {
+                                        date-val <=> AppData.plazos_notif_invitacion;
+                                        changed date-val => { AppLogic.limpiar_error_campo("plazos_notif_invitacion"); }
+                                        placeholder-text: "DD/MM/AAAA";
+                                        enabled: !AppData.plazos_solo_lectura;
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Notificación de complementaria";
+                                    campo: "plazos_notif_complementaria";
+                                    DatePickerField {
+                                        date-val <=> AppData.plazos_notif_complementaria;
+                                        changed date-val => { AppLogic.limpiar_error_campo("plazos_notif_complementaria"); }
+                                        placeholder-text: "DD/MM/AAAA";
+                                        enabled: !AppData.plazos_solo_lectura;
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Entrega de complementaria";
+                                    campo: "plazos_entrega_complementaria";
+                                    ayuda: "Reinicia los 120 hábiles del IMSS.";
+                                    DatePickerField {
+                                        date-val <=> AppData.plazos_entrega_complementaria;
+                                        changed date-val => { AppLogic.limpiar_error_campo("plazos_entrega_complementaria"); }
+                                        placeholder-text: "DD/MM/AAAA";
+                                        enabled: !AppData.plazos_solo_lectura;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Notificación oficio de diferencias";
+                                    campo: "plazos_notif_diferencias";
+                                    DatePickerField {
+                                        date-val <=> AppData.plazos_notif_diferencias;
+                                        changed date-val => { AppLogic.limpiar_error_campo("plazos_notif_diferencias"); }
+                                        placeholder-text: "DD/MM/AAAA";
+                                        enabled: !AppData.plazos_solo_lectura;
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Notificación de no validación";
+                                    campo: "plazos_notif_no_validacion";
+                                    ayuda: "60 días naturales para retomar.";
+                                    DatePickerField {
+                                        date-val <=> AppData.plazos_notif_no_validacion;
+                                        changed date-val => { AppLogic.limpiar_error_campo("plazos_notif_no_validacion"); }
+                                        placeholder-text: "DD/MM/AAAA";
+                                        enabled: !AppData.plazos_solo_lectura;
+                                    }
+                                }
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Entrega escrito para retomar";
+                                    campo: "plazos_entrega_retomar";
+                                    DatePickerField {
+                                        date-val <=> AppData.plazos_entrega_retomar;
+                                        changed date-val => { AppLogic.limpiar_error_campo("plazos_entrega_retomar"); }
+                                        placeholder-text: "DD/MM/AAAA";
+                                        enabled: !AppData.plazos_solo_lectura;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Sección: Tabla de plazos calculados
+                    Rectangle {
+                        background: #ffffff;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            Text {
+                                text: "Plazos del trámite";
+                                font-size: 12.5px;
+                                font-weight: 800;
+                                color: #0f172a;
+                                wrap: word-wrap;
+                            }
+
+                            for plazo[idx] in AppData.plazos_filas : Rectangle {
+                                background: Math.mod(idx, 2) == 0 ? #f8fafc : #ffffff;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: #e2e8f0;
+
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 6px;
+
+                                    FlexboxLayout {
+                                        alignment: space-between;
+                                        cross-axis-alignment: center;
+                                        spacing: 8px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: plazo.titulo;
+                                                font-size: 12px;
+                                                font-weight: 800;
+                                                color: #0f172a;
+                                                wrap: word-wrap;
+                                            }
+                                            Text {
+                                                text: plazo.regla + " · " + plazo.fundamento;
+                                                font-size: 10.5px;
+                                                color: #64748b;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        InsigniaEstadoPlazo {
+                                            cross-axis-self-alignment: center;
+                                            texto: plazo.estado_texto;
+                                            codigo: plazo.estado_color;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 12px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 1px;
+                                            Text { text: "Desde"; font-size: 9.5px; font-weight: 700; color: #64748b; }
+                                            Text { text: plazo.desde; font-size: 11.5px; font-weight: 700; color: #0f172a; wrap: word-wrap; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 1px;
+                                            Text { text: "Vence"; font-size: 9.5px; font-weight: 700; color: #64748b; }
+                                            Text { text: plazo.vence; font-size: 11.5px; font-weight: 700; color: #0f172a; wrap: word-wrap; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 1px;
+                                            Text { text: "Cumplido"; font-size: 9.5px; font-weight: 700; color: #64748b; }
+                                            Text { text: plazo.cumplido; font-size: 11.5px; font-weight: 700; color: #0f172a; wrap: word-wrap; }
+                                        }
+                                    }
+
+                                    if plazo.nota != "" : Text {
+                                        text: plazo.nota;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: plazo.estado_color == "vencido" ? #991b1b : #92400e;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Sección: Obras de la revisión (SIROC)
+                    Rectangle {
+                        background: #ffffff;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: "Registro en SIROC por obra";
+                                    font-size: 12.5px;
+                                    font-weight: 800;
+                                    color: #0f172a;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "Registro oportuno: 5 días hábiles desde el inicio de la obra (art. 12 del Reglamento de la construcción).";
+                                    font-size: 10.5px;
+                                    color: #64748b;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            if AppData.plazos_obras.length == 0 : Text {
+                                text: "Esta revisión aún no tiene obras registradas.";
+                                font-size: 11.5px;
+                                color: #64748b;
+                                wrap: word-wrap;
+                            }
+
+                            for obra[idx] in AppData.plazos_obras : Rectangle {
+                                background: obra.aviso != "" || obra.aviso_posterior_fin != ""
+                                    ? #fffbeb
+                                    : (Math.mod(idx, 2) == 0 ? #f8fafc : #ffffff);
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: obra.error != ""
+                                    ? #dc2626
+                                    : (obra.aviso != "" || obra.aviso_posterior_fin != "" ? #fcd34d : #e2e8f0);
+
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 6px;
+
+                                    FlexboxLayout {
+                                        alignment: space-between;
+                                        cross-axis-alignment: center;
+                                        spacing: 10px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1.4;
+                                            min-width: 0px;
+                                            spacing: 2px;
+                                            Text {
+                                                text: "Obra: " + obra.numero;
+                                                font-size: 12px;
+                                                font-weight: 800;
+                                                color: #0f172a;
+                                                wrap: word-wrap;
+                                            }
+                                            Text {
+                                                text: "Inicio: " + obra.fecha_inicio + " · Fin: " + obra.fecha_fin + " · Oportuno hasta: " + obra.vence;
+                                                font-size: 10.5px;
+                                                color: #475569;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            cross-axis-self-alignment: center;
+
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text {
+                                                    text: "Registro SIROC";
+                                                    font-size: 9.5px;
+                                                    font-weight: 700;
+                                                    color: #475569;
+                                                }
+                                                LineEdit {
+                                                    preferred-width: 132px;
+                                                    height: 32px;
+                                                    placeholder-text: "DD/MM/AAAA";
+                                                    text: obra.fecha_registro;
+                                                    enabled: !AppData.plazos_solo_lectura;
+                                                    edited(v) => {
+                                                        AppLogic.plazos_siroc_editado(obra.id_obra, v);
+                                                    }
+                                                }
+                                            }
+
+                                            InsigniaEstadoPlazo {
+                                                cross-axis-self-alignment: end;
+                                                texto: obra.estado_texto;
+                                                codigo: obra.estado_color;
+                                            }
+                                        }
+                                    }
+
+                                    if obra.error != "" : Text {
+                                        text: obra.error;
+                                        font-size: 10.5px;
+                                        font-weight: 600;
+                                        color: #dc2626;
+                                        wrap: word-wrap;
+                                    }
+                                    if obra.aviso != "" : Text {
+                                        text: "• " + obra.aviso;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: #92400e;
+                                        wrap: word-wrap;
+                                    }
+                                    if obra.aviso_posterior_fin != "" : Text {
+                                        text: "• " + obra.aviso_posterior_fin;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: #991b1b;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pie siempre visible
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: btn_plazos_cerrar.has-hover ? #f1f5f9 : #f8fafc;
+                    border-width: 1px;
+                    border-color: #cbd5e1;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Cerrar";
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: #475569;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_plazos_cerrar := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.plazos_cerrar(); }
+                    }
+                }
+
+                if !AppData.plazos_solo_lectura : Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: btn_plazos_guardar.has-hover ? #15803d : #16a34a;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        Text {
+                            text: "Guardar";
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            cross-axis-self-alignment: center;
+                        }
+                    }
+                    btn_plazos_guardar := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.plazos_guardar(); }
+                    }
+                }
+            }
+        }
+    }
+}

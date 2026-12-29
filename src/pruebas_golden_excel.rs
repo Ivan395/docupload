@@ -27,11 +27,9 @@ const HOJAS_ESPERADAS: [&str; 5] = [
 ];
 const BANNER_BORRADOR: &str = "BORRADOR — NO VÁLIDO PARA ENTREGA AL IMSS";
 /// Datos fijos de versiones anteriores que jamás deben aparecer en una salida.
-const DATOS_FIJOS_HISTORICOS: [&str; 3] = [
-    "XXX010101000",
-    "REPRESENTANTE EJEMPLO",
-    "15/04/2026 AL 30/06/2026",
-];
+/// Los valores correspondientes al RFC y al representante legal de un cliente real
+/// se retiraron por privacidad; se mantiene la vigilancia sobre el periodo fijo.
+const DATOS_FIJOS_HISTORICOS: [&str; 1] = ["15/04/2026 AL 30/06/2026"];
 
 /// Archivo temporal único que se elimina al salir de su ámbito.
 struct ArchivoTemporal(PathBuf);

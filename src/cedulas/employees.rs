@@ -217,8 +217,8 @@ pub struct EncabezadoTokens {
 
 /// Intenta interpretar un token como registro de obra (con o sin días).
 /// Formatos soportados:
-/// - "C9000004-15", "C9000005-7", "C9000006-9", "C9000005-23"
-/// - "C9000005" (formato SIROC sin días explícitos)
+/// - "C0000101-15", "C0000102-7", "C0000103-9", "C0000102-23"
+/// - "C0000102" (formato SIROC sin días explícitos)
 /// - "08-12345-67" o "081234567-30" (formato SATIC)
 pub fn try_parse_obra_token(cand: &str) -> Option<RegistroObra> {
     let raw = cand.trim();
@@ -226,7 +226,7 @@ pub fn try_parse_obra_token(cand: &str) -> Option<RegistroObra> {
         return None;
     }
 
-    // 1. Formato OBRA-DIAS (ej. C9000004-15, C9000005-7, C9000006-9)
+    // 1. Formato OBRA-DIAS (ej. C0000101-15, C0000102-7, C0000103-9)
     if let Some((obra_part, dias_part)) = raw.rsplit_once('-') {
         let clean_obra = crate::validation::clean_alphanumeric_input(obra_part);
         if let Ok(dias) = dias_part.trim().parse::<i32>() {
@@ -243,7 +243,7 @@ pub fn try_parse_obra_token(cand: &str) -> Option<RegistroObra> {
         }
     }
 
-    // 2. Formato SIROC / SATIC sin días (ej. C9000005)
+    // 2. Formato SIROC / SATIC sin días (ej. C0000102)
     let clean_cand = crate::validation::clean_alphanumeric_input(raw);
     if crate::validation::validate_registro_obra(&clean_cand).is_ok() {
         return Some(RegistroObra {
@@ -362,7 +362,7 @@ pub fn clean_name_and_extract_pension(raw_name: &str) -> (String, Option<String>
 /// Trocea la parte de la línea que sigue al NSS en tokens y se queda con los
 /// identificadores anclados al final, asignando al nombre todo lo anterior.
 ///
-/// Soporta múltiples tokens de registros de obras (ej. C9000004-15 C9000005-7 C9000006-9)
+/// Soporta múltiples tokens de registros de obras (ej. C0000101-15 C0000102-7 C0000103-9)
 /// evitando que se queden incrustados en el nombre del trabajador.
 pub fn parse_encabezado_tokens(resto: &str) -> EncabezadoTokens {
     let separados: Vec<String> = resto
@@ -404,7 +404,7 @@ pub fn parse_encabezado_tokens(resto: &str) -> EncabezadoTokens {
             continue;
         }
 
-        // Múltiples tokens de obras de construcción (ej. C9000006-9, C9000005-7, C9000004-15)
+        // Múltiples tokens de obras de construcción (ej. C0000103-9, C0000102-7, C0000101-15)
         if fin > 1 {
             if let Some(ro) = try_parse_obra_token(cand) {
                 reversed_obras.push(ro);
@@ -414,7 +414,7 @@ pub fn parse_encabezado_tokens(resto: &str) -> EncabezadoTokens {
         }
 
         // Clave de ubicación: token corto con al menos un dígito que no sea
-        // identificador fiscal (p. ej. `01`, `C1206769-23`). Se exige que quede
+        // identificador fiscal (p. ej. `01`, `C0000115-23`). Se exige que quede
         // al menos un token de nombre delante, y solo se acepta una vez.
         if clave.is_none() && fin > 1 {
             let tiene_digitos = cand.chars().any(|c| c.is_ascii_digit());
@@ -910,41 +910,41 @@ mod tests {
     #[test]
     fn test_parse_employee_rfc_curp_no_ubicacion_curp_never_in_clave_ubicacion() {
         let patterns = initialize_patterns().unwrap();
-        // Caso exacto reportado: RFC seguido de CURP sin clave de ubicación
-        let sample = "01-85-64-0012-3   JIMENEZ FABILA ALEJANDRO   XEXX010101A12   XEXX010101MCLMN04\n";
+        // Caso reportado: RFC seguido de CURP sin clave de ubicación
+        let sample = "01-85-64-0012-3   MENDOZA RIOS ALEJANDRO   MERA950711A12   MERA950711HCLNR04\n";
         let mut emp = Employee::new();
         emp.set_values(sample, &[], None, &patterns);
 
         assert_eq!(emp.no_seguro_social.as_deref(), Some("01856400123"));
-        assert_eq!(emp.nombre.as_deref(), Some("JIMENEZ FABILA ALEJANDRO"));
-        assert_eq!(emp.rfc.as_deref(), Some("XEXX010101A12"));
-        assert_eq!(emp.curp.as_deref(), Some("XEXX010101MCLMN04"));
+        assert_eq!(emp.nombre.as_deref(), Some("MENDOZA RIOS ALEJANDRO"));
+        assert_eq!(emp.rfc.as_deref(), Some("MERA950711A12"));
+        assert_eq!(emp.curp.as_deref(), Some("MERA950711HCLNR04"));
         assert_eq!(emp.clave_ubicacion, None, "La CURP nunca debe guardarse en clave_ubicacion");
     }
 
     #[test]
     fn test_parse_employee_curp_only() {
         let patterns = initialize_patterns().unwrap();
-        let sample = "01-85-64-0012-3   JIMENEZ FABILA ALEJANDRO   XEXX010101MCLMN04\n";
+        let sample = "01-85-64-0012-3   MENDOZA RIOS ALEJANDRO   MERA950711HCLNR04\n";
         let mut emp = Employee::new();
         emp.set_values(sample, &[], None, &patterns);
 
-        assert_eq!(emp.curp.as_deref(), Some("XEXX010101MCLMN04"));
+        assert_eq!(emp.curp.as_deref(), Some("MERA950711HCLNR04"));
         assert_eq!(emp.rfc, None);
         assert_eq!(emp.clave_ubicacion, None);
     }
 
-    /// Regresión: el nombre completo es "ALAMO FRESNO PERSONA FICTICIA DE ALEJANDRA".
+    /// Regresión: el nombre completo es "NAVARRO DE LA ROSA MARIA ALEJANDRA".
     /// "ALEJANDRA" es parte del nombre y nunca debe interpretarse como RFC.
     #[test]
     fn test_nombre_completo_no_se_trunca_en_rfc() {
         let patterns = initialize_patterns().unwrap();
-        let sample = "99-00-00-0004-0   ALAMO FRESNO PERSONA FICTICIA DE ALEJANDRA   XEXX010101HNEXXXN3\n";
+        let sample = "00-16-96-0007-9   NAVARRO DE LA ROSA MARIA ALEJANDRA   NARA961020MCLVRR01\n";
         let mut emp = Employee::new();
         emp.set_values(sample, &[], None, &patterns);
 
-        assert_eq!(emp.nombre.as_deref(), Some("ALAMO FRESNO PERSONA FICTICIA DE ALEJANDRA"));
-        assert_eq!(emp.curp.as_deref(), Some("XEXX010101HNEXXXN3"));
+        assert_eq!(emp.nombre.as_deref(), Some("NAVARRO DE LA ROSA MARIA ALEJANDRA"));
+        assert_eq!(emp.curp.as_deref(), Some("NARA961020MCLVRR01"));
         assert_eq!(emp.rfc, None, "Un fragmento del nombre no debe guardarse como RFC");
     }
 
@@ -953,11 +953,11 @@ mod tests {
     #[test]
     fn test_resto_del_nombre_no_se_guarda_como_clave_ubicacion() {
         let patterns = initialize_patterns().unwrap();
-        let sample = "99-00-00-0004-0   ALAMO FRESNO PERSONA FICTICIA DE ALEJANDRA\n";
+        let sample = "00-16-96-0007-9   NAVARRO DE LA ROSA MARIA ALEJANDRA\n";
         let mut emp = Employee::new();
         emp.set_values(sample, &[], None, &patterns);
 
-        assert_eq!(emp.nombre.as_deref(), Some("ALAMO FRESNO PERSONA FICTICIA DE ALEJANDRA"));
+        assert_eq!(emp.nombre.as_deref(), Some("NAVARRO DE LA ROSA MARIA ALEJANDRA"));
         assert_eq!(emp.clave_ubicacion, None);
     }
 
@@ -978,45 +978,45 @@ mod tests {
     #[test]
     fn test_rfc_generico_se_conserva_pero_no_se_confunde_con_nombre() {
         let patterns = initialize_patterns().unwrap();
-        let sample = "99-00-00-0003-0   QUEBRADA PINAR PERSONA   XAXX-010101-000\n";
+        let sample = "00-12-93-0008-3   OROZCO PALMA ROBERTO   XAXX-010101-000\n";
         let mut emp = Employee::new();
         emp.set_values(sample, &[], None, &patterns);
 
-        assert_eq!(emp.nombre.as_deref(), Some("QUEBRADA PINAR PERSONA"));
+        assert_eq!(emp.nombre.as_deref(), Some("OROZCO PALMA ROBERTO"));
         assert_eq!(emp.rfc.as_deref(), Some("XAXX010101000"));
     }
 
     #[test]
     fn test_parse_employee_pensionado_pcv() {
         let patterns = initialize_patterns().unwrap();
-        // Caso exacto de la cédula de septiembre: TRIGAL MANGLE PERSONA
-        let sample = "99-00-00-0012-0  P/CV  TRIGAL MANGLE PERSONA    XEXX010101HNEXXXK0\n";
+        // Caso ficticio de pensionado P/CV
+        let sample = "00-80-60-0009-7  P/CV  BECERRA TAMEZ GUILLERMO    BETG600315HCLCML01\n";
         let mut emp = Employee::new();
         emp.set_values(sample, &[], None, &patterns);
 
-        assert_eq!(emp.no_seguro_social.as_deref(), Some("99000000120"));
-        assert_eq!(emp.nombre.as_deref(), Some("TRIGAL MANGLE PERSONA"));
+        assert_eq!(emp.no_seguro_social.as_deref(), Some("00806000097"));
+        assert_eq!(emp.nombre.as_deref(), Some("BECERRA TAMEZ GUILLERMO"));
         assert_eq!(emp.pensionado.as_deref(), Some("P/CV"));
-        assert_eq!(emp.curp.as_deref(), Some("XEXX010101HNEXXXK0"));
+        assert_eq!(emp.curp.as_deref(), Some("BETG600315HCLCML01"));
     }
 
     #[test]
-    fn test_parse_employee_pensionado_lazarin_and_marin() {
+    fn test_parse_employee_pensionado_largo_y_corto() {
         let patterns = initialize_patterns().unwrap();
-        // Casos adicionales de la cédula: LAZARIN ALONZO y MARIN LOPEZ
-        let s1 = "99-00-00-0011-0  P/CV  BRISA NOGAL PERSONA FICTICIA DE    XEXX010101HNEXXXO4\n";
+        // Casos ficticios adicionales de pensionados P/CV
+        let s1 = "00-83-63-0010-3  P/CV  ESPINOZA COTA RAMON MANUEL    EICR630410HCLSTM00\n";
         let mut emp1 = Employee::new();
         emp1.set_values(s1, &[], None, &patterns);
-        assert_eq!(emp1.nombre.as_deref(), Some("BRISA NOGAL PERSONA FICTICIA DE"));
+        assert_eq!(emp1.nombre.as_deref(), Some("ESPINOZA COTA RAMON MANUEL"));
         assert_eq!(emp1.pensionado.as_deref(), Some("P/CV"));
-        assert_eq!(emp1.curp.as_deref(), Some("XEXX010101HNEXXXO4"));
+        assert_eq!(emp1.curp.as_deref(), Some("EICR630410HCLSTM00"));
 
-        let s2 = "99-00-00-0013-0  P/CV  ROBLE YUNQUE PERSONA    XEXX010101HNEXXXP5\n";
+        let s2 = "00-85-65-0011-1  P/CV  ARREOLA MEDINA ANDRES    AEMA650822HCLRDN09\n";
         let mut emp2 = Employee::new();
         emp2.set_values(s2, &[], None, &patterns);
-        assert_eq!(emp2.nombre.as_deref(), Some("ROBLE YUNQUE PERSONA"));
+        assert_eq!(emp2.nombre.as_deref(), Some("ARREOLA MEDINA ANDRES"));
         assert_eq!(emp2.pensionado.as_deref(), Some("P/CV"));
-        assert_eq!(emp2.curp.as_deref(), Some("XEXX010101HNEXXXP5"));
+        assert_eq!(emp2.curp.as_deref(), Some("AEMA650822HCLRDN09"));
     }
 
     #[test]
@@ -1032,19 +1032,19 @@ mod tests {
     #[test]
     fn test_parse_multiple_obras_in_header() {
         let patterns = initialize_patterns().unwrap();
-        // Caso exacto de la imagen: HIEDRA GRANITO PERSONA FICTICIA con 3 obras vinculadas
-        let s = "99-00-00-0019-0  HIEDRA GRANITO PERSONA FICTICIA  C9000004-15 C9000005-7 C9000006-9\n";
+        // Caso ficticio con 3 obras vinculadas en el encabezado
+        let s = "00-01-81-0012-3  SANTOS CARDENAS MIGUEL ANGEL  C0000101-15 C0000102-7 C0000103-9\n";
         let mut emp = Employee::new();
         emp.set_values(s, &[], None, &patterns);
 
-        assert_eq!(emp.no_seguro_social.as_deref(), Some("99000000190"));
-        assert_eq!(emp.nombre.as_deref(), Some("HIEDRA GRANITO PERSONA FICTICIA"));
+        assert_eq!(emp.no_seguro_social.as_deref(), Some("00018100123"));
+        assert_eq!(emp.nombre.as_deref(), Some("SANTOS CARDENAS MIGUEL ANGEL"));
         assert_eq!(emp.registro_obras.len(), 3);
-        assert_eq!(emp.registro_obras[0].registro_obra, "C9000004");
+        assert_eq!(emp.registro_obras[0].registro_obra, "C0000101");
         assert_eq!(emp.registro_obras[0].dias_registro_obra, 15);
-        assert_eq!(emp.registro_obras[1].registro_obra, "C9000005");
+        assert_eq!(emp.registro_obras[1].registro_obra, "C0000102");
         assert_eq!(emp.registro_obras[1].dias_registro_obra, 7);
-        assert_eq!(emp.registro_obras[2].registro_obra, "C9000006");
+        assert_eq!(emp.registro_obras[2].registro_obra, "C0000103");
         assert_eq!(emp.registro_obras[2].dias_registro_obra, 9);
 
         let rows = emp.to_list();
@@ -1054,35 +1054,34 @@ mod tests {
     #[test]
     fn test_parse_multiple_obras_folio_registro_de_obra() {
         let patterns = initialize_patterns().unwrap();
-        // Caso exacto de la imagen del usuario:
-        // GRANITO ARENAL PERSONA FICTICIA con 2 registros de obra: C9000007 (14 días) y C9000008 (17 días)
-        let s = "99-00-00-0016-0  GRANITO ARENAL PERSONA FICTICIA  AAAA-900101-\n\
+        // Caso ficticio con 2 registros de obra: C0000105 (14 días) y C0000106 (17 días)
+        let s = "00-06-80-0013-2  VILLALOBOS TAPIA OMAR  AAAA-900101-\n\
                  31 205.00 0 0 0 608.50 0.00 0.00 44.49 15.89 66.73 23.83 482.27 111.21 39.72 63.55 1,376.75 79.44 1,456.19\n\
-                 Folio de Registro de Obra: C9000007 DĂ-as 14\n\
-                 Folio de Registro de Obra: C9000008 DĂ-as 17\n";
+                 Folio de Registro de Obra: C0000105 DĂ-as 14\n\
+                 Folio de Registro de Obra: C0000106 DĂ-as 17\n";
         let cleaned = crate::cedulas::pdf_extractor::clean_text(s, &patterns);
         let mut emp = Employee::new();
         emp.set_values(&cleaned, &[], None, &patterns);
 
-        assert_eq!(emp.no_seguro_social.as_deref(), Some("99000000160"));
-        assert_eq!(emp.nombre.as_deref(), Some("GRANITO ARENAL PERSONA FICTICIA"));
+        assert_eq!(emp.no_seguro_social.as_deref(), Some("00068000132"));
+        assert_eq!(emp.nombre.as_deref(), Some("VILLALOBOS TAPIA OMAR"));
         assert_eq!(emp.registro_obras.len(), 2);
-        assert_eq!(emp.registro_obras[0].registro_obra, "C9000007");
+        assert_eq!(emp.registro_obras[0].registro_obra, "C0000105");
         assert_eq!(emp.registro_obras[0].dias_registro_obra, 14);
-        assert_eq!(emp.registro_obras[1].registro_obra, "C9000008");
+        assert_eq!(emp.registro_obras[1].registro_obra, "C0000106");
         assert_eq!(emp.registro_obras[1].dias_registro_obra, 17);
     }
     #[test]
     fn test_parse_obras_con_dos_puntos_pegados() {
         let patterns = initialize_patterns().unwrap();
-        // Caso real (cédula AGOSTO 2022, SAUCE ENEBRO PERSONA): el extractor nativo pega el
-        // ":" de la fila anterior junto al folio, en todas sus variantes.
-        let s = "99-00-00-0006-0  SAUCE ENEBRO PERSONA  XAXX-010101-000\n\
+        // Caso ficticio: el extractor nativo pega el ":" de la fila anterior junto al folio,
+        // en todas sus variantes.
+        let s = "00-08-82-0014-2  CORRALES PONCE EDGAR  XAXX-010101-000\n\
                  31 181.00 0 0 0 608.50 0.00 0.00 39.28 14.03 58.92 21.04 425.80 98.19 35.07 56.11 1,286.80 70.14 1,356.94\n\
-                 Folio de Registro de Obra: C9000004 DĂ-as 15\n\
-                 Folio de Registro de Obra: C9000005 :DĂ-as 7\n\
-                 Folio de Registro de Obra: C9000006:DĂ-as 9\n\
-                 Folio de Registro de Obra: C0640944 : dias 2\n";
+                 Folio de Registro de Obra: C0000101 DĂ-as 15\n\
+                 Folio de Registro de Obra: C0000102 :DĂ-as 7\n\
+                 Folio de Registro de Obra: C0000103:DĂ-as 9\n\
+                 Folio de Registro de Obra: C0000104 : dias 2\n";
         let cleaned = crate::cedulas::pdf_extractor::clean_text(s, &patterns);
         let mut emp = Employee::new();
         emp.set_values(&cleaned, &[], None, &patterns);
@@ -1094,7 +1093,7 @@ mod tests {
             .collect();
         assert_eq!(
             obras,
-            vec![("C9000004", 15), ("C9000005", 7), ("C9000006", 9), ("C0640944", 2)],
+            vec![("C0000101", 15), ("C0000102", 7), ("C0000103", 9), ("C0000104", 2)],
             "texto limpio: {cleaned}"
         );
     }

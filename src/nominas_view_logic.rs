@@ -1697,14 +1697,14 @@ mod tests {
 
     #[test]
     fn test_build_rfc_curp_sin_duplicar() {
-        assert_eq!(build_rfc_curp("", "jifa981012mclmnl01"), "jifa981012mclmnl01");
+        assert_eq!(build_rfc_curp("", "nara961020mclvrr01"), "nara961020mclvrr01");
         assert_eq!(
-            build_rfc_curp("XEXX010101A12", "XEXX010101HNEXXXN3"),
-            "XEXX010101A12\nXEXX010101HNEXXXN3"
+            build_rfc_curp("NARA961020A12", "NARA961020MCLVRR01"),
+            "NARA961020A12\nNARA961020MCLVRR01"
         );
         assert_eq!(
-            build_rfc_curp("XEXX010101HNEXXXN3", "XEXX010101HNEXXXN3"),
-            "XEXX010101HNEXXXN3"
+            build_rfc_curp("NARA961020MCLVRR01", "NARA961020MCLVRR01"),
+            "NARA961020MCLVRR01"
         );
         assert_eq!(build_rfc_curp("", ""), "SIN RFC/CURP");
     }
@@ -1723,10 +1723,10 @@ mod tests {
             id_nomina: Uuid::now_v7(),
             id_empleado: emp,
             nombre_trabajador: nombre.into(),
-            nss: "99000000000".into(),
+            nss: "00199900218".into(),
             rfc: String::new(),
-            curp: "XEXX010101HNEXXXG6".into(),
-            registro_patronal: "Z9900002100".into(),
+            curp: "PRUE990101HTSRCS09".into(),
+            registro_patronal: "A0000102102".into(),
             periodo_str: periodo.into(),
             anio_periodo: anio,
             mes_periodo: mes.into(),
@@ -1818,28 +1818,28 @@ st.all_rows = filas;
     fn test_filtro_busqueda_por_campo() {
         let e = Uuid::now_v7();
         let filas = vec![
-            fila(e, "ALAMO FRESNO PERSONA FUENTE", "ABRIL / 2026", 2026, 30.0, 30.0),
-            fila(Uuid::now_v7(), "QUEBRADA PINAR PERSONA", "MAYO / 2026", 2026, 15.0, 15.0),
+            fila(e, "NAVARRO DE LA ROSA", "ABRIL / 2026", 2026, 30.0, 30.0),
+            fila(Uuid::now_v7(), "OROZCO PALMA ROBERTO", "MAYO / 2026", 2026, 15.0, 15.0),
         ];
         let mut st = estado_con(filas);
-        st.search_query = "jimenez".into();
+        st.search_query = "navarro".into();
         apply_nominas_filtering(&mut st);
         assert_eq!(st.filtered_rows.len(), 1);
 
 // La búsqueda también alcanza CURP y NSS: se da un CURP distinto por fila
     // para que el acierto sea atribuible a un solo trabajador.
     let mut st = estado_con(vec![
-        fila(e, "JIMENEZ", "ABRIL / 2026", 2026, 30.0, 30.0),
+        fila(e, "NAVARRO", "ABRIL / 2026", 2026, 30.0, 30.0),
         fila(Uuid::now_v7(), "OTRO", "MAYO / 2026", 2026, 15.0, 15.0),
     ]);
     if let Some(f) = st.all_rows.get_mut(1) {
-        f.curp = "OTRO991008HTSRCS09".into();
+        f.curp = "OTRO990101HTSRCS09".into();
         f.nss = "99999999999".into();
     }
-    st.search_query = "ceal991008".into();
+    st.search_query = "prue990101".into();
     apply_nominas_filtering(&mut st);
     assert_eq!(st.filtered_rows.len(), 1);
-    assert_eq!(st.filtered_rows[0].nombre_trabajador, "JIMENEZ");
+    assert_eq!(st.filtered_rows[0].nombre_trabajador, "NAVARRO");
 }
 
     #[test]

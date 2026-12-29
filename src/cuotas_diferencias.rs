@@ -3,13 +3,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
 
 use chrono::{Datelike, NaiveDate};
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 
-use crate::cedulas::pdf_extractor::extract_with_layout_bytes;
+use crate::cedulas::pdf_extractor::{TextoExtraido, extraer_en_lote};
+#[cfg(test)]
+use crate::cedulas::pdf_extractor::extraer_en_lote_con_lector;
 use crate::db::prorrateo::decimal_desde_f64;
+use crate::ocr::{AvanceOcr, ErrorOcr};
+#[cfg(test)]
+use crate::ocr::LecturaOcr;
+
+/// Exceso máximo aceptable de la base pagada según Guarderías sobre la base omitida.
+pub const TOLERANCIA_BASE_PAGADA: Decimal = Decimal::from_parts(1000, 0, 0, false, 2);
+
+fn r2(v: Decimal) -> Decimal {
+    v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+}
 
 /// Importes de una rama (IMSS, RCV o INFONAVIT) tomados de la columna «DIFERENCIAS».
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +56,9 @@ pub struct CuotaMes {
     pub rcv: Rama,
     pub infonavit: Rama,
     pub guarderias: Decimal,
+    /// Se leyó con OCR: el SUA no imprime un total que permita comprobar guarderías.
+    #[serde(default)]
+    pub escaneado: bool,
 }
 
 impl CuotaMes {
@@ -63,6 +80,9 @@ impl CuotaMes {
 pub struct Lectura {
     pub meses: Vec<CuotaMes>,
     pub omitidos: Vec<(String, String)>,
+    /// Cantidad de archivos válidos que se leyeron desde un escaneo (OCR).
+    #[serde(default)]
+    pub escaneados: usize,
 }
 
 /// Suma total de cuotas de diferencias en todas sus ramas.
@@ -258,7 +278,14 @@ fn verificar_cuadre(nombre: &str, rama: &Rama, impreso: Option<Decimal>) -> Resu
 }
 
 /// Lee un PDF «RESUMEN DE DIFERENCIAS» a partir de su texto ya extraído con MuPDF.
+#[cfg(test)]
 pub fn leer_resumen(texto: &str, archivo: &str) -> Result<CuotaMes, String> {
+    leer_resumen_exigiendo_totales(texto, archivo, false)
+}
+
+/// Con `exigir_totales` (documentos leídos con OCR) una sección con importes pero sin su total legible es
+/// un error: no habría con qué comprobar lo leído.
+fn leer_resumen_exigiendo_totales(texto: &str, archivo: &str, exigir_totales: bool) -> Result<CuotaMes, String> {
     let texto_norm = normalizar_etiqueta(texto);
     if !texto_norm.contains("RESUMENDEDIFERENCIAS") {
         return Err(format!(
@@ -364,6 +391,17 @@ pub fn leer_resumen(texto: &str, archivo: &str) -> Result<CuotaMes, String> {
         ));
     }
 
+    if exigir_totales {
+        for (nombre, rama, total) in
+            [("IMSS", &imss, total_imss), ("RCV", &rcv, total_rcv), ("INFONAVIT", &infonavit, total_infonavit)]
+        {
+            if rama.tiene_importe() && total.is_none() {
+                return Err(format!(
+                    "Es un escaneo y no se alcanzó a leer el total de {nombre}; sin él no se pueden comprobar los importes."
+                ));
+            }
+        }
+    }
     verificar_cuadre("IMSS", &imss, total_imss)?;
     verificar_cuadre("RCV (cuenta individual)", &rcv, total_rcv)?;
     verificar_cuadre("INFONAVIT", &infonavit, total_infonavit.map(|t| t - multas_infonavit))?;
@@ -379,6 +417,7 @@ pub fn leer_resumen(texto: &str, archivo: &str) -> Result<CuotaMes, String> {
         rcv,
         infonavit,
         guarderias,
+        escaneado: false,
     })
 }
 
@@ -394,8 +433,39 @@ fn nombre_visible(ruta: &Path) -> String {
 /// - Si los datos son idénticos se omite el duplicado con motivo «repetido».
 /// - Si difieren, se conserva el de fecha de proceso más reciente (en empate, el primero).
 pub fn leer_archivos(rutas: &[PathBuf]) -> Lectura {
+    let cancelar = AtomicBool::new(false);
+    leer_archivos_con(rutas, &|_| {}, &cancelar)
+}
+
+/// Lee varios archivos PDF reportando avance de OCR/descarga y respetando `cancelar`.
+pub fn leer_archivos_con(
+    rutas: &[PathBuf],
+    avance: &dyn Fn(AvanceOcr),
+    cancelar: &AtomicBool,
+) -> Lectura {
+    let error_lector_lote: Mutex<Option<ErrorOcr>> = Mutex::new(None);
+    leer_archivos_interno(rutas, &|bytes| extraer_en_lote(bytes, avance, cancelar, &error_lector_lote))
+}
+
+#[cfg(test)]
+pub(crate) fn leer_archivos_con_lector(
+    rutas: &[PathBuf],
+    lector: &dyn Fn(&[u8], &[usize], &dyn Fn(AvanceOcr), &AtomicBool) -> Result<LecturaOcr, ErrorOcr>,
+    cancelar: &AtomicBool,
+) -> Lectura {
+    let error_lector_lote: Mutex<Option<ErrorOcr>> = Mutex::new(None);
+    leer_archivos_interno(rutas, &|bytes| {
+        extraer_en_lote_con_lector(bytes, lector, &|_| {}, cancelar, &error_lector_lote)
+    })
+}
+
+fn leer_archivos_interno(
+    rutas: &[PathBuf],
+    extractor: &dyn Fn(&[u8]) -> Result<TextoExtraido, String>,
+) -> Lectura {
     let mut por_mes: BTreeMap<(i32, u32), CuotaMes> = BTreeMap::new();
     let mut omitidos: Vec<(String, String)> = Vec::new();
+    let mut escaneados: usize = 0;
 
     for ruta in rutas {
         let etiqueta = nombre_visible(ruta);
@@ -406,20 +476,31 @@ pub fn leer_archivos(rutas: &[PathBuf]) -> Lectura {
                 continue;
             }
         };
-        let texto = match extract_with_layout_bytes(&bytes) {
+        let extraido = match extractor(&bytes) {
             Ok(t) => t,
             Err(e) => {
                 omitidos.push((etiqueta, format!("No se pudo extraer texto del PDF: {e}")));
                 continue;
             }
         };
-        let cuota = match leer_resumen(&texto, &etiqueta) {
+        let uso_ocr = extraido.paginas_ocr > 0;
+        if let Some(motivo) = extraido.error_ocr {
+            if !uso_ocr {
+                omitidos.push((etiqueta, motivo));
+                continue;
+            }
+        }
+        let mut cuota = match leer_resumen_exigiendo_totales(&extraido.texto, &etiqueta, uso_ocr) {
             Ok(c) => c,
             Err(motivo) => {
                 omitidos.push((etiqueta, motivo));
                 continue;
             }
         };
+        cuota.escaneado = uso_ocr;
+        if uso_ocr {
+            escaneados += 1;
+        }
 
         let clave = (cuota.anio, cuota.mes);
         if let Some(previo) = por_mes.get(&clave) {
@@ -463,6 +544,7 @@ pub fn leer_archivos(rutas: &[PathBuf]) -> Lectura {
     Lectura {
         meses: por_mes.into_values().collect(),
         omitidos,
+        escaneados,
     }
 }
 
@@ -616,6 +698,18 @@ pub fn avisos(
         }
     }
 
+    let escaneados: Vec<String> = meses
+        .iter()
+        .filter(|m| m.escaneado)
+        .map(|m| format!("{} {:04} (guarderías {:.2})", nombre_mes_corto(m.mes), m.anio, m.guarderias))
+        .collect();
+    if !escaneados.is_empty() {
+        salida.push(format!(
+            "Leídos de un escaneo; compara guarderías con el documento: {}.",
+            escaneados.join(", ")
+        ));
+    }
+
     if hay_infonavit {
         salida.push(
             "Hay importes de INFONAVIT en los archivos; el formato CORP-02 no los incluye."
@@ -626,17 +720,20 @@ pub fn avisos(
     if let Some(omitida) = base_omitida {
         if meses_con_guarderias > 0 {
             let tot = totales(meses);
-            let omitida_dec = decimal_desde_f64(omitida);
-            let dif = (tot.base_guarderias - omitida_dec).abs();
-            let tolerancia = Decimal::from(meses_con_guarderias as i64);
-            if dif > tolerancia {
+            let pagada = r2(tot.base_guarderias);
+            let omitida_dec = r2(decimal_desde_f64(omitida));
+            let dif = pagada - omitida_dec;
+            if dif < Decimal::ZERO {
+                let faltan = -dif;
                 salida.push(format!(
-                    "La base estimada por Guarderías (${:.2}) difiere en ${:.2} de la base omitida \
-                     (${:.2}); tolerancia: ${:.2} ($1.00 por cada mes con Guarderías).",
-                    tot.base_guarderias.round_dp(2),
-                    dif.round_dp(2),
-                    omitida_dec.round_dp(2),
-                    tolerancia
+                    "La base pagada según Guarderías (${pagada:.2}) es menor que la base omitida \
+                     (${omitida_dec:.2}): faltan ${faltan:.2}. Nunca debe ser menor; corrige los \
+                     movimientos y vuelve a generar las diferencias en el SUA."
+                ));
+            } else if dif > TOLERANCIA_BASE_PAGADA {
+                salida.push(format!(
+                    "La base pagada según Guarderías (${pagada:.2}) supera por ${dif:.2} a la base \
+                     omitida (${omitida_dec:.2}); lo aceptable es hasta ${TOLERANCIA_BASE_PAGADA:.2}."
                 ));
             }
         }
@@ -719,6 +816,27 @@ Para abono en cuenta del INFONAVIT
         assert!(leer_resumen(&descuadrado, "mal.pdf").is_err());
     }
 
+#[test]
+    fn escaneado_exige_totales_y_pide_comparar_guarderias() {
+        let sin_total = texto_sintetico_abril().replace("1,100.00                       0.00                      111.50", "");
+        let sin_total: String = sin_total
+            .lines()
+            .filter(|l| !(normalizar_etiqueta(l) == "TOTAL" && l.contains("1,211.50")))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert!(leer_resumen(&sin_total, "digital.pdf").is_ok());
+        let error = leer_resumen_exigiendo_totales(&sin_total, "escaneo.pdf", true).unwrap_err();
+        assert!(error.contains("total de IMSS"), "{error}");
+
+        let mut mes = leer_resumen_exigiendo_totales(texto_sintetico_abril(), "escaneo.pdf", true).unwrap();
+        let avisa = |m: &CuotaMes| {
+            avisos(std::slice::from_ref(m), "", "", None, None).iter().any(|a| a.contains("guarderías 7.00"))
+        };
+        assert!(!avisa(&mes));
+        mes.escaneado = true;
+        assert!(avisa(&mes));
+    }
+
     #[test]
     fn avisos_detecta_rfc_registro_periodo_infonavit_y_base() {
         let m1 = CuotaMes {
@@ -740,6 +858,7 @@ Para abono en cuenta del INFONAVIT
                 recargos: Decimal::ZERO,
             },
             guarderias: d("10.00"), // base = 1000.00
+            escaneado: false,
         };
         let m_rcv_bim = CuotaMes {
             anio: 2025,
@@ -763,7 +882,7 @@ Para abono en cuenta del INFONAVIT
             "ABC010101AB1",
             "A0000000101",
             periodo,
-            Some(995.0),
+            Some(989.99),
         );
         assert!(lista.iter().any(|a| a.contains("RFC")));
         assert!(lista.iter().any(|a| a.contains("registro patronal") && a.contains("B0000000999")));
@@ -772,6 +891,47 @@ Para abono en cuenta del INFONAVIT
         assert!(lista.iter().any(|a| a.contains("sin archivo") && a.contains("jul 2025")));
         assert!(lista.iter().any(|a| a.contains("INFONAVIT")));
         assert!(lista.iter().any(|a| a.contains("Guarderías")));
+    }
+
+    #[test]
+    fn avisos_tolerancia_base_pagada_en_limites() {
+        let m = CuotaMes {
+            anio: 2026,
+            mes: 5,
+            rfc: "ABC010101AB1".into(),
+            registro: "A0000000101".into(),
+            guarderias: d("10.00"), // base pagada = 1000.00
+            ..Default::default()
+        };
+
+        // -0.01: avisa que es menor
+        let menos = avisos(std::slice::from_ref(&m), "ABC010101AB1", "A0000000101", None, Some(1000.01));
+        assert_eq!(
+            menos,
+            vec![
+                "La base pagada según Guarderías ($1000.00) es menor que la base omitida ($1000.01): \
+                 faltan $0.01. Nunca debe ser menor; corrige los movimientos y vuelve a generar las \
+                 diferencias en el SUA."
+            ]
+        );
+
+        // 0.00: sin aviso
+        let igual = avisos(std::slice::from_ref(&m), "ABC010101AB1", "A0000000101", None, Some(1000.00));
+        assert!(igual.is_empty());
+
+        // +10.00: sin aviso
+        let limite = avisos(std::slice::from_ref(&m), "ABC010101AB1", "A0000000101", None, Some(990.00));
+        assert!(limite.is_empty());
+
+        // +10.01: avisa que supera lo aceptable
+        let exceso = avisos(&[m], "ABC010101AB1", "A0000000101", None, Some(989.99));
+        assert_eq!(
+            exceso,
+            vec![
+                "La base pagada según Guarderías ($1000.00) supera por $10.01 a la base omitida \
+                 ($989.99); lo aceptable es hasta $10.00."
+            ]
+        );
     }
 
     #[test]
@@ -816,5 +976,49 @@ Para abono en cuenta del INFONAVIT
             assert_eq!(tot.rcv.recargos, d(rcv_esp.2), "{carpeta} RCV recargos");
             assert_eq!(tot.gran_total, d(gran_esp), "{carpeta} gran total");
         }
+    }
+
+    #[test]
+    fn leer_archivos_digital_no_arranca_ocr_y_falta_lector_omite_escaneado() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let digital = tmp.path().join("digital.pdf");
+        let escaneado = tmp.path().join("escaneado.pdf");
+        std::fs::write(
+            &digital,
+            crate::cedulas::pdf_extractor::construir_pdf_prueba(
+                None,
+                Some("Documento digital sin resumen de diferencias"),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &escaneado,
+            crate::cedulas::pdf_extractor::construir_pdf_prueba(
+                Some(mupdf::Rect::new(0.0, 0.0, 595.0, 842.0)),
+                None,
+            ),
+        )
+        .unwrap();
+
+        let llamadas = AtomicUsize::new(0);
+        let cancelar = AtomicBool::new(false);
+        let lector = |_pdf: &[u8], _p: &[usize], _av: &dyn Fn(AvanceOcr), _c: &AtomicBool| {
+            llamadas.fetch_add(1, Ordering::Relaxed);
+            Err(ErrorOcr::FaltaInstalar)
+        };
+
+        let lec_dig = leer_archivos_con_lector(std::slice::from_ref(&digital), &lector, &cancelar);
+        assert_eq!(llamadas.load(Ordering::Relaxed), 0);
+        assert_eq!(lec_dig.omitidos.len(), 1);
+
+        let lec_mix = leer_archivos_con_lector(&[digital, escaneado], &lector, &cancelar);
+        assert_eq!(llamadas.load(Ordering::Relaxed), 1);
+        assert_eq!(lec_mix.omitidos.len(), 2);
+        assert!(lec_mix
+            .omitidos
+            .iter()
+            .any(|(_, mot)| mot.contains("no está instalado")));
     }
 }

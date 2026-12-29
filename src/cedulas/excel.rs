@@ -1180,37 +1180,37 @@ mod tests {
     fn test_make_cedula_sheet_name_exact_examples() {
         let mut existing = HashSet::new();
 
-        // User example 1: clientea_A36_77458_10_3
+        // Ejemplo 1: alborada_A00_00102_10_2
         let name1 = make_cedula_sheet_name(
-            Some("CLIENTEA DE MEXICO SA DE CV"),
-            Some("A36_77458_10_3"),
+            Some("ALBORADA DE MEXICO SA DE CV"),
+            Some("A00_00102_10_2"),
             &mut existing,
         );
-        assert_eq!(name1, "clientea_A36_77458_10_3");
+        assert_eq!(name1, "alborada_A00_00102_10_2");
 
-        // User example 2: clienteb_A36-77252-10-3
+        // Ejemplo 2: bruma_A00-00104-10-4
         let name2 = make_cedula_sheet_name(
-            Some("CLIENTEB INDUSTRIES"),
-            Some("A36-77252-10-3"),
+            Some("BRUMA INDUSTRIES"),
+            Some("A00-00104-10-4"),
             &mut existing,
         );
-        assert_eq!(name2, "clienteb_A36-77252-10-3");
+        assert_eq!(name2, "bruma_A00-00104-10-4");
 
-        // User example 3: clientea_A36_77459_10_7
+        // Ejemplo 3: alborada_A00_00103_10_3
         let name3 = make_cedula_sheet_name(
-            Some("CLIENTEA DE MEXICO SA DE CV"),
-            Some("A36_77459_10_7"),
+            Some("ALBORADA DE MEXICO SA DE CV"),
+            Some("A00_00103_10_3"),
             &mut existing,
         );
-        assert_eq!(name3, "clientea_A36_77459_10_7");
+        assert_eq!(name3, "alborada_A00_00103_10_3");
 
         // Collision handling
         let name4 = make_cedula_sheet_name(
-            Some("CLIENTEA DE MEXICO SA DE CV"),
-            Some("A36_77458_10_3"),
+            Some("ALBORADA DE MEXICO SA DE CV"),
+            Some("A00_00102_10_2"),
             &mut existing,
         );
-        assert_eq!(name4, "clientea_A36_77458_10_3_2");
+        assert_eq!(name4, "alborada_A00_00102_10_2_2");
     }
 
     #[test]
@@ -1225,20 +1225,20 @@ mod tests {
     #[test]
     fn test_create_excel_multi_business() {
         let mut biz1 = Business::new();
-        biz1.razon_social = Some("CLIENTEA DE MEXICO SA DE CV".to_string());
-        biz1.registro_patronal = Some("A36_77458_10_3".to_string());
+        biz1.razon_social = Some("ALBORADA DE MEXICO SA DE CV".to_string());
+        biz1.registro_patronal = Some("A00_00102_10_2".to_string());
 
         let mut biz2 = Business::new();
-        biz2.razon_social = Some("CLIENTEB INDUSTRIES".to_string());
-        biz2.registro_patronal = Some("A36-77252-10-3".to_string());
+        biz2.razon_social = Some("BRUMA INDUSTRIES".to_string());
+        biz2.registro_patronal = Some("A00-00104-10-4".to_string());
 
         let temp_dir = std::env::temp_dir();
         let test_path = temp_dir.join("test_cedulas_multi.xlsx");
 
         let mut excel = Excel::new(&test_path.to_string_lossy());
         let sheets = vec![
-            ("clientea_A36_77458_10_3".to_string(), biz1),
-            ("clienteb_A36-77252-10-3".to_string(), biz2),
+            ("alborada_A00_00102_10_2".to_string(), biz1),
+            ("bruma_A00-00104-10-4".to_string(), biz2),
         ];
 
         let res = excel.create_excel_multi(&sheets, "spanish");

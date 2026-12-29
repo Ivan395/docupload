@@ -25,6 +25,10 @@ pub enum CampoAdvertencia {
     Rfc,
     Curp,
     Nombre,
+    /// Duda de lectura detectada tras ejecutar OCR sobre un PDF escaneado.
+    DatoEscaneado,
+    /// Renglón de una cédula digital incompleto o que no cuadra: los importes pueden estar recorridos.
+    ImportesPorRevisar,
 }
 
 impl CampoAdvertencia {
@@ -37,6 +41,8 @@ impl CampoAdvertencia {
             CampoAdvertencia::Rfc => "RFC",
             CampoAdvertencia::Curp => "CURP",
             CampoAdvertencia::Nombre => "Nombre",
+            CampoAdvertencia::DatoEscaneado => "Dato de un escaneo",
+            CampoAdvertencia::ImportesPorRevisar => "Importes por revisar",
         }
     }
 
@@ -69,6 +75,9 @@ impl CampoAdvertencia {
                 } else {
                     Ok(n)
                 }
+            }
+            CampoAdvertencia::DatoEscaneado | CampoAdvertencia::ImportesPorRevisar => {
+                Err("Los importes de la cédula no se editan aquí; decide si conservas o quitas el archivo.".to_string())
             }
         }
     }
@@ -614,6 +623,73 @@ pub fn advertencia_patron(
     }
 }
 
+/// Advertencia originada en la comprobación de datos leídos con OCR.
+///
+/// Nunca sugiere un valor. Los datos de identidad se pueden corregir mirando el escaneo (`clave` ubica al
+/// trabajador); los importes, fechas y días no: ahí solo se decide si el archivo se carga.
+pub fn advertencia_ocr(
+    archivo: &str,
+    clave: Option<ClaveTrabajador>,
+    trabajador: &str,
+    campo_leido: &str,
+    valor_leido: &str,
+    motivo: &str,
+) -> AdvertenciaCarga {
+    let corregible = match (campo_leido, &clave) {
+        ("NSS", Some(_)) => Some(CampoAdvertencia::Nss),
+        ("RFC", Some(_)) => Some(CampoAdvertencia::Rfc),
+        ("CURP", Some(_)) => Some(CampoAdvertencia::Curp),
+        ("Nombre", Some(_)) => Some(CampoAdvertencia::Nombre),
+        ("RFC del patrón", _) => Some(CampoAdvertencia::RfcPatron),
+        ("Registro Patronal", _) => Some(CampoAdvertencia::RegistroPatronal),
+        ("Razón social", _) => Some(CampoAdvertencia::RazonSocial),
+        _ => None,
+    };
+    let trabajador = match corregible {
+        Some(c) if c.es_del_patron() => None,
+        Some(_) => clave,
+        None => Some(ClaveTrabajador { nombre: format!("{trabajador} · {campo_leido}"), ..Default::default() }),
+    };
+    AdvertenciaCarga {
+        id: 0,
+        campo: corregible.unwrap_or(CampoAdvertencia::DatoEscaneado),
+        trabajador,
+        archivos: BTreeSet::from([archivo.to_string()]),
+        encontrado: valor_leido.to_string(),
+        sugerido: None,
+        origen_sugerido: String::new(),
+        mensaje: format!("Leído de un escaneo: compáralo con el documento. {motivo}"),
+        grave: false,
+        solo_decidir_archivo: corregible.is_none(),
+    }
+}
+
+/// Advertencia de un renglón de una cédula digital que no se pudo leer completo o no cuadra.
+pub fn advertencia_importes(archivo: &str, trabajador: &str, campo: &str, valor: &str, motivo: &str) -> AdvertenciaCarga {
+    AdvertenciaCarga {
+        campo: CampoAdvertencia::ImportesPorRevisar,
+        mensaje: format!("Compara este renglón con el documento. {motivo}"),
+        ..advertencia_ocr(archivo, None, trabajador, campo, valor, motivo)
+    }
+}
+
+/// Agrega las dudas del OCR sin repetir un dato que ya tiene advertencia: une los motivos.
+pub fn agregar_dudas_ocr(advertencias: &mut Vec<AdvertenciaCarga>, dudas: impl Iterator<Item = AdvertenciaCarga>) {
+    for duda in dudas {
+        let previa = advertencias.iter_mut().find(|a| {
+            a.campo == duda.campo && a.trabajador == duda.trabajador && !a.archivos.is_disjoint(&duda.archivos)
+        });
+        match previa {
+            Some(previa) => {
+                if !previa.mensaje.contains(&duda.mensaje) {
+                    previa.mensaje = format!("{} {}", previa.mensaje, duda.mensaje);
+                }
+            }
+            None => advertencias.push(duda),
+        }
+    }
+}
+
 /// Ordena (patrón y graves primero) y numera las advertencias.
 pub fn numerar(mut advs: Vec<AdvertenciaCarga>) -> Vec<AdvertenciaCarga> {
     advs.sort_by(|a, b| {
@@ -779,7 +855,41 @@ mod tests {
 
     // NSS válidos (dígito verificador correcto)
     const NSS_A: &str = "12345678903";
-    const NSS_B: &str = "99000000140";
+    const NSS_B: &str = "00998400014";
+
+/// Un NSS mal leído del escaneo se corrige a mano y llega al renglón; un importe solo se acepta o no.
+    #[test]
+    fn dudas_ocr_se_corrigen_o_solo_deciden_el_archivo() {
+        use crate::cedulas::{business::Business, employees::Employee};
+        let clave = ClaveTrabajador::nueva(Some("12345678901"), Some("PRUEBA UNO"), None, None);
+        let mut advs = Vec::new();
+        agregar_dudas_ocr(
+            &mut advs,
+            [
+                advertencia_ocr("a.pdf", Some(clave.clone()), "PRUEBA UNO", "NSS", "12345678901", "Dígito incorrecto."),
+                advertencia_ocr("a.pdf", Some(clave.clone()), "PRUEBA UNO", "NSS", "12345678901", "Confianza baja."),
+                advertencia_ocr("a.pdf", Some(clave), "PRUEBA UNO", "Subtotal", "10.00", "No cuadra."),
+            ]
+            .into_iter(),
+        );
+        let advs = numerar(advs);
+        assert_eq!(advs.len(), 2, "las dos dudas del mismo NSS se unen");
+        let nss = advs.iter().find(|a| a.campo == CampoAdvertencia::Nss).unwrap();
+        assert!(!nss.solo_decidir_archivo && nss.mensaje.contains("Confianza baja"));
+        assert!(advs.iter().any(|a| a.campo == CampoAdvertencia::DatoEscaneado && a.solo_decidir_archivo));
+
+        let mut cedula = Business::new();
+        cedula.employees.push(Employee {
+            no_seguro_social: Some("12345678901".into()),
+            nombre: Some("PRUEBA UNO".into()),
+            file_name: Some("a.pdf".into()),
+            ..Default::default()
+        });
+        let mut cedulas = vec![cedula];
+        let acciones = HashMap::from([(nss.id, AccionAdvertencia::Corregir("12345678903".into()))]);
+        aplicar_a_cedulas(&mut cedulas, &advs, &acciones, &BTreeSet::from(["a.pdf".to_string()]), &["a.pdf".to_string()]);
+        assert_eq!(cedulas[0].employees[0].no_seguro_social.as_deref(), Some("12345678903"));
+    }
 
     #[test]
     fn nss_valido_de_prueba() {

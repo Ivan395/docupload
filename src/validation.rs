@@ -1112,20 +1112,20 @@ mod tests {
         assert!(is_generic_sat_identifier("XAXX 010101 000"));
         assert!(is_generic_sat_identifier("XEXX010101HNEXXXA4"));
 
-        // RFC/CURP reales: sí identifican a una persona
-        assert!(!is_generic_sat_identifier("XEXX010101HNEXXXN3"));
-        assert!(!is_generic_sat_identifier("XEXX010101HNEXXXI8"));
-        assert!(!is_generic_sat_identifier("XXX010101000"));
+        // RFC/CURP válidos de ejemplo: sí identifican a una persona
+        assert!(!is_generic_sat_identifier("NARA961020MCLVRR01"));
+        assert!(!is_generic_sat_identifier("SEVC850214MDFRGL09"));
+        assert!(!is_generic_sat_identifier("ALB200315K7A"));
         assert!(!is_generic_sat_identifier(""));
     }
 
     #[test]
     fn test_valid_rfc_moral() {
-        let r = validate_rfc("XXX010101000", Some("MORAL")).unwrap();
+        let r = validate_rfc("ALB200315K7A", Some("MORAL")).unwrap();
         assert!(r.is_moral);
-        assert_eq!(r.birth_yy, "21");
-        assert_eq!(r.birth_mm, "10");
-        assert_eq!(r.birth_dd, "07");
+        assert_eq!(r.birth_yy, "20");
+        assert_eq!(r.birth_mm, "03");
+        assert_eq!(r.birth_dd, "15");
     }
 
     #[test]
@@ -1152,19 +1152,19 @@ mod tests {
 
     #[test]
     fn test_nss_validation() {
-        // NSS válido: 34-91-72-0149-2
-        let nss = validate_nss("34917201492").unwrap();
-        assert_eq!(nss.subdelegacion, "34");
+        // NSS válido ficticio: 01-91-72-0001-4 (subdelegación 01 porque validate_nss rechaza 00)
+        let nss = validate_nss("01917200014").unwrap();
+        assert_eq!(nss.subdelegacion, "01");
         assert_eq!(nss.anio_afiliacion, "91");
         assert_eq!(nss.anio_nacimiento, "72");
-        assert_eq!(nss.consecutivo, "0149");
-        assert_eq!(nss.check_digit, '2');
+        assert_eq!(nss.consecutivo, "0001");
+        assert_eq!(nss.check_digit, '4');
 
         // Dígito verificador incorrecto debe fallar
-        assert!(validate_nss("34917201499").is_err());
+        assert!(validate_nss("01917200019").is_err());
 
         // Longitud distinta de 11 debe fallar
-        assert!(validate_nss("349172014").is_err());
+        assert!(validate_nss("019172000").is_err());
     }
 
     #[test]
@@ -1188,12 +1188,12 @@ mod tests {
         // Coherentes:
         let rfc = "PEGJ800101XYZ";
         let curp = "PEGJ800101HDFRRN01";
-        // NSS nacido en 1980: 34-98-80-0149-?
-        // Digits: 3, 4, 9, 8, 8, 0, 0, 1, 4, 9
+        // NSS nacido en 1980 (subdelegación 01 porque validate_nss rechaza 00): 01-98-80-0001-?
+        // Digits: 0, 1, 9, 8, 8, 0, 0, 0, 0, 1
         // Mults:  1, 2, 1, 2, 1, 2, 1, 2, 1, 2
-        // Prods:  3*1=3, 4*2=8, 9*1=9, 8*2=16(7), 8*1=8, 0, 0, 1*2=2, 4*1=4, 9*2=18(9)
-        // Sum: 3+8+9+7+8+0+0+2+4+9 = 50 -> check = 0
-        let nss = "34988001490";
+        // Prods:  0, 2, 9, 16(7), 8, 0, 0, 0, 0, 2
+        // Sum: 0+2+9+7+8+0+0+0+0+2 = 28 -> check = 2
+        let nss = "01988000012";
         assert!(validate_nss(nss).is_ok());
 
         assert!(cross_validate_rfc_curp(rfc, curp).is_ok());
@@ -1201,8 +1201,8 @@ mod tests {
         assert!(cross_validate_nss_rfc(nss, rfc).is_ok());
 
         // Incoherencia: NSS con año 75 vs CURP con año 80
-        // 34-98-75-0149-? -> 3*1=3, 4*2=8, 9*1=9, 8*2=16(7), 7*1=7, 5*2=10(1), 0, 1*2=2, 4*1=4, 9*2=18(9) = 50 -> check 0
-        let nss_invalido = "34987501490";
+        // 01-98-75-0001-? -> 0, 2, 9, 16(7), 7, 10(1), 0, 0, 0, 2 = 28 -> check = 2
+        let nss_invalido = "01987500012";
         assert!(cross_validate_nss_curp(nss_invalido, curp).is_err());
         assert!(cross_validate_nss_rfc(nss_invalido, rfc).is_err());
 

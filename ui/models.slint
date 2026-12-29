@@ -61,6 +61,42 @@ export struct MovimientoFila {
     incluido: bool,
 }
 
+// Fila de documento en la pestaña «Información complementaria» del modal «Escritos».
+export struct EscritoDocumentoFila {
+    nombre: string,
+    estado_idx: int,
+    es_critico: bool,
+    aviso: string,
+}
+
+// Fila de plazo calculado en el modal «Fechas y plazos».
+export struct PlazoFilaUi {
+    titulo: string,
+    regla: string,
+    fundamento: string,
+    desde: string,
+    vence: string,
+    cumplido: string,
+    estado_texto: string,
+    estado_color: string,
+    nota: string,
+}
+
+// Fila de obra y registro SIROC en el modal «Fechas y plazos».
+export struct PlazoObraSirocUi {
+    id_obra: string,
+    numero: string,
+    fecha_inicio: string,
+    fecha_fin: string,
+    fecha_registro: string,
+    vence: string,
+    estado_texto: string,
+    estado_color: string,
+    aviso: string,
+    aviso_posterior_fin: string,
+    error: string,
+}
+
 // Persona de la revisión sin movimientos generados (editable desde «Movimientos ASC/DESC»).
 export struct MovimientoSinPersona {
     nss: string,
@@ -1355,6 +1391,8 @@ export global AppData {
     in-out property <int> cedulas_view_warning_count: 0;
     in-out property <string> cedulas_view_status_banner_text: "Sin archivos en memoria temporal";
     in-out property <bool> cedulas_view_is_processing: false;
+    in-out property <bool> cedulas_view_ocr_activo: false;
+    in-out property <bool> cedulas_ocr_descargando: false;
     in-out property <float> cedulas_view_progress_fraction: 0.0;
     in-out property <string> cedulas_view_progress_text: "";
     in-out property <float> progress_percentage: 0.0;
@@ -1912,6 +1950,8 @@ export global AppData {
     in-out property <string> papel_trabajo_otras_percepciones_str: "$0.00";
     in-out property <string> papel_trabajo_aviso_sdi_propio: "";
     in-out property <[string]> papel_trabajo_avisos: [];
+    in-out property <bool> papel_trabajo_incluir_ioq: false;
+    in-out property <[string]> papel_trabajo_avisos_ioq: [];
 
     // Modal «Cuotas y CORP-02» (cuotas de diferencias, formato CORP-02 y escrito Word)
     in-out property <bool> corp02_mostrar: false;
@@ -1925,6 +1965,10 @@ export global AppData {
     in-out property <[string]> corp02_avisos: [];
     in-out property <[string]> corp02_omitidos: [];
     in-out property <bool> corp02_omitidos_expandidos: false;
+    in-out property <bool> corp02_leyendo_pdfs: false;
+    in-out property <bool> corp02_ocr_descargando: false;
+    in-out property <string> corp02_progreso_texto: "";
+    in-out property <float> corp02_progreso_fraccion: -1.0;
     in-out property <string> corp02_razon_social: "";
     in-out property <string> corp02_folio: "";
     in-out property <string> corp02_registro: "";
@@ -2013,6 +2057,29 @@ export global AppData {
     in-out property <string> corp01_prima: "";
     in-out property <string> corp01_lugar: "";
     in-out property <string> corp01_fecha: "";
+    in-out property <bool> corp01_tiene_membrete: false;
+    in-out property <bool> corp01_usar_membrete: true;
+
+    // Modal de la CORP-03 (solicitud de prórroga)
+    in-out property <bool> corp03_mostrar: false;
+    in-out property <string> corp03_subtitulo: "";
+    in-out property <[string]> corp03_avisos: [];
+    in-out property <string> corp03_razon_social: "";
+    in-out property <string> corp03_registro: "";
+    in-out property <string> corp03_rfc: "";
+    in-out property <string> corp03_folio: "";
+    in-out property <string> corp03_domicilio: "";
+    in-out property <string> corp03_representante: "";
+    in-out property <string> corp03_telefono: "";
+    in-out property <string> corp03_correo: "";
+    in-out property <string> corp03_motivo: "";
+    in-out property <string> corp03_lugar: "";
+    in-out property <string> corp03_fecha: "";
+
+    // Modal del Excel de seguimiento de obras
+    in-out property <bool> seguimiento_mostrar: false;
+    in-out property <string> seguimiento_archivo: "";
+    in-out property <[string]> seguimiento_resumen: [];
 
     // Modal «Documentos» (por revisión y por cliente)
     in-out property <bool> doc_mostrar: false;
@@ -2045,6 +2112,7 @@ export global AppData {
     in-out property <bool> mov_ajustar: true;
     in-out property <string> mov_base_objetivo_str: "$0.00";
     in-out property <string> mov_base_resultante_str: "$0.00";
+    in-out property <string> mov_base_sua_str: "$0.00";
     in-out property <string> mov_diferencia_str: "$0.00";
     in-out property <bool> mov_cuadra: true;
     in-out property <int> mov_asc_count: 0;
@@ -2060,6 +2128,43 @@ export global AppData {
     in-out property <string> mov_editar_sdi_propio: "";
     in-out property <bool> mov_confirmar_guardar: false;
     in-out property <string> mov_confirmar_mensaje: "";
+    in-out property <bool> mov_tiene_membrete: false;
+    in-out property <bool> mov_usar_membrete: true;
+
+    // Modal «Escritos» (Información complementaria y Retomar corrección no validada)
+    in-out property <bool> escritos_mostrar: false;
+    in-out property <int> escritos_tab: 0; // 0 = Información complementaria, 1 = Retomar corrección
+    in-out property <string> escritos_subtitulo: "";
+    in-out property <string> escritos_razon_social: "";
+    in-out property <string> escritos_registro: "";
+    in-out property <string> escritos_folio: "";
+    in-out property <string> escritos_subdelegacion: "";
+    in-out property <string> escritos_domicilio: "";
+    in-out property <[EscritoDocumentoFila]> escritos_documentos: [];
+    in-out property <string> escritos_otro_doc: "";
+    in-out property <int> escritos_otro_estado: 0;
+    in-out property <string> escritos_retomar_oficio: "";
+    in-out property <string> escritos_retomar_fecha: "";
+    in-out property <string> escritos_retomar_notificacion: "";
+    in-out property <string> escritos_retomar_importe: "";
+    in-out property <string> escritos_retomar_plazo: "";
+    in-out property <bool> escritos_tiene_membrete: false;
+    in-out property <bool> escritos_usar_membrete: true;
+
+    // Modal «Fechas y plazos»
+    in-out property <bool> plazos_mostrar: false;
+    in-out property <string> plazos_subtitulo: "";
+    in-out property <bool> plazos_solo_lectura: false;
+    in-out property <string> plazos_dueno_nombre: "";
+    in-out property <string> plazos_notif_invitacion: "";
+    in-out property <string> plazos_notif_complementaria: "";
+    in-out property <string> plazos_entrega_complementaria: "";
+    in-out property <string> plazos_notif_diferencias: "";
+    in-out property <string> plazos_notif_no_validacion: "";
+    in-out property <string> plazos_entrega_retomar: "";
+    in-out property <[PlazoFilaUi]> plazos_filas: [];
+    in-out property <[PlazoObraSirocUi]> plazos_obras: [];
+    in-out property <[string]> plazos_avisos: [];
 
     // Modal global de Error de Sistema / Guardado Atómico (PostgreSQL + rustfs)
     // Errores del formulario/modal abierto (solo hay uno abierto a la vez).
@@ -2251,6 +2356,8 @@ export global AppLogic {
     callback carga_adv_accion_masiva(accion: int);
     callback carga_adv_confirmar(modo: int);
     callback carga_adv_cancelar();
+    // Cancelación de lectura OCR / descarga del lector de escaneados
+    callback cancelar_ocr_cedulas();
     // Posibles empleados duplicados
     callback duplicados_abrir(id_cliente: string);
     callback duplicados_cerrar();
@@ -2604,6 +2711,14 @@ callback recargar_cedulas_view();
     callback corp02_exportar_excel();
     callback corp02_exportar_word();
     callback corp02_usar_contacto_en_todos();
+    callback corp02_cancelar_lectura();
+
+    // Callbacks del modal «Escritos»
+    callback escritos_abrir();
+    callback escritos_cerrar();
+    callback escritos_cambiar_estado(int, int);
+    callback escritos_exportar();
+    callback escritos_calcular_plazo();
 
     // Callbacks del modal «Solicitud CORP-01»
     callback corp01_abrir(string);
@@ -2612,7 +2727,20 @@ callback recargar_cedulas_view();
     callback corp01_usar_contacto_en_todos();
     callback corp01_refrescar_avisos();
     callback corp01_generar_vista_previa();
+    callback corp01_exportar_word();
     callback corp01_guardar_pdf();
+    callback corp03_abrir(string);
+    callback corp03_cerrar();
+    callback corp03_guardar_pdf();
+    callback plazos_abrir(string);
+    callback plazos_cerrar();
+    callback plazos_guardar();
+    callback plazos_siroc_editado(string, string);
+    callback seguimiento_abrir();
+    callback seguimiento_cerrar();
+    callback seguimiento_elegir_archivo();
+    callback seguimiento_quitar_archivo();
+    callback seguimiento_generar();
 
     // Callbacks del modal «Documentos»
     callback documentos_abrir(string);
@@ -2642,6 +2770,8 @@ callback recargar_cedulas_view();
     callback movimientos_editar_cerrar();
     callback movimientos_editar_guardar();
     callback movimientos_guardar_archivos();
+    callback movimientos_exportar_escrito();
+    callback movimientos_exportar_saiia();
     callback movimientos_confirmar_guardar_si();
     callback movimientos_confirmar_guardar_no();
 

@@ -6221,40 +6221,40 @@ mod tests {
 
     #[test]
     fn rfc_vacio_no_deja_linea_en_blanco_antes_de_curp() {
-        // Caso ALAMO FRESNO PERSONA FICTICIA DE ALEJANDRA: solo CURP
+        // Caso NAVARRO DE LA ROSA MARIA ALEJANDRA: solo CURP
         assert_eq!(
-            build_rfc_curp_label("", "jifa981012mclmnl01"),
-            "jifa981012mclmnl01"
+            build_rfc_curp_label("", "nara961020mclvrr01"),
+            "nara961020mclvrr01"
         );
     }
 
     #[test]
     fn rfc_nulo_tratado_como_vacio() {
         assert_eq!(
-            build_rfc_curp_label("   ", "jifa981012mclmnl01"),
-            "jifa981012mclmnl01"
+            build_rfc_curp_label("   ", "nara961020mclvrr01"),
+            "nara961020mclvrr01"
         );
     }
 
     #[test]
     fn rfc_y_curp_se_unen_en_dos_lineas() {
         assert_eq!(
-            build_rfc_curp_label("XEXX010101A12", "XEXX010101HNEXXXN3"),
-            "XEXX010101A12\nXEXX010101HNEXXXN3"
+            build_rfc_curp_label("NARA961020A12", "NARA961020MCLVRR01"),
+            "NARA961020A12\nNARA961020MCLVRR01"
         );
     }
 
     #[test]
     fn rfc_igual_a_curp_no_se_duplica() {
         assert_eq!(
-            build_rfc_curp_label("XEXX010101HNEXXXN3", "XEXX010101HNEXXXN3"),
-            "XEXX010101HNEXXXN3"
+            build_rfc_curp_label("NARA961020MCLVRR01", "NARA961020MCLVRR01"),
+            "NARA961020MCLVRR01"
         );
     }
 
     #[test]
     fn solo_rfc() {
-        assert_eq!(build_rfc_curp_label("XEXX010101A12", ""), "XEXX010101A12");
+        assert_eq!(build_rfc_curp_label("NARA961020A12", ""), "NARA961020A12");
     }
 
     #[test]
@@ -6305,7 +6305,7 @@ mod tests {
         use chrono::NaiveDate;
         use crate::db::reporte_liquidaciones::calculate_max_dias_obra_for_employee;
 
-        // Obra: C9000013
+        // Obra: C0000111
         // Fecha Inicio: 02/09/2024
         // Fecha Fin: 30/09/2024
         // Dias Cedula: 30
@@ -6334,7 +6334,7 @@ mod tests {
         use chrono::NaiveDate;
         use crate::db::reporte_liquidaciones::calculate_max_dias_obra_for_employee;
 
-        // Obra: C9000009
+        // Obra: C0000107
         // Fecha Inicio: 18/03/2024
         // Fecha Fin: 15/05/2024
         let f_ini = NaiveDate::from_ymd_opt(2024, 3, 18);
@@ -6468,60 +6468,60 @@ mod tests {
         use uuid::Uuid;
         use crate::db::reporte_liquidaciones::{ObraOptionDb, ReporteLiquidacionRowDb};
 
-        let id_c0896231 = Uuid::now_v7();
-        let id_c0896232 = Uuid::now_v7();
-        let id_c0909820 = Uuid::now_v7();
-        let id_c0944829 = Uuid::now_v7();
-        let id_c0971944 = Uuid::now_v7();
+        let id_c0000107 = Uuid::now_v7();
+        let id_c0000108 = Uuid::now_v7();
+        let id_c0000109 = Uuid::now_v7();
+        let id_c0000110 = Uuid::now_v7();
+        let id_c0000111 = Uuid::now_v7();
 
         let obras = vec![
             ObraOptionDb {
-                id: id_c0896231,
-                numero: "C9000009".into(),
+                id: id_c0000107,
+                numero: "C0000107".into(),
                 tipo_obra: "".into(),
                 fecha_inicio: None,
                 fecha_fin: None,
-                label: "C9000009".into(),
+                label: "C0000107".into(),
                 creado_usuario: true, // Creado por usuario, 0 filas -> debe conservarse
                 monto: 0.0,
             },
             ObraOptionDb {
-                id: id_c0896232,
-                numero: "C9000010".into(),
+                id: id_c0000108,
+                numero: "C0000108".into(),
                 tipo_obra: "".into(),
                 fecha_inicio: None,
                 fecha_fin: None,
-                label: "C9000010".into(),
+                label: "C0000108".into(),
                 creado_usuario: false, // Creado por cédula, tiene filas -> debe conservarse
                 monto: 0.0,
             },
             ObraOptionDb {
-                id: id_c0909820,
-                numero: "C9000011".into(),
+                id: id_c0000109,
+                numero: "C0000109".into(),
                 tipo_obra: "".into(),
                 fecha_inicio: None,
                 fecha_fin: None,
-                label: "C9000011".into(),
+                label: "C0000109".into(),
                 creado_usuario: false, // Creado por cédula, 0 filas -> DEBE ELIMINARSE DE FILTROS
                 monto: 0.0,
             },
             ObraOptionDb {
-                id: id_c0944829,
-                numero: "C9000012".into(),
+                id: id_c0000110,
+                numero: "C0000110".into(),
                 tipo_obra: "".into(),
                 fecha_inicio: None,
                 fecha_fin: None,
-                label: "C9000012".into(),
+                label: "C0000110".into(),
                 creado_usuario: false, // Creado por cédula, tiene filas -> debe conservarse
                 monto: 0.0,
             },
             ObraOptionDb {
-                id: id_c0971944,
-                numero: "C9000013".into(),
+                id: id_c0000111,
+                numero: "C0000111".into(),
                 tipo_obra: "".into(),
                 fecha_inicio: None,
                 fecha_fin: None,
-                label: "C9000013".into(),
+                label: "C0000111".into(),
                 creado_usuario: true, // Creado por usuario, 0 filas -> debe conservarse
                 monto: 0.0,
             },
@@ -6593,10 +6593,10 @@ mod tests {
             }
         };
 
-        // Filas asociadas solo a C9000010 y C9000012
+        // Filas asociadas solo a C0000108 y C0000110
         let rows = vec![
-            make_dummy_row(id_c0896232, "C9000010"),
-            make_dummy_row(id_c0944829, "C9000012"),
+            make_dummy_row(id_c0000108, "C0000108"),
+            make_dummy_row(id_c0000110, "C0000110"),
         ];
 
         let mut state = ReporteSessionState {
@@ -6607,15 +6607,15 @@ mod tests {
 
         apply_reporte_filtering(&mut state);
 
-        // Se deben conservar 4 obras: C9000009 (user), C9000010 (en tabla), C9000012 (en tabla), C9000013 (user)
+        // Se deben conservar 4 obras: C0000107 (user), C0000108 (en tabla), C0000110 (en tabla), C0000111 (user)
         assert_eq!(state.obras_options.len(), 4);
-        assert!(state.obras_options.iter().any(|o| o.numero == "C9000009"));
-        assert!(state.obras_options.iter().any(|o| o.numero == "C9000010"));
-        assert!(state.obras_options.iter().any(|o| o.numero == "C9000012"));
-        assert!(state.obras_options.iter().any(|o| o.numero == "C9000013"));
+        assert!(state.obras_options.iter().any(|o| o.numero == "C0000107"));
+        assert!(state.obras_options.iter().any(|o| o.numero == "C0000108"));
+        assert!(state.obras_options.iter().any(|o| o.numero == "C0000110"));
+        assert!(state.obras_options.iter().any(|o| o.numero == "C0000111"));
 
-        // C9000011 no fue creada por usuario y no tiene filas, debe haber sido eliminada
-        assert!(!state.obras_options.iter().any(|o| o.numero == "C9000011"));
+        // C0000109 no fue creada por usuario y no tiene filas, debe haber sido eliminada
+        assert!(!state.obras_options.iter().any(|o| o.numero == "C0000109"));
     }
 
     #[test]
@@ -6913,12 +6913,12 @@ mod tests {
             id_liquidacion: Uuid::now_v7(),
             id_revision: Uuid::now_v7(),
             id_empleado: Uuid::now_v7(),
-            nombre_trabajador: "LADERA DUNA PERSONA FICTICIA".to_string(),
-            rfc: "XAXX010101000".to_string(),
-            curp: "XEXX010101HNEXXXT9".to_string(),
-            nss: "99000000170".to_string(),
+            nombre_trabajador: "PEÑA RANGEL JORGE DANIEL".to_string(),
+            rfc: "PERJ920618HH2".to_string(),
+            curp: "PERJ920618HNLXNR03".to_string(),
+            nss: "00109200170".to_string(),
             pensionado: String::new(),
-            registro_patronal: "Z9900000100".to_string(),
+            registro_patronal: "A0000105105".to_string(),
             mes_periodo: "OCTUBRE".to_string(),
             mes_periodo_int: 10,
             anio_periodo: 2024,
@@ -7005,31 +7005,31 @@ mod tests {
 
         let obra1 = crate::db::reporte_liquidaciones::ObraOptionDb {
             id: obra1_id,
-            numero: "C9000014".to_string(),
+            numero: "C0000112".to_string(),
             tipo_obra: "CONSTRUCCION".to_string(),
             fecha_inicio: chrono::NaiveDate::from_ymd_opt(2024, 10, 14),
             fecha_fin: chrono::NaiveDate::from_ymd_opt(2024, 11, 15),
-            label: "C9000014 - CONSTRUCCION".to_string(),
+            label: "C0000112 - CONSTRUCCION".to_string(),
             creado_usuario: true,
             monto: 350114.0,
         };
         let obra2 = crate::db::reporte_liquidaciones::ObraOptionDb {
             id: obra2_id,
-            numero: "C9000015".to_string(),
+            numero: "C0000113".to_string(),
             tipo_obra: "REGISTRO DE OBRA CÉDULA".to_string(),
             fecha_inicio: chrono::NaiveDate::from_ymd_opt(2024, 10, 1),
             fecha_fin: chrono::NaiveDate::from_ymd_opt(2024, 11, 30),
-            label: "C9000015 - REGISTRO DE OBRA CÉDULA".to_string(),
+            label: "C0000113 - REGISTRO DE OBRA CÉDULA".to_string(),
             creado_usuario: false,
             monto: 0.0,
         };
         let obra3 = crate::db::reporte_liquidaciones::ObraOptionDb {
             id: obra3_id,
-            numero: "C9000016".to_string(),
+            numero: "C0000114".to_string(),
             tipo_obra: "REGISTRO DE OBRA CÉDULA".to_string(),
             fecha_inicio: chrono::NaiveDate::from_ymd_opt(2024, 10, 1),
             fecha_fin: chrono::NaiveDate::from_ymd_opt(2024, 12, 31),
-            label: "C9000016 - REGISTRO DE OBRA CÉDULA".to_string(),
+            label: "C0000114 - REGISTRO DE OBRA CÉDULA".to_string(),
             creado_usuario: false,
             monto: 0.0,
         };
@@ -7043,20 +7043,20 @@ mod tests {
             id_liquidacion: Uuid::now_v7(),
             id_revision: Uuid::now_v7(),
             id_empleado: Uuid::now_v7(),
-            nombre_trabajador: "HIEDRA GRANITO PERSONA FICTICIA".to_string(),
-            rfc: "XAXX010101000".to_string(),
-            curp: "XEXX010101HNEXXXD3".to_string(),
-            nss: "99000000190".to_string(),
+            nombre_trabajador: "SANTOS CARDENAS MIGUEL ANGEL".to_string(),
+            rfc: "SACM810409CH1".to_string(),
+            curp: "SACM810409HNLNRG08".to_string(),
+            nss: "00018100123".to_string(),
             pensionado: String::new(),
-            registro_patronal: "Z9900000100".to_string(),
+            registro_patronal: "A0000105105".to_string(),
             mes_periodo: "OCTUBRE".to_string(),
             mes_periodo_int: 10,
             anio_periodo: 2024,
             periodo_str: "OCTUBRE / 2024".to_string(),
             dias_cedula: 31,
             id_registro_obra: Some(obra1_id),
-            obra_numero: "C9000014".to_string(),
-            obra_label: "C9000014 - CONSTRUCCION".to_string(),
+            obra_numero: "C0000112".to_string(),
+            obra_label: "C0000112 - CONSTRUCCION".to_string(),
             dias_obra: 18,
             obra_creado_usuario: true,
             clave: String::new(),
@@ -7104,8 +7104,8 @@ mod tests {
         let mut row2 = row1.clone();
         row2.id_reporte_liq = row2_id;
         row2.id_registro_obra = Some(obra2_id);
-        row2.obra_numero = "C9000015".to_string();
-        row2.obra_label = "C9000015 - REGISTRO DE OBRA CÉDULA".to_string();
+        row2.obra_numero = "C0000113".to_string();
+        row2.obra_label = "C0000113 - REGISTRO DE OBRA CÉDULA".to_string();
         row2.dias_obra = 13;
         row2.obra_creado_usuario = false;
         row2.subtotal = 672.94;
@@ -7153,9 +7153,9 @@ mod tests {
         }
 
         assert_eq!(preselected_count, 2, "Deben preseleccionarse exactamente las 2 obras vinculadas");
-        assert!(is_obra1_selected, "C9000014 debe estar seleccionada");
-        assert!(is_obra2_selected, "C9000015 debe estar seleccionada");
-        assert!(!is_obra3_selected, "C9000016 NO debe estar seleccionada");
+        assert!(is_obra1_selected, "C0000112 debe estar seleccionada");
+        assert!(is_obra2_selected, "C0000113 debe estar seleccionada");
+        assert!(!is_obra3_selected, "C0000114 NO debe estar seleccionada");
     }
 
     #[test]

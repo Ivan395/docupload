@@ -10,3 +10,12 @@ rustfs_config.json
 # Archivos de conexión por analista (contienen contraseñas)
 conexion_docu*.json
 cred-server-remote*.json
+
+# Documentos de trabajo (análisis, planes, reglas): solo en el equipo, nunca se suben
+/docs/
+/*.md
+/*.txt
+/*.doc
+/*.docx
+/*.odt
+/*.pdf

@@ -197,7 +197,7 @@ pub fn parse_fecha_flexible(s: &str) -> Option<NaiveDate> {
     }
     for formato in ["%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"] {
         if let Ok(f) = NaiveDate::parse_from_str(t, formato) {
-            return Some(f);
+            return Some(f).filter(|f| crate::db::revisiones::anio_posible(*f));
         }
     }
     // Serial de Excel (entero o decimal).

@@ -54,8 +54,8 @@ fn advertencias_falsas() -> (Vec<String>, Vec<adv::AdvertenciaCarga>) {
     let regs = vec![
         adv::RegistroTrabajador { archivo: "2024-01_cedula.pdf".into(), nss: Some("12345678901".into()), nombre: Some("JUAN PEREZ LOPEZ".into()), rfc: Some("PELJ800101AB1".into()), curp: None },
         adv::RegistroTrabajador { archivo: "2024-02_cedula.pdf".into(), nss: Some("12345678901".into()), nombre: Some("JUAN PEREZ LOPEZ".into()), rfc: Some("PELJ800101AB1".into()), curp: None },
-        adv::RegistroTrabajador { archivo: "2024-02_cedula.pdf".into(), nss: Some("99000000140".into()), nombre: Some("ANA RUIZ".into()), rfc: None, curp: None },
-        adv::RegistroTrabajador { archivo: "2024-03_cedula.pdf".into(), nss: Some("99000000140".into()), nombre: Some("ANA RUlZ 2".into()), rfc: None, curp: None },
+        adv::RegistroTrabajador { archivo: "2024-02_cedula.pdf".into(), nss: Some("00998400014".into()), nombre: Some("ANA RUIZ".into()), rfc: None, curp: None },
+        adv::RegistroTrabajador { archivo: "2024-03_cedula.pdf".into(), nss: Some("00998400014".into()), nombre: Some("ANA RUlZ 2".into()), rfc: None, curp: None },
     ];
     let mut v = adv::detectar_trabajadores(&regs, &adv::CatalogoEmpleados::default());
     v.push(adv::advertencia_patron(

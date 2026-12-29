@@ -59,6 +59,10 @@ pub fn set_global_pool(pool: Arc<DbPool>) {
         return;
     }
     GLOBAL_POOL.reemplazar_por(&pool);
+    // Recién abierta, la base siempre tiene una conexión libre: así el modo ya se conoce aunque luego se ocupen todas.
+    if let Ok(mut c) = GLOBAL_POOL.get() {
+        leer_modo_local(&mut c);
+    }
 }
 
 /// El asa global, solo si la base ya está abierta.
@@ -181,6 +185,11 @@ pub fn base_en_modo_local() -> bool {
     let Some(mut c) = GLOBAL_POOL.try_get() else {
         return MODO_LOCAL.load(Ordering::SeqCst);
     };
+    leer_modo_local(&mut c)
+}
+
+/// Lee el modo de la base con `c` y lo guarda como último valor conocido.
+fn leer_modo_local(c: &mut PooledClient) -> bool {
     let leido = c
         .query_one("SELECT valor FROM sync_estado WHERE clave = 'hidratacion'", &[])
         .ok()
