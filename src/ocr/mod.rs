@@ -107,7 +107,10 @@ impl AvanceOcr {
                 pagina,
                 total_paginas,
                 ..
-            } if *total_paginas > 0 => (*pagina as f32 / *total_paginas as f32).clamp(0.0, 1.0),
+            } if *total_paginas > 0 => {
+                // La página que se está leyendo todavía no cuenta como hecha.
+                (pagina.saturating_sub(1) as f32 / *total_paginas as f32).clamp(0.0, 1.0)
+            }
             _ => 0.0,
         }
     }
@@ -851,7 +854,7 @@ mod tests {
             procesador: "GPU".to_string(),
         };
         assert_eq!(pag.mensaje(), "Leyendo escaneado: página 2 de 6 (GPU)");
-        assert!((pag.fraccion() - (2.0 / 6.0)).abs() < 1e-4);
+        assert!((pag.fraccion() - (1.0 / 6.0)).abs() < 1e-4);
     }
 
     #[test]
