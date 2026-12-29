@@ -55,6 +55,10 @@ pub enum Error {
         "El llavero del sistema no está disponible y ahí se guarda la llave de este equipo. Instala o activa GNOME Keyring o KWallet, vuelve a iniciar sesión y abre DocuUpload; o deja tu archivo de conexión en la carpeta Descargas"
     )]
     SinLlavero,
+    #[error(
+        "La llave de los datos de este equipo no está en el llavero del sistema. Desbloquea el llavero y pulsa Reintentar; o deja tu archivo de conexión en la carpeta Descargas"
+    )]
+    SinLlave,
     #[error("{0}")]
     Otro(String),
 }

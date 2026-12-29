@@ -73,6 +73,8 @@ struct Corp01SessionState {
     lugar_propuesto: String,
     obras: Vec<ObraUbicacion>,
     trabajadores_auto: u32,
+    /// «Espontánea» como estaba al abrir la ventana (o en el último guardado desde ella).
+    espontanea_al_abrir: std::cell::Cell<Option<bool>>,
     fecha_solicitud: Option<NaiveDate>,
     despacho_contacto: DespachoContacto,
 }
@@ -96,6 +98,7 @@ struct DatosAperturaDb {
     c02_rev: Option<Corp02RevisionGuardada>,
     c01_reg: Option<Corp01RegistroGuardado>,
     c01_rev: Option<Corp01RevisionGuardada>,
+    espontanea: bool,
     despacho_guardado: Option<DespachoContacto>,
     otros_registros: Vec<Corp02RegistroGuardado>,
 }
@@ -128,6 +131,7 @@ fn armar_datos_iniciales(
     primera_obra_ubicacion: &str,
     trabajadores_auto: u32,
     hoy: NaiveDate,
+    espontanea: bool,
     c02_reg: Option<&Corp02RegistroGuardado>,
     c02_rev: Option<&Corp02RevisionGuardada>,
     c01_reg: Option<&Corp01RegistroGuardado>,
@@ -182,7 +186,6 @@ fn armar_datos_iniciales(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| lugar_por_defecto(&catalogo.subdelegacion, &catalogo.entidad_registro));
 
-    let espontanea = c02_rev.map(|g| g.espontanea).unwrap_or(true);
     let fecha_oficio = if espontanea {
         None
     } else {
@@ -470,7 +473,7 @@ fn recordar_en(
     st: &Corp01SessionState,
     datos: &DatosCorp01,
     hoy: NaiveDate,
-) {
+) -> crate::corp02_view_logic::CambioEspontanea {
     let mut despacho_efectivo = match corp02_datos::leer_despacho_contacto(client) {
         Ok(Some(c)) => c.recortado(),
         Ok(None) => DespachoContacto::default(),
@@ -522,15 +525,30 @@ fn recordar_en(
         }
     }
 
+    let mut cambio_espontanea = crate::corp02_view_logic::CambioEspontanea::Ninguno;
     if let Some(rev) = st.id_revision {
+        let (espontanea, movida) = crate::corp02_view_logic::espontanea_por_guardar(client, rev, &st.espontanea_al_abrir, datos.espontanea);
         let centro = crate::corp02_view_logic::domicilio_si_difiere(&datos.centro, &st.centro_propuesto);
-        if let Err(e) = corp02_datos::guardar_revision_compartida_corp01(
+        match corp02_datos::guardar_revision_compartida_corp01(
             client,
             rev,
             &centro,
-            datos.espontanea,
+            espontanea,
         ) {
-            log::warn!("CORP-01: no se pudo recordar datos compartidos de la revisión: {e}");
+            Ok(escrito) => {
+                cambio_espontanea = crate::corp02_view_logic::cerrar_cambio_espontanea(
+                    client,
+                    &st.espontanea_al_abrir,
+                    st.id_registro_patronal,
+                    rev,
+                    escrito,
+                    movida,
+                    datos.espontanea,
+                );
+            }
+            Err(e) => {
+                log::warn!("CORP-01: no se pudo recordar datos compartidos de la revisión: {e}");
+            }
         }
         let rev_c01 = Corp01RevisionGuardada {
             folio: datos.folio.trim().to_string(),
@@ -550,15 +568,16 @@ fn recordar_en(
             log::warn!("CORP-01: no se pudo recordar datos CORP-01 de la revisión: {e}");
         }
     }
+    cambio_espontanea
 }
 
-fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp01SessionState, datos: &DatosCorp01) {
-    let Some(pool) = pool else { return };
+fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp01SessionState, datos: &DatosCorp01) -> crate::corp02_view_logic::CambioEspontanea {
+    let Some(pool) = pool else { return crate::corp02_view_logic::CambioEspontanea::Ninguno };
     let Ok(mut client) = pool.get() else {
         log::warn!("CORP-01: sin conexión para recordar datos locales.");
-        return;
+        return crate::corp02_view_logic::CambioEspontanea::Ninguno;
     };
-    recordar_en(&mut client, st, datos, chrono::Local::now().date_naive());
+    recordar_en(&mut client, st, datos, chrono::Local::now().date_naive())
 }
 
 fn catalogo_completo(win: &MainWindow, datos: &DatosCorp01) -> bool {
@@ -786,6 +805,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 let c02_reg = id_registro_patronal
                     .and_then(|rp| corp02_datos::leer_registro(&mut client, rp).ok().flatten());
                 let c02_rev = corp02_datos::leer_revision(&mut client, id_rev).ok().flatten();
+                let espontanea = corp02_datos::leer_espontanea(&mut client, id_rev);
                 let c01_reg = id_registro_patronal
                     .and_then(|rp| corp02_datos::leer_corp01_registro(&mut client, rp).ok().flatten());
                 let c01_rev = corp02_datos::leer_corp01_revision(&mut client, id_rev).ok().flatten();
@@ -818,6 +838,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     c02_rev,
                     c01_reg,
                     c01_rev,
+                    espontanea,
                     despacho_guardado,
                     otros_registros,
                 })
@@ -840,6 +861,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         primera_ubi,
                         datos_db.trabajadores_auto,
                         hoy,
+                        datos_db.espontanea,
                         datos_db.c02_reg.as_ref(),
                         datos_db.c02_rev.as_ref(),
                         datos_db.c01_reg.as_ref(),
@@ -888,6 +910,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     st.lugar_propuesto = lugar_prop;
                     st.obras = datos_db.obras;
                     st.trabajadores_auto = datos_db.trabajadores_auto;
+                    st.espontanea_al_abrir.set(Some(datos_db.espontanea));
                     st.fecha_solicitud = datos_db.fecha_solicitud;
                     st.despacho_contacto = despacho_actual.clone();
 
@@ -925,9 +948,12 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
     let sess_close = session.clone();
     app_logic.on_corp01_cerrar(move || {
         let Some(win) = ui_weak_close.upgrade() else { return };
-        if let Ok(st) = sess_close.lock() {
-            recordar(&pool_close, &st, &leer_datos_de_ui(&win, &st));
-        }
+        let (cambio, id_rp) = if let Ok(st) = sess_close.lock() {
+            (recordar(&pool_close, &st, &leer_datos_de_ui(&win, &st)), st.id_registro_patronal)
+        } else {
+            (crate::corp02_view_logic::CambioEspontanea::Ninguno, None)
+        };
+        crate::corp02_view_logic::avisar_cambio_espontanea(&win, &pool_close, id_rp, cambio);
         form_errors::limpiar(&win);
         win.global::<AppData>().set_corp01_mostrar(false);
     });
@@ -1104,7 +1130,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
     let sess_save = session.clone();
     app_logic.on_corp01_guardar_pdf(move || {
         let Some(win) = ui_weak_save.upgrade() else { return };
-        let (datos, out_file) = {
+        let (datos, out_file, cambio_esp, id_rp) = {
             let Ok(st) = sess_save.lock() else { return };
             let datos = leer_datos_de_ui(&win, &st);
             let d = win.global::<AppData>();
@@ -1126,7 +1152,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 form_errors::mostrar_errores(&win, &errores);
                 return;
             }
-            recordar(&pool_save, &st, &datos);
+            let cambio_esp = recordar(&pool_save, &st, &datos);
             let fecha = chrono::Local::now().date_naive();
             let nombre = nombre_archivo_corp01(
                 &datos.folio,
@@ -1135,8 +1161,9 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 fecha,
             );
             let out_file = temporales::subdir("reportes").join(nombre);
-            (datos, out_file)
+            (datos, out_file, cambio_esp, st.id_registro_patronal)
         };
+        crate::corp02_view_logic::avisar_cambio_espontanea(&win, &pool_save, id_rp, cambio_esp);
 
         ejecutar_con_avance(
             &win,
@@ -1203,7 +1230,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
     let sess_word = session.clone();
     app_logic.on_corp01_exportar_word(move || {
         let Some(win) = ui_weak_word.upgrade() else { return };
-        let (escrito, avisos_escrito, out_file, usar_membrete, id_cliente) = {
+        let (escrito, avisos_escrito, out_file, usar_membrete, id_cliente, cambio_esp, id_rp) = {
             let Ok(st) = sess_word.lock() else { return };
             let datos = leer_datos_de_ui(&win, &st);
             let d = win.global::<AppData>();
@@ -1236,13 +1263,14 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 return;
             }
 
-            recordar(&pool_word, &st, &datos);
+            let cambio_esp = recordar(&pool_word, &st, &datos);
             let avisos_escrito = escrito.avisos();
             let nombre = corp01_escrito::nombre_archivo(&escrito.folio, &escrito.obras);
             let out_file = temporales::subdir("reportes").join(nombre);
             let usar_membrete = d.get_corp01_tiene_membrete() && d.get_corp01_usar_membrete();
-            (escrito, avisos_escrito, out_file, usar_membrete, st.id_cliente)
+            (escrito, avisos_escrito, out_file, usar_membrete, st.id_cliente, cambio_esp, st.id_registro_patronal)
         };
+        crate::corp02_view_logic::avisar_cambio_espontanea(&win, &pool_word, id_rp, cambio_esp);
 
         ejecutar_con_avance(
             &win,
@@ -1412,11 +1440,13 @@ mod tests {
             "",
             0,
             hoy,
+            false,
             None,
             None,
             None,
             None,
         );
+        assert!(!d.espontanea, "sin JSON debe mostrar lo compartido");
         assert_eq!(d.subdelegacion_fiscal, "SALTILLO");
         assert_eq!(d.lugar, "SALTILLO, COAHUILA");
         assert_eq!(d.actividad, "CONSTRUCCIÓN");
@@ -1442,6 +1472,7 @@ mod tests {
             "",
             0,
             hoy,
+            true,
             None,
             None,
             None,
@@ -1464,6 +1495,7 @@ mod tests {
             "",
             0,
             hoy,
+            true,
             None,
             None,
             None,
@@ -1483,6 +1515,7 @@ mod tests {
             "",
             0,
             hoy,
+            true,
             None,
             None,
             None,
@@ -1568,6 +1601,7 @@ mod tests {
             "CALLE OBRA 5 COL. SUR",
             2,
             hoy,
+            true,
             None,
             Some(&rev_previa),
             None,
@@ -1599,6 +1633,7 @@ mod tests {
             "CALLE OBRA NUEVA 88 COL. NORTE",
             2,
             hoy,
+            true,
             Some(&reg1),
             Some(&rev1),
             None,

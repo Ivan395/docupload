@@ -230,6 +230,7 @@ fn llenar_datos(w: &MainWindow) {
     a.set_selected_rp_subdelegacion("CIUDAD ACUÑA".into());
     a.set_revisiones_vigentes_count(3);
     a.set_revisiones_prorrogas_count(2);
+    a.set_revisiones_prorrogas_autorizadas(2);
 
     let revs = revisiones_falsas_con_fases();
     a.set_revisiones_list(ModelRc::new(VecModel::from(revs)));
@@ -1074,15 +1075,18 @@ fn escena_plazos_tramite(a: &AppData) {
         fecha_entrega_imss: Some(f(2026, 1, 15)),
         fecha_aprobacion_imss: Some(f(2026, 2, 10)),
         fecha_entrega_revision: Some(f(2026, 4, 15)),
-        pidio_prorroga: false,
+        pidio_prorroga: true,
         fecha_aprobacion_prorroga: None,
         espontanea: true,
     };
     let guardados = crate::plazos_tramite::PlazosGuardados {
         notificacion_invitacion: Some(f(2026, 1, 5)),
+        solicitud_prorroga: Some(f(2026, 3, 20)),
         notificacion_complementaria: Some(f(2026, 9, 7)),
         entrega_complementaria: Some(f(2026, 9, 25)),
         notificacion_oficio_diferencias: Some(f(2026, 10, 1)),
+        respuesta_oficio_diferencias: Some(f(2026, 10, 15)),
+        conclusion_imss: Some(f(2026, 11, 10)),
         notificacion_no_validacion: Some(f(2026, 10, 20)),
         entrega_escrito_retomar: None,
         registro_siroc: BTreeMap::from([
@@ -1139,7 +1143,7 @@ fn escena_plazos_tramite(a: &AppData) {
             error: "".into(),
         })
         .collect();
-    let mut avisos = crate::plazos_tramite::validar_fechas(&rev, &guardados, &obras, hoy);
+    let mut avisos = crate::plazos_tramite::validar_fechas(&rev, &guardados, &obras, &inhabiles, hoy);
     for ev in &siroc {
         if let Some(av) = &ev.aviso {
             avisos.push(av.clone());
@@ -1153,9 +1157,12 @@ fn escena_plazos_tramite(a: &AppData) {
     a.set_plazos_solo_lectura(false);
     a.set_plazos_dueno_nombre("".into());
     a.set_plazos_notif_invitacion("05/01/2026".into());
+    a.set_plazos_solicitud_prorroga("20/03/2026".into());
     a.set_plazos_notif_complementaria("07/09/2026".into());
     a.set_plazos_entrega_complementaria("25/09/2026".into());
     a.set_plazos_notif_diferencias("01/10/2026".into());
+    a.set_plazos_respuesta_diferencias("15/10/2026".into());
+    a.set_plazos_conclusion_imss("10/11/2026".into());
     a.set_plazos_notif_no_validacion("20/10/2026".into());
     a.set_plazos_entrega_retomar("".into());
     a.set_plazos_filas(ModelRc::new(VecModel::from(filas_ui)));

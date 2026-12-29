@@ -1461,6 +1461,76 @@
      "tipo_pg": "timestamp with time zone",
      "nulo": false,
      "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "fecha_notificacion_invitacion",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_solicitud_prorroga",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_notificacion_complementaria",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_entrega_complementaria",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_notificacion_diferencias",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_respuesta_diferencias",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_conclusion_imss",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_notificacion_no_validacion",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "fecha_entrega_retomar",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
+    },
+    {
+     "nombre": "correccion_espontanea",
+     "tipo": "bool",
+     "tipo_pg": "boolean",
+     "nulo": true,
+     "defecto": null
     }
    ],
    "fks": [
@@ -4005,6 +4075,13 @@
      "tipo_pg": "timestamp with time zone",
      "nulo": false,
      "defecto": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+    },
+    {
+     "nombre": "fecha_registro_siroc",
+     "tipo": "date",
+     "tipo_pg": "date",
+     "nulo": true,
+     "defecto": null
     }
    ],
    "fks": [

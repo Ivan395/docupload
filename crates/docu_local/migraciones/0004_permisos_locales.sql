@@ -43,7 +43,7 @@ BEGIN
 END;
 
 DROP TRIGGER IF EXISTS permiso_registros_obras_upd;
-CREATE TRIGGER permiso_registros_obras_upd BEFORE UPDATE OF id, id_revision, id_registro_patronal, numero, clase, tipo_obra, fecha_inicio, fecha_fin, ubicacion, superficie_construido, monto, delegacion, subdelegacion, created_at, creado_usuario, activa, desactivada_at, created_by, updated_by ON registros_obras
+CREATE TRIGGER permiso_registros_obras_upd BEFORE UPDATE OF id, id_revision, id_registro_patronal, numero, clase, tipo_obra, fecha_inicio, fecha_fin, ubicacion, superficie_construido, monto, delegacion, subdelegacion, created_at, creado_usuario, activa, desactivada_at, created_by, updated_by, fecha_registro_siroc ON registros_obras
 WHEN (SELECT valor FROM sync_estado WHERE clave = 'aplicando_bajada') IS NOT '1' AND (EXISTS (SELECT 1 FROM revisiones_bloqueadas b WHERE b.id = OLD.id_revision) OR EXISTS (SELECT 1 FROM revisiones_bloqueadas b WHERE b.id = NEW.id_revision))
 BEGIN
     SELECT RAISE(ABORT, 'SOLO_LECTURA: la revisión es de otro analista y no tienes permiso vigente para editarla. Solicita permiso a su dueño.');
@@ -243,7 +243,7 @@ END;
 -- revisiones: crear una revisión siempre se permite; editarla o borrarla, solo si no está bloqueada.
 
 DROP TRIGGER IF EXISTS permiso_revisiones_upd;
-CREATE TRIGGER permiso_revisiones_upd BEFORE UPDATE OF id, id_registro_patronal, id_concepto_diferencia, id_estatus_imss, id_estatus, nombre, folio, fecha_entrega_imss, fecha_aprobacion_imss, fecha_maxima_aprobacion_imss, fecha_maxima_entrega_revision, fecha_maxima_entrega_imss, fecha_entrega_revision, fecha_aprobacion_prorroga, fecha_entrega_con_prorroga, pidio_prorroga, created_at, periodo_inicio, periodo_fin, created_by, id_analista_responsable ON revisiones
+CREATE TRIGGER permiso_revisiones_upd BEFORE UPDATE OF id, id_registro_patronal, id_concepto_diferencia, id_estatus_imss, id_estatus, nombre, folio, fecha_entrega_imss, fecha_aprobacion_imss, fecha_maxima_aprobacion_imss, fecha_maxima_entrega_revision, fecha_maxima_entrega_imss, fecha_entrega_revision, fecha_aprobacion_prorroga, fecha_entrega_con_prorroga, pidio_prorroga, created_at, periodo_inicio, periodo_fin, created_by, id_analista_responsable, fecha_notificacion_invitacion, fecha_solicitud_prorroga, fecha_notificacion_complementaria, fecha_entrega_complementaria, fecha_notificacion_diferencias, fecha_respuesta_diferencias, fecha_conclusion_imss, fecha_notificacion_no_validacion, fecha_entrega_retomar, correccion_espontanea ON revisiones
 WHEN (SELECT valor FROM sync_estado WHERE clave = 'aplicando_bajada') IS NOT '1' AND (EXISTS (SELECT 1 FROM revisiones_bloqueadas b WHERE b.id = OLD.id))
 BEGIN
     SELECT RAISE(ABORT, 'SOLO_LECTURA: la revisión es de otro analista y no tienes permiso vigente para editarla. Solicita permiso a su dueño.');

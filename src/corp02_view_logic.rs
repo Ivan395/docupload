@@ -71,6 +71,8 @@ struct Corp02SessionState {
     cuotas: Vec<CuotaMes>,
     omitidos: Vec<(String, String)>,
     trabajadores_auto: u32,
+    /// «Espontánea» como estaba al abrir la ventana (o en el último guardado desde ella).
+    espontanea_al_abrir: std::cell::Cell<Option<bool>>,
     base_omitida: Option<f64>,
     sdi_nota: String,
     prefijo_folio: String,
@@ -97,6 +99,7 @@ struct DatosAperturaDb {
     fecha_solicitud: Option<NaiveDate>,
     reg_guardado: Option<Corp02RegistroGuardado>,
     rev_guardado: Option<Corp02RevisionGuardada>,
+    espontanea: bool,
     despacho_guardado: Option<DespachoContacto>,
     otros_registros: Vec<Corp02RegistroGuardado>,
 }
@@ -295,6 +298,7 @@ fn armar_datos_iniciales(
     primera_obra_ubicacion: &str,
     trabajadores_auto: u32,
     hoy: NaiveDate,
+    espontanea: bool,
     reg_guardado: Option<&Corp02RegistroGuardado>,
     rev_guardado: Option<&Corp02RevisionGuardada>,
 ) -> DatosCorp02 {
@@ -327,7 +331,7 @@ fn armar_datos_iniciales(
         correo: reg_guardado
             .map(|g| g.correo.trim().to_string())
             .unwrap_or_default(),
-        espontanea: rev_guardado.map(|g| g.espontanea).unwrap_or(true),
+        espontanea,
         periodo_inicio: periodo.map(|(i, _)| i),
         periodo_fin: periodo.map(|(_, f)| f),
         trabajadores,
@@ -541,7 +545,7 @@ fn recordar_en(
     st: &Corp02SessionState,
     datos: &DatosCorp02,
     hoy: NaiveDate,
-) {
+) -> CambioEspontanea {
     // Si aún no hay contacto del despacho guardado, se recuerda el primero que se capture.
     let mut despacho_efectivo = match corp02_datos::leer_despacho_contacto(client) {
         Ok(Some(c)) => c.recortado(),
@@ -579,29 +583,116 @@ fn recordar_en(
             log::warn!("CORP-02: no se pudo recordar datos del registro patronal: {e}");
         }
     }
+    let mut cambio_espontanea = CambioEspontanea::Ninguno;
     if let Some(rev) = st.id_revision {
+        let (espontanea, movida) = espontanea_por_guardar(client, rev, &st.espontanea_al_abrir, datos.espontanea);
         let guardado = Corp02RevisionGuardada {
             centro: domicilio_si_difiere(&datos.centro, &st.centro_propuesto),
             trabajadores: if datos.trabajadores == st.trabajadores_auto { 0 } else { datos.trabajadores },
-            espontanea: datos.espontanea,
+            espontanea,
             cuotas: st.cuotas.clone(),
             fecha: datos.fecha.filter(|f| *f != hoy),
         };
-        if let Err(e) = corp02_datos::guardar_revision(client, rev, &guardado) {
-            log::warn!("CORP-02: no se pudo recordar datos de la revisión: {e}");
+        match corp02_datos::guardar_revision(client, rev, &guardado) {
+            Ok(escrito) => {
+                cambio_espontanea = cerrar_cambio_espontanea(
+                    client,
+                    &st.espontanea_al_abrir,
+                    st.id_registro_patronal,
+                    rev,
+                    escrito,
+                    movida,
+                    datos.espontanea,
+                );
+            }
+            Err(e) => {
+                log::warn!("CORP-02: no se pudo recordar datos de la revisión: {e}");
+            }
         }
     }
+    cambio_espontanea
 }
 
 /// Recuerda en este equipo lo capturado. La fecha del día, el conteo automático y los domicilios sin editar no se
 /// guardan: se vuelven a proponer al abrir, para que el formato no salga con datos viejos.
-fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp02SessionState, datos: &DatosCorp02) {
-    let Some(pool) = pool else { return };
+fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp02SessionState, datos: &DatosCorp02) -> CambioEspontanea {
+    let Some(pool) = pool else { return CambioEspontanea::Ninguno };
     let Ok(mut client) = pool.get() else {
         log::warn!("CORP-02: sin conexión para recordar datos locales.");
-        return;
+        return CambioEspontanea::Ninguno;
     };
-    recordar_en(&mut client, st, datos, chrono::Local::now().date_naive());
+    recordar_en(&mut client, st, datos, chrono::Local::now().date_naive())
+}
+
+/// Qué pasó con «espontánea / por invitación» al recordar lo capturado en la CORP-01 o la CORP-02.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CambioEspontanea {
+    #[default]
+    Ninguno,
+    Guardado,
+    SinPermiso,
+}
+
+/// Valor que se debe guardar: si en la ventana no se movió, lo compartido hoy (pudo llegar un cambio de otra
+/// computadora mientras estaba abierta); si se movió, lo elegido. El segundo dato dice si se movió.
+pub(crate) fn espontanea_por_guardar(
+    client: &mut crate::db::local::Client,
+    id_rev: Uuid,
+    al_abrir: &std::cell::Cell<Option<bool>>,
+    elegida: bool,
+) -> (bool, bool) {
+    let movida = al_abrir.get().is_none_or(|v| v != elegida);
+    if movida {
+        (elegida, true)
+    } else {
+        (corp02_datos::leer_espontanea(client, id_rev), false)
+    }
+}
+
+/// Tras guardar: recalcula las fechas límite si el dato cambió, o detecta que no se pudo por falta de permiso.
+pub(crate) fn cerrar_cambio_espontanea(
+    client: &mut crate::db::local::Client,
+    al_abrir: &std::cell::Cell<Option<bool>>,
+    id_rp: Option<Uuid>,
+    id_rev: Uuid,
+    escrito: bool,
+    movida: bool,
+    elegida: bool,
+) -> CambioEspontanea {
+    al_abrir.set(Some(elegida));
+    if escrito {
+        if let Some(rp) = id_rp {
+            if let Err(e) = crate::db::revisiones::actualizar_limites_revision(client, &rp.to_string(), id_rev) {
+                log::warn!("No se pudieron actualizar las fechas límite de la revisión {id_rev}: {e}");
+            }
+        }
+        return CambioEspontanea::Guardado;
+    }
+    if movida && corp02_datos::leer_espontanea(client, id_rev) != elegida {
+        return CambioEspontanea::SinPermiso;
+    }
+    CambioEspontanea::Ninguno
+}
+
+pub(crate) fn avisar_cambio_espontanea(
+    win: &MainWindow,
+    pool: &Option<Arc<DbPool>>,
+    id_rp: Option<Uuid>,
+    cambio: CambioEspontanea,
+) {
+    match cambio {
+        CambioEspontanea::Ninguno => {}
+        CambioEspontanea::Guardado => {
+            crate::sync_local::notificar_cambios_locales();
+            if let (Some(pool), Some(rp)) = (pool.as_ref(), id_rp) {
+                crate::load_revisiones_ui(win, pool, &rp.to_string());
+            }
+        }
+        CambioEspontanea::SinPermiso => crate::show_toast_message(
+            win,
+            "Atención: no tienes permiso de edición en esta revisión: el cambio de «espontánea / por invitación» no se guardó.",
+        ),
+    }
 }
 
 /// Lee en segundo plano los PDF que entrega `buscar` (con los avisos de la búsqueda) y publica el paso 1. Si ninguno
@@ -657,15 +748,20 @@ where
                 }
                 let n = lectura.meses.len();
                 let esc = lectura.escaneados;
-                let Ok(mut st) = sess_w.lock() else { return };
-                st.omitidos = lectura.omitidos;
-                if n > 0 {
-                    st.cuotas = lectura.meses;
-                    // Quita el aviso «Faltan las diferencias pagadas» de un intento anterior.
-                    form_errors::limpiar(&win);
-                    recordar(&pool_w, &st, &leer_datos_de_ui(&win, &st));
-                }
-                publicar_paso1_ui(&win, &st, true);
+                let (cambio_esp, id_rp) = {
+                    let Ok(mut st) = sess_w.lock() else { return };
+                    st.omitidos = lectura.omitidos;
+                    let mut cambio = CambioEspontanea::Ninguno;
+                    if n > 0 {
+                        st.cuotas = lectura.meses;
+                        // Quita el aviso «Faltan las diferencias pagadas» de un intento anterior.
+                        form_errors::limpiar(&win);
+                        cambio = recordar(&pool_w, &st, &leer_datos_de_ui(&win, &st));
+                    }
+                    publicar_paso1_ui(&win, &st, true);
+                    (cambio, st.id_registro_patronal)
+                };
+                avisar_cambio_espontanea(&win, &pool_w, id_rp, cambio_esp);
                 let mut mensaje = match n {
                     0 => "No se encontró ningún «Resumen de diferencias» del SUA en lo que elegiste.".to_string(),
                     1 => "Se cargó 1 mes de diferencias.".to_string(),
@@ -898,6 +994,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 let reg_guardado = id_registro_patronal
                     .and_then(|rp| corp02_datos::leer_registro(&mut client, rp).ok().flatten());
                 let rev_guardado = corp02_datos::leer_revision(&mut client, id_rev).ok().flatten();
+                let espontanea = corp02_datos::leer_espontanea(&mut client, id_rev);
                 let despacho_guardado = corp02_datos::leer_despacho_contacto(&mut client).ok().flatten();
                 let clave_actual = id_registro_patronal.map(|rp| format!("corp02_registro:{rp}"));
                 let otros_registros: Vec<Corp02RegistroGuardado> = corp02_datos::leer_todos_los_registros(&mut client)
@@ -926,6 +1023,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     fecha_solicitud,
                     reg_guardado,
                     rev_guardado,
+                    espontanea,
                     despacho_guardado,
                     otros_registros,
                 })
@@ -948,6 +1046,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                         primera_ubi,
                         datos_db.trabajadores_auto,
                         hoy,
+                        datos_db.espontanea,
                         datos_db.reg_guardado.as_ref(),
                         datos_db.rev_guardado.as_ref(),
                     );
@@ -992,6 +1091,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     st.cuotas = cuotas_init;
                     st.omitidos.clear();
                     st.trabajadores_auto = datos_db.trabajadores_auto;
+                    st.espontanea_al_abrir.set(Some(datos_db.espontanea));
                     st.base_omitida = datos_db.base_omitida;
                     st.sdi_nota = datos_db.sdi_nota;
                     st.prefijo_folio = datos_db.prefijo_folio;
@@ -1103,9 +1203,12 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
     let sess_close = session.clone();
     app_logic.on_corp02_cerrar(move || {
         let Some(win) = ui_weak_close.upgrade() else { return };
-        if let Ok(st) = sess_close.lock() {
-            recordar(&pool_close, &st, &leer_datos_de_ui(&win, &st));
-        }
+        let (cambio, id_rp) = if let Ok(st) = sess_close.lock() {
+            (recordar(&pool_close, &st, &leer_datos_de_ui(&win, &st)), st.id_registro_patronal)
+        } else {
+            (CambioEspontanea::Ninguno, None)
+        };
+        avisar_cambio_espontanea(&win, &pool_close, id_rp, cambio);
         form_errors::limpiar(&win);
         win.global::<AppData>().set_corp02_mostrar(false);
     });
@@ -1193,7 +1296,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
     let sess_xls = session.clone();
     app_logic.on_corp02_exportar_excel(move || {
         let Some(win) = ui_weak_xls.upgrade() else { return };
-        let (datos, meta, meses, base_omitida, out_file) = {
+        let (datos, meta, meses, base_omitida, out_file, cambio_esp, id_rp) = {
             let Ok(st) = sess_xls.lock() else { return };
             let datos = leer_datos_de_ui(&win, &st);
             let d = win.global::<AppData>();
@@ -1221,13 +1324,14 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 form_errors::mostrar_errores(&win, &errores);
                 return;
             }
-            recordar(&pool_xls, &st, &datos);
+            let cambio_esp = recordar(&pool_xls, &st, &datos);
             let fecha = chrono::Local::now().date_naive();
             let folio = limpiar_folio_archivo(&st.meta.revision_folio);
             let out_file = temporales::subdir("reportes")
                 .join(format!("Cuotas_CORP02_{folio}_{}.xlsx", fecha.format("%Y-%m-%d")));
-            (datos, st.meta.clone(), st.cuotas.clone(), st.base_omitida, out_file)
+            (datos, st.meta.clone(), st.cuotas.clone(), st.base_omitida, out_file, cambio_esp, st.id_registro_patronal)
         };
+        avisar_cambio_espontanea(&win, &pool_xls, id_rp, cambio_esp);
 
         ejecutar_con_avance(
             &win,
@@ -1286,7 +1390,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
     let sess_doc = session.clone();
     app_logic.on_corp02_exportar_word(move || {
         let Some(win) = ui_weak_doc.upgrade() else { return };
-        let (datos, meta, out_file, usar_membrete, id_cliente) = {
+        let (datos, meta, out_file, usar_membrete, id_cliente, cambio_esp, id_rp) = {
             let Ok(st) = sess_doc.lock() else { return };
             let datos = leer_datos_de_ui(&win, &st);
             let d = win.global::<AppData>();
@@ -1305,14 +1409,15 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 form_errors::mostrar_errores(&win, &errores);
                 return;
             }
-            recordar(&pool_doc, &st, &datos);
+            let cambio_esp = recordar(&pool_doc, &st, &datos);
             let fecha = chrono::Local::now().date_naive();
             let folio = limpiar_folio_archivo(&st.meta.revision_folio);
             let out_file = temporales::subdir("reportes")
                 .join(format!("Escrito_CORP02_{folio}_{}.docx", fecha.format("%Y-%m-%d")));
             let usar_membrete = d.get_corp02_tiene_membrete() && d.get_corp02_usar_membrete();
-            (datos, st.meta.clone(), out_file, usar_membrete, st.id_cliente)
+            (datos, st.meta.clone(), out_file, usar_membrete, st.id_cliente, cambio_esp, st.id_registro_patronal)
         };
+        avisar_cambio_espontanea(&win, &pool_doc, id_rp, cambio_esp);
 
         ejecutar_con_avance(
             &win,
@@ -1408,6 +1513,7 @@ mod tests {
             "AV. OBRA 45 COL. INDUSTRIAL",
             4,
             hoy,
+            true,
             None,
             None,
         );
@@ -1458,6 +1564,7 @@ mod tests {
             "AV. OBRA 45 COL. INDUSTRIAL",
             4,
             hoy,
+            false,
             Some(&reg_g),
             Some(&rev_g),
         );
@@ -1467,6 +1574,23 @@ mod tests {
         assert_eq!(d2.trabajadores, 7);
         assert!(!d2.espontanea);
         assert_eq!(d2.fecha, NaiveDate::from_ymd_opt(2026, 12, 5));
+
+        // Segunda computadora: sin JSON guardado, usa lo compartido (`false`).
+        let d3 = armar_datos_iniciales(
+            &meta,
+            periodo,
+            "",
+            "CALLE PRUEBA 126 COL. CENTRO",
+            "25000",
+            "COAHUILA",
+            "AV. OBRA 45 COL. INDUSTRIAL",
+            4,
+            hoy,
+            false,
+            None,
+            None,
+        );
+        assert!(!d3.espontanea);
     }
 
     #[test]
@@ -1561,6 +1685,7 @@ mod tests {
             "AV. OBRA VIEJA 20 COL. NORTE",
             3,
             hoy,
+            true,
             None,
             None,
         );
@@ -1583,6 +1708,7 @@ mod tests {
             "AV. OBRA NUEVA 77 COL. PARQUE",
             3,
             hoy,
+            true,
             Some(&reg1),
             Some(&rev1),
         );
@@ -1610,6 +1736,7 @@ mod tests {
             "AV. OBRA NUEVA 77 COL. PARQUE",
             3,
             hoy,
+            true,
             Some(&reg2),
             Some(&rev2),
         );
@@ -1679,5 +1806,46 @@ mod tests {
         let reg2_limpio = corp02_datos::leer_registro(&mut c, rp2).unwrap().unwrap();
         assert_eq!(reg2_limpio.telefono, "");
         assert_eq!(reg2_limpio.correo, "");
+    }
+
+    /// Con la ventana abierta llega «por invitación» de otra computadora: cerrarla sin mover el dato no lo pisa.
+    #[test]
+    fn cerrar_sin_mover_no_pisa_lo_que_llego_de_otra_computadora() {
+        let mut c = crate::db::local::pruebas::conectar();
+        let cliente: Uuid = c
+            .query_one("INSERT INTO clientes (nombre) VALUES ('Cliente Demo Abierto') RETURNING id", &[])
+            .unwrap()
+            .get(0);
+        let rp: Uuid = c
+            .query_one(
+                "INSERT INTO registros_patronales (id_cliente, registro) VALUES ($1, 'Y9900004406') RETURNING id",
+                &[&cliente],
+            )
+            .unwrap()
+            .get(0);
+        let rev: Uuid = c
+            .query_one(
+                "INSERT INTO revisiones (id_registro_patronal, nombre, correccion_espontanea) \
+                 VALUES ($1, 'REV ABIERTA', 0) RETURNING id",
+                &[&rp],
+            )
+            .unwrap()
+            .get(0);
+
+        let al_abrir = std::cell::Cell::new(Some(true));
+        assert_eq!(espontanea_por_guardar(&mut c, rev, &al_abrir, true), (false, false));
+        assert_eq!(
+            cerrar_cambio_espontanea(&mut c, &al_abrir, None, rev, false, false, true),
+            CambioEspontanea::Ninguno
+        );
+
+        // Si sí se movió, manda lo elegido; y si no se pudo escribir, se avisa que falta permiso.
+        al_abrir.set(Some(false));
+        assert_eq!(espontanea_por_guardar(&mut c, rev, &al_abrir, true), (true, true));
+        assert_eq!(
+            cerrar_cambio_espontanea(&mut c, &al_abrir, None, rev, false, true, true),
+            CambioEspontanea::SinPermiso
+        );
+        assert_eq!(al_abrir.get(), Some(true));
     }
 }
