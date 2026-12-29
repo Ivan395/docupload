@@ -1628,6 +1628,7 @@ dependencies = [
  "fancy-regex",
  "image",
  "indexmap",
+ "libc",
  "libloading 0.9.1",
  "log",
  "mupdf",
