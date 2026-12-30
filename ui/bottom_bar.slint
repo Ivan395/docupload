@@ -21,7 +21,7 @@ export component BottomBar inherits Rectangle {
         padding-right: 20px;
         alignment: space-between;
 
-        // Bloque izquierdo: motor y latencia; no se encoge por debajo de su contenido natural
+        // Bloque izquierdo: motor; no se encoge por debajo de su contenido natural
         HorizontalLayout {
             spacing: 16px;
             alignment: start;
@@ -37,21 +37,6 @@ export component BottomBar inherits Rectangle {
                 Image { source: @image-url("assets/icons/database.svg"); colorize: #475569; width: 14px; height: 14px; }
                 Text {
                     text: "Base local cifrada";
-                    font-size: 12px;
-                    color: #475569;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    min-width: 0px;
-                }
-            }
-
-            // Latencia
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: center;
-                horizontal-stretch: 0;
-                Text {
-                    text: "Latencia: 5ms";
                     font-size: 12px;
                     color: #475569;
                     vertical-alignment: center;
@@ -232,14 +217,16 @@ export component BottomBar inherits Rectangle {
                     width: 7px;
                     height: 7px;
                     border-radius: 3.5px;
-                    background: #10b981;
+                    background: AppData.catalogos_loaded_str == "" ? #94a3b8 : #10b981;
                     y: (parent.height - self.height) / 2;
                 }
                 Text {
-                    text: "Catálogos Cargados (" + AppData.catalogos_loaded_str + ")";
+                    text: AppData.catalogos_loaded_str == ""
+                        ? "Catálogos pendientes"
+                        : "Catálogos cargados (" + AppData.catalogos_loaded_str + ")";
                     font-size: 12px;
                     font-weight: 600;
-                    color: #065f46;
+                    color: AppData.catalogos_loaded_str == "" ? #64748b : #065f46;
                     vertical-alignment: center;
                     overflow: elide;
                     min-width: 0px;

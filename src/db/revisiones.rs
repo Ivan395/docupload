@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use chrono::NaiveDate;
 use crate::db::local::{Client, GenericClient};
 use uuid::Uuid;
@@ -62,11 +62,13 @@ pub struct EstatusOption {
     pub nombre: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConceptoOption {
     pub id: String,
     pub tipo: String,
     pub nombre: String,
+    pub tipo_concepto: String,
+    pub etiqueta: String,
 }
 
 /// Rechaza años que solo salen de un error al teclear: «25/12/26» se leería como el año 26 y «1220» como tal.
@@ -417,24 +419,111 @@ pub fn fetch_estatus_options(client: &mut Client) -> Result<Vec<EstatusOption>, 
     Ok(list)
 }
 
+fn normalizar_clave_concepto(texto: &str) -> String {
+    texto.split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase()
+}
+
+/// Construye pares `(etiqueta, id)` únicos y ordenados para el combo «Concepto Diferencia».
+///
+/// - Omite conceptos cuyo nombre queda vacío al recortar espacios.
+/// - Si el nombre es único (sin distinguir mayúsculas ni espacios sobrantes), la etiqueta es el nombre.
+/// - Si el nombre se repite entre tipos de concepto, agrega `({TIPO_CONCEPTO})`.
+/// - Si aun así se repite dentro del mismo tipo de concepto, agrega el código SAT (`({TIPO_CONCEPTO} {TIPO})`).
+pub fn construir_etiquetas_conceptos(conceptos: &[ConceptoOption]) -> Vec<(String, String)> {
+    let mut limpios: Vec<(String, String, String, String, String)> =
+        Vec::with_capacity(conceptos.len());
+    let mut conteo_nombre: HashMap<String, usize> = HashMap::new();
+    let mut conteo_nombre_tipo: HashMap<(String, String), usize> = HashMap::new();
+
+    for c in conceptos {
+        let nombre = c.nombre.trim();
+        if nombre.is_empty() {
+            continue;
+        }
+        let id = c.id.trim().to_string();
+        let tipo = c.tipo.trim().to_string();
+        let tipo_concepto = c.tipo_concepto.trim().to_uppercase();
+        let clave_nombre = normalizar_clave_concepto(nombre);
+
+        *conteo_nombre.entry(clave_nombre.clone()).or_insert(0) += 1;
+        *conteo_nombre_tipo
+            .entry((clave_nombre.clone(), tipo_concepto.clone()))
+            .or_insert(0) += 1;
+
+        limpios.push((id, tipo, nombre.to_string(), tipo_concepto, clave_nombre));
+    }
+
+    let mut resultado: Vec<(String, String)> = limpios
+        .into_iter()
+        .map(|(id, tipo, nombre, tipo_concepto, clave_nombre)| {
+            let etiqueta = if conteo_nombre.get(&clave_nombre).copied().unwrap_or(0) > 1 {
+                let repetido_en_tipo = conteo_nombre_tipo
+                    .get(&(clave_nombre, tipo_concepto.clone()))
+                    .copied()
+                    .unwrap_or(0)
+                    > 1;
+                if repetido_en_tipo && !tipo_concepto.is_empty() && !tipo.is_empty() {
+                    format!("{} ({} {})", nombre, tipo_concepto, tipo)
+                } else if !tipo_concepto.is_empty() {
+                    format!("{} ({})", nombre, tipo_concepto)
+                } else if !tipo.is_empty() {
+                    format!("{} ({})", nombre, tipo)
+                } else {
+                    nombre
+                }
+            } else {
+                nombre
+            };
+            (etiqueta, id)
+        })
+        .collect();
+
+    resultado.sort_by(|a, b| {
+        normalizar_clave_concepto(&a.0)
+            .cmp(&normalizar_clave_concepto(&b.0))
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    resultado
+}
+
 pub fn fetch_conceptos_options(client: &mut Client) -> Result<Vec<ConceptoOption>, String> {
     let rows = client
         .query(
-            "SELECT id, tipo, nombre FROM conceptos ORDER BY nombre ASC",
+            r#"
+            SELECT c.id, c.tipo, c.nombre, t.nombre
+            FROM conceptos c
+            JOIN tipos_conceptos t ON t.id = c.id_tipo_concepto
+            "#,
             &[],
         )
         .map_err(|e| e.to_string())?;
 
-    let mut list = Vec::new();
+    let mut crudos = Vec::with_capacity(rows.len());
     for row in rows {
         let id_u: Uuid = row.get(0);
         let tipo: String = row.get(1);
         let nombre: String = row.get(2);
-        list.push(ConceptoOption {
+        let tipo_concepto: String = row.get(3);
+        crudos.push(ConceptoOption {
             id: id_u.to_string(),
             tipo: tipo.trim().to_string(),
             nombre: nombre.trim().to_string(),
+            tipo_concepto: tipo_concepto.trim().to_string(),
+            etiqueta: String::new(),
         });
+    }
+
+    let etiquetas = construir_etiquetas_conceptos(&crudos);
+    let mut por_id: HashMap<String, ConceptoOption> =
+        crudos.into_iter().map(|c| (c.id.clone(), c)).collect();
+
+    let mut list = Vec::with_capacity(etiquetas.len());
+    for (etiqueta, id) in etiquetas {
+        if let Some(mut opt) = por_id.remove(&id) {
+            opt.etiqueta = etiqueta;
+            list.push(opt);
+        }
     }
     Ok(list)
 }
@@ -1415,5 +1504,145 @@ mod tests {
         for mala in ["25/12/26", "02/05/1220", "25/12/20266", "31/02/2026"] {
             assert_eq!(parse_date_opt(mala), None, "{mala}");
         }
+    }
+
+    fn concepto_prueba(id: &str, tipo: &str, nombre: &str, tipo_concepto: &str) -> ConceptoOption {
+        ConceptoOption {
+            id: id.to_string(),
+            tipo: tipo.to_string(),
+            nombre: nombre.to_string(),
+            tipo_concepto: tipo_concepto.to_string(),
+            etiqueta: String::new(),
+        }
+    }
+
+    #[test]
+    fn etiquetas_conceptos_sin_repetidos_y_orden() {
+        let conceptos = vec![
+            concepto_prueba("id-3", "001", "SUELDO", "PERCEPCIONES"),
+            concepto_prueba("id-1", "002", "aguinaldo", "PERCEPCIONES"),
+            concepto_prueba("id-2", "003", "  FONDO DE AHORRO  ", "DEDUCCIONES"),
+        ];
+        assert_eq!(
+            construir_etiquetas_conceptos(&conceptos),
+            vec![
+                ("aguinaldo".to_string(), "id-1".to_string()),
+                ("FONDO DE AHORRO".to_string(), "id-2".to_string()),
+                ("SUELDO".to_string(), "id-3".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn etiquetas_conceptos_repetido_entre_percepciones_y_deducciones() {
+        let conceptos = vec![
+            concepto_prueba("id-per", "038", "OTROS", "PERCEPCIONES"),
+            concepto_prueba("id-ded", "004", "  otros  ", "deducciones"),
+            concepto_prueba("id-sueldo", "001", "SUELDO", "PERCEPCIONES"),
+            concepto_prueba("id-he-1", "019", "HORAS  EXTRAS", "PERCEPCIONES"),
+            concepto_prueba("id-he-2", "020", "horas extras", "OTROS PAGOS"),
+        ];
+        assert_eq!(
+            construir_etiquetas_conceptos(&conceptos),
+            vec![
+                ("horas extras (OTROS PAGOS)".to_string(), "id-he-2".to_string()),
+                ("HORAS  EXTRAS (PERCEPCIONES)".to_string(), "id-he-1".to_string()),
+                ("otros (DEDUCCIONES)".to_string(), "id-ded".to_string()),
+                ("OTROS (PERCEPCIONES)".to_string(), "id-per".to_string()),
+                ("SUELDO".to_string(), "id-sueldo".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn etiquetas_conceptos_repetido_dentro_del_mismo_tipo() {
+        let conceptos = vec![
+            concepto_prueba("id-p-045", "045", "OTROS", "PERCEPCIONES"),
+            concepto_prueba("id-p-038", "038", "OTROS", "PERCEPCIONES"),
+            concepto_prueba("id-d-004", "004", "Otros", "DEDUCCIONES"),
+        ];
+        assert_eq!(
+            construir_etiquetas_conceptos(&conceptos),
+            vec![
+                ("Otros (DEDUCCIONES)".to_string(), "id-d-004".to_string()),
+                ("OTROS (PERCEPCIONES 038)".to_string(), "id-p-038".to_string()),
+                ("OTROS (PERCEPCIONES 045)".to_string(), "id-p-045".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn etiquetas_conceptos_omite_nombres_vacios() {
+        let conceptos = vec![
+            concepto_prueba("id-v1", "001", "", "PERCEPCIONES"),
+            concepto_prueba("id-v2", "002", "   ", "DEDUCCIONES"),
+            concepto_prueba("id-v3", "003", "\t\n", "PERCEPCIONES"),
+            concepto_prueba("id-ok", "021", "VACACIONES", "PERCEPCIONES"),
+        ];
+        assert_eq!(
+            construir_etiquetas_conceptos(&conceptos),
+            vec![("VACACIONES".to_string(), "id-ok".to_string())]
+        );
+    }
+
+    #[test]
+    fn fetch_conceptos_options_devuelve_dos_tipos_con_ids_correctos() {
+        let mut client = crate::db::local::pruebas::conectar();
+
+        let id_tipo_per = Uuid::now_v7();
+        let id_tipo_ded = Uuid::now_v7();
+        client
+            .execute(
+                "INSERT INTO tipos_conceptos (id, nombre) VALUES ($1, $2)",
+                &[&id_tipo_per, &"PERCEPCIONES"],
+            )
+            .expect("insertar tipo percepciones");
+        client
+            .execute(
+                "INSERT INTO tipos_conceptos (id, nombre) VALUES ($1, $2)",
+                &[&id_tipo_ded, &"DEDUCCIONES"],
+            )
+            .expect("insertar tipo deducciones");
+
+        let id_sueldo = Uuid::now_v7();
+        let id_otros_per = Uuid::now_v7();
+        let id_vacio = Uuid::now_v7();
+        let id_isr = Uuid::now_v7();
+        let id_otros_ded = Uuid::now_v7();
+
+        for (id, id_tipo, tipo, nombre) in [
+            (id_sueldo, id_tipo_per, "001", "SUELDO"),
+            (id_otros_per, id_tipo_per, "038", "OTROS"),
+            (id_vacio, id_tipo_per, "099", "   "),
+            (id_isr, id_tipo_ded, "002", "ISR"),
+            (id_otros_ded, id_tipo_ded, "004", "OTROS"),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO conceptos (id, id_tipo_concepto, tipo, nombre) VALUES ($1, $2, $3, $4)",
+                    &[&id, &id_tipo, &tipo, &nombre],
+                )
+                .expect("insertar concepto");
+        }
+
+        let opciones = fetch_conceptos_options(&mut client).expect("fetch_conceptos_options");
+        let pares: Vec<(String, String)> = opciones
+            .iter()
+            .map(|c| (c.etiqueta.clone(), c.id.clone()))
+            .collect();
+
+        assert_eq!(
+            pares,
+            vec![
+                ("ISR".to_string(), id_isr.to_string()),
+                ("OTROS (DEDUCCIONES)".to_string(), id_otros_ded.to_string()),
+                ("OTROS (PERCEPCIONES)".to_string(), id_otros_per.to_string()),
+                ("SUELDO".to_string(), id_sueldo.to_string()),
+            ]
+        );
+        assert_eq!(opciones[1].tipo, "004");
+        assert_eq!(opciones[1].tipo_concepto, "DEDUCCIONES");
+        assert_eq!(opciones[2].tipo, "038");
+        assert_eq!(opciones[2].tipo_concepto, "PERCEPCIONES");
     }
 }
