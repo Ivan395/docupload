@@ -825,6 +825,7 @@ export component CedulaCuotasView inherits Rectangle {
                             ScrollView {
                                 content-width: self.width;
                                 VerticalLayout {
+                                    alignment: start;
                                     padding: 0px;
                                     spacing: 0px;
 
@@ -1370,6 +1371,7 @@ export component CedulaCuotasView inherits Rectangle {
                                         vertical-stretch: 1;
 
                                         VerticalLayout {
+                                            alignment: start;
                                             padding: 0px;
                                             spacing: 0px;
 
@@ -1851,27 +1853,30 @@ export component CedulaCuotasView inherits Rectangle {
                                         vertical-stretch: 1;
 
                                         VerticalLayout {
+                                            alignment: start;
                                             spacing: 0px;
 
                                             for s_row in AppData.cedulas_sumatorias_list : Rectangle {
-                                                height: 38px;
+                                                min-height: 40px;
 
                                                 HorizontalLayout {
                                                     padding-left: 12px;
                                                     padding-right: 12px;
+                                                    padding-top: 4px;
+                                                    padding-bottom: 4px;
                                                     spacing: 8px;
                                                     alignment: start;
 
-                                                    Text { width: 125px; text: s_row.registro_patronal; font-size: 11px; font-weight: 800; color: #1d4ed8; vertical-alignment: center; }
-                                                    Text { width: tabla_totales.col_razon; text: s_row.razon_social; font-size: 11px; font-weight: 700; color: #0f172a; overflow: elide; vertical-alignment: center; }
-                                                    Text { width: 55px; text: s_row.anio; font-size: 11px; color: #334155; horizontal-alignment: center; vertical-alignment: center; }
-                                                    Text { width: 95px; text: s_row.mes; font-size: 11px; color: #334155; horizontal-alignment: center; vertical-alignment: center; }
-                                                    Text { width: 150px; text: s_row.registro_obra; font-size: 11px; font-family: "Noto Sans Mono"; color: #475569; overflow: elide; vertical-alignment: center; }
-                                                    Text { width: 110px; text: s_row.trabajadores_count; font-size: 11px; font-weight: 700; color: #0f172a; horizontal-alignment: right; vertical-alignment: center; }
-                                                    Text { width: 85px; text: s_row.total_dias; font-size: 11px; font-weight: 700; color: #0f172a; horizontal-alignment: right; vertical-alignment: center; }
-                                                    Text { width: 125px; text: s_row.cuota_patronal_str; font-size: 11px; color: #334155; horizontal-alignment: right; vertical-alignment: center; }
-                                                    Text { width: 115px; text: s_row.cuota_obrera_str; font-size: 11px; color: #334155; horizontal-alignment: right; vertical-alignment: center; }
-                                                    Text { width: 135px; text: s_row.total_liquidacion_str; font-size: 11px; font-weight: 800; color: #059669; horizontal-alignment: right; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: 125px; text: s_row.registro_patronal; font-size: 11px; font-weight: 800; color: #1d4ed8; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: tabla_totales.col_razon; text: s_row.razon_social; font-size: 11px; font-weight: 700; color: #0f172a; wrap: word-wrap; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: 55px; text: s_row.anio; font-size: 11px; color: #334155; horizontal-alignment: center; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: 95px; text: s_row.mes; font-size: 11px; color: #334155; horizontal-alignment: center; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: 150px; text: s_row.registro_obra; font-size: 11px; font-family: "Noto Sans Mono"; color: #475569; wrap: word-wrap; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: 110px; text: s_row.trabajadores_count; font-size: 11px; font-weight: 700; color: #0f172a; horizontal-alignment: right; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: 85px; text: s_row.total_dias; font-size: 11px; font-weight: 700; color: #0f172a; horizontal-alignment: right; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: 125px; text: s_row.cuota_patronal_str; font-size: 11px; color: #334155; horizontal-alignment: right; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: 115px; text: s_row.cuota_obrera_str; font-size: 11px; color: #334155; horizontal-alignment: right; vertical-alignment: center; }
+                                                    Text { cross-axis-self-alignment: center; width: 135px; text: s_row.total_liquidacion_str; font-size: 11px; font-weight: 800; color: #059669; horizontal-alignment: right; vertical-alignment: center; }
                                                 }
                                             }
                                         }

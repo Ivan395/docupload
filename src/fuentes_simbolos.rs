@@ -125,6 +125,17 @@ mod pruebas {
         assert!(faltan.is_empty(), "iconos sin fuente incluida: {faltan:?}");
     }
 
+    /// Noto Emoji dibuja las flechas como botones cuadrados: deben salir de las fuentes de símbolos.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn las_flechas_no_salen_de_la_fuente_de_iconos() {
+        for c in ['◀', '▶', '↔'] {
+            let fuentes: Vec<&str> = FUENTES.iter().filter(|(_, d)| fuente_tiene(d, c)).map(|(n, _)| *n).collect();
+            assert!(!fuentes.is_empty(), "{c} no está en ninguna fuente incluida");
+            assert!(!fuentes.contains(&"NotoEmoji-Iconos.ttf"), "{c} está en la fuente de iconos");
+        }
+    }
+
     #[test]
     fn escribe_las_fuentes_una_vez_y_las_reescribe_si_cambian() {
         let dir = tempfile::tempdir().expect("carpeta temporal");

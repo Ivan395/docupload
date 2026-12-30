@@ -352,7 +352,7 @@ export component RevisionesView inherits Rectangle {
                         spacing: 4px;
                         Text { text: "EN TÉRMINO LEGAL"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
                         Text {
-                            text: AppData.revisiones_vigentes_count + " Vigentes";
+                            text: AppData.revisiones_vigentes_count == 1 ? "1 Vigente" : AppData.revisiones_vigentes_count + " Vigentes";
                             font-size: 16px;
                             font-weight: 800;
                             color: #0f172a;
@@ -383,7 +383,7 @@ export component RevisionesView inherits Rectangle {
                         spacing: 4px;
                         Text { text: "PRÓRROGAS AUTORIZADAS"; font-size: 10px; font-weight: 800; color: #64748b; letter-spacing: 0.5px; }
                         Text {
-                            text: AppData.revisiones_prorrogas_autorizadas + " Concedida" + (AppData.revisiones_prorrogas_autorizadas == 1 ? "" : "s");
+                            text: AppData.revisiones_prorrogas_autorizadas == 1 ? "1 Concedida" : AppData.revisiones_prorrogas_autorizadas + " Concedidas";
                             font-size: 16px;
                             font-weight: 800;
                             color: #0f172a;
@@ -1355,6 +1355,7 @@ export component RevisionesView inherits Rectangle {
                                     ComboBox {
                                         model: AppData.conceptos_combo;
                                         current-value <=> AppData.rev_form_concepto_val;
+                                        selected => { AppLogic.limpiar_error_campo("concepto"); }
                                     }
                                 }
                             }

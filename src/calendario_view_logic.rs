@@ -72,29 +72,35 @@ pub fn load_calendar_ui(
     target_month: Option<u32>,
     selected_rev_id: Option<&str>,
 ) {
-    let mut client = match pool.get() {
-        Ok(c) => c,
-        Err(e) => {
-            log::error!("Error obteniendo conexión a base de datos para calendario: {}", e);
-            return;
+    let (holidays, revisions, conservar_seleccion) = match pool.get() {
+        Ok(mut client) => {
+            let holidays = match fetch_all_holidays(&mut client) {
+                Ok(h) => h,
+                Err(e) => {
+                    log::error!("Error consultando días festivos para calendario: {}", e);
+                    Vec::new()
+                }
+            };
+
+            let holidays_set: HashSet<NaiveDate> = holidays.iter().map(|h| h.fecha).collect();
+
+            let (revisions, error_revisiones) = match fetch_all_revisions_for_calendar(&mut client, &holidays_set) {
+                Ok(r) => (r, false),
+                Err(e) => {
+                    log::error!("Error consultando revisiones para calendario: {}", e);
+                    (Vec::new(), true)
+                }
+            };
+
+            (holidays, revisions, error_revisiones)
         }
-    };
-
-    let holidays = match fetch_all_holidays(&mut client) {
-        Ok(h) => h,
         Err(e) => {
-            log::error!("Error consultando días festivos para calendario: {}", e);
-            Vec::new()
-        }
-    };
-
-    let holidays_set: HashSet<NaiveDate> = holidays.iter().map(|h| h.fecha).collect();
-
-    let revisions = match fetch_all_revisions_for_calendar(&mut client, &holidays_set) {
-        Ok(r) => r,
-        Err(e) => {
-            log::error!("Error consultando revisiones para calendario: {}", e);
-            Vec::new()
+            if crate::db::client::preparando_base() {
+                log::debug!("Base local en preparación al cargar calendario: {}", e);
+            } else {
+                log::error!("Error obteniendo conexión a base de datos para calendario: {}", e);
+            }
+            (Vec::new(), Vec::new(), true)
         }
     };
 
@@ -220,45 +226,47 @@ pub fn load_calendar_ui(
         .collect();
     app_data.set_cal_revisions_list(ModelRc::new(VecModel::from(slint_revs)));
 
-    // 4. Update Selected Revision details if any
-    if let Some(sel_id) = sel_rev_opt {
-        if let Some(r) = revisions.iter().find(|x| x.id == sel_id) {
-            let item = CalendarRevisionItem {
-                id: r.id.clone().into(),
-                nombre: r.nombre.clone().into(),
-                folio: r.folio.clone().into(),
-                cliente_nombre: r.cliente_nombre.clone().into(),
-                rp_numero: r.rp_numero.clone().into(),
-                estatus: r.estatus.clone().into(),
-                estatus_imss: r.estatus_imss.clone().into(),
-                f_entrega_imss: r.fecha_entrega_imss.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-                f_max_aprobacion_imss: r.fecha_maxima_aprobacion_imss.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-                f_aprobacion_imss: r.fecha_aprobacion_imss.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-                f_max_entrega_revision: r.fecha_maxima_entrega_revision.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-                f_entrega_revision: r.fecha_entrega_revision.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-                f_max_entrega_imss: r.fecha_maxima_entrega_imss.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-                f_aprobacion_prorroga: r.fecha_aprobacion_prorroga.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-                f_entrega_con_prorroga: r.fecha_entrega_con_prorroga.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-                pidio_prorroga: r.pidio_prorroga,
-                has_entrega_imss: r.fecha_entrega_imss.is_some(),
-                has_max_aprobacion_imss: r.fecha_maxima_aprobacion_imss.is_some(),
-                has_aprobacion_imss: r.fecha_aprobacion_imss.is_some(),
-                has_max_entrega_rev: r.fecha_maxima_entrega_revision.is_some(),
-                has_entrega_rev: r.fecha_entrega_revision.is_some(),
-                has_max_entrega_imss: r.fecha_maxima_entrega_imss.is_some(),
-                has_aprobacion_prorroga: r.fecha_aprobacion_prorroga.is_some(),
-                has_entrega_con_prorroga: r.fecha_entrega_con_prorroga.is_some(),
-            };
-            app_data.set_cal_selected_revision_id(sel_id.into());
-            app_data.set_cal_selected_revision(item);
-            app_data.set_cal_has_selected_revision(true);
+    // 4. Update Selected Revision details if any (sin conexión o con error no borra la selección del usuario)
+    if !conservar_seleccion {
+        if let Some(sel_id) = sel_rev_opt {
+            if let Some(r) = revisions.iter().find(|x| x.id == sel_id) {
+                let item = CalendarRevisionItem {
+                    id: r.id.clone().into(),
+                    nombre: r.nombre.clone().into(),
+                    folio: r.folio.clone().into(),
+                    cliente_nombre: r.cliente_nombre.clone().into(),
+                    rp_numero: r.rp_numero.clone().into(),
+                    estatus: r.estatus.clone().into(),
+                    estatus_imss: r.estatus_imss.clone().into(),
+                    f_entrega_imss: r.fecha_entrega_imss.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
+                    f_max_aprobacion_imss: r.fecha_maxima_aprobacion_imss.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
+                    f_aprobacion_imss: r.fecha_aprobacion_imss.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
+                    f_max_entrega_revision: r.fecha_maxima_entrega_revision.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
+                    f_entrega_revision: r.fecha_entrega_revision.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
+                    f_max_entrega_imss: r.fecha_maxima_entrega_imss.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
+                    f_aprobacion_prorroga: r.fecha_aprobacion_prorroga.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
+                    f_entrega_con_prorroga: r.fecha_entrega_con_prorroga.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
+                    pidio_prorroga: r.pidio_prorroga,
+                    has_entrega_imss: r.fecha_entrega_imss.is_some(),
+                    has_max_aprobacion_imss: r.fecha_maxima_aprobacion_imss.is_some(),
+                    has_aprobacion_imss: r.fecha_aprobacion_imss.is_some(),
+                    has_max_entrega_rev: r.fecha_maxima_entrega_revision.is_some(),
+                    has_entrega_rev: r.fecha_entrega_revision.is_some(),
+                    has_max_entrega_imss: r.fecha_maxima_entrega_imss.is_some(),
+                    has_aprobacion_prorroga: r.fecha_aprobacion_prorroga.is_some(),
+                    has_entrega_con_prorroga: r.fecha_entrega_con_prorroga.is_some(),
+                };
+                app_data.set_cal_selected_revision_id(sel_id.into());
+                app_data.set_cal_selected_revision(item);
+                app_data.set_cal_has_selected_revision(true);
+            } else {
+                app_data.set_cal_selected_revision_id("".into());
+                app_data.set_cal_has_selected_revision(false);
+            }
         } else {
             app_data.set_cal_selected_revision_id("".into());
             app_data.set_cal_has_selected_revision(false);
         }
-    } else {
-        app_data.set_cal_selected_revision_id("".into());
-        app_data.set_cal_has_selected_revision(false);
     }
 
     // 5. KPIs

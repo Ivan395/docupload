@@ -98,7 +98,7 @@ export component CalendarioView inherits Rectangle {
                                 alignment: center;
                                 spacing: 1px;
                                 Text {
-                                    text: AppData.cal_total_holidays_count + " Inhábiles IMSS";
+                                    text: AppData.cal_total_holidays_count == 1 ? "1 Inhábil IMSS" : AppData.cal_total_holidays_count + " Inhábiles IMSS";
                                     font-size: 12.5px;
                                     font-weight: 800;
                                     color: #92400e;
@@ -131,7 +131,7 @@ export component CalendarioView inherits Rectangle {
                                 alignment: center;
                                 spacing: 1px;
                                 Text {
-                                    text: AppData.cal_total_revisions_count + " Revisiones";
+                                    text: AppData.cal_total_revisions_count == 1 ? "1 Revisión" : AppData.cal_total_revisions_count + " Revisiones";
                                     font-size: 12.5px;
                                     font-weight: 800;
                                     color: #1e40af;
@@ -211,6 +211,48 @@ export component CalendarioView inherits Rectangle {
                         btn_add_hol := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { AppLogic.cal_open_add_holiday_modal(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Aviso mientras se prepara la base local en segundo plano
+        if AppData.db_preparando : Rectangle {
+            background: #fffbeb;
+            border-radius: 12px;
+            border-width: 1.5px;
+            border-color: #fcd34d;
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text {
+                        text: "⏳";
+                        font-size: 24px;
+                        vertical-alignment: top;
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: "Preparando la base de este equipo";
+                            font-size: 15px;
+                            font-weight: 800;
+                            color: #92400e;
+                        }
+                        Text {
+                            text: "Las revisiones y los días festivos aparecerán al terminar.";
+                            font-size: 12.5px;
+                            color: #78350f;
+                            wrap: word-wrap;
                         }
                     }
                 }
