@@ -189,17 +189,17 @@ export component DocumentosModal inherits ModalOverlay {
                     PestanaDoc {
                         texto: "De la revisión (" + AppData.doc_count_revision + ")";
                         activo: AppData.doc_tab == 0;
-                        clicked => { AppLogic.documentos_cambiar_tab(0); }
+                        clicked => { scope.focus(); AppLogic.documentos_cambiar_tab(0); }
                     }
                     PestanaDoc {
                         texto: "Del cliente (" + AppData.doc_count_cliente + ")";
                         activo: AppData.doc_tab == 1;
-                        clicked => { AppLogic.documentos_cambiar_tab(1); }
+                        clicked => { scope.focus(); AppLogic.documentos_cambiar_tab(1); }
                     }
                     PestanaDoc {
                         texto: "Lista de control";
                         activo: AppData.doc_tab == 2;
-                        clicked => { AppLogic.documentos_cambiar_tab(2); }
+                        clicked => { scope.focus(); AppLogic.documentos_cambiar_tab(2); }
                     }
                 }
 
