@@ -178,6 +178,7 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
                 // anterior a 0.6.15 rechazaba todos los borrados («cannot delete from scalar»).
                 None => json!({}),
             };
+            let campos = limpiar_nulos_insercion(&e.op, campos);
             lote.push(json!({"tabla": e.tabla, "id": e.id.to_string(), "op": e.op, "campos": campos, "hlc": hlc}));
             desde = e.seq;
             entradas.push(e);
@@ -193,9 +194,14 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
         // Red fuera de la transacción local: las filas a releer se calculan con los resultados (sin tocar la base)
         // y se descargan del servidor antes de abrir la escritura local. Si la descarga falla, nada queda a medias.
         let releer = filas_a_releer(&entradas, &resultados);
-        let mut descargadas = Vec::with_capacity(releer.len());
-        for (t, id) in &releer {
-            descargadas.push((t.clone(), *id, leer_fila_servidor(pg, t, id).await?));
+        let mut por_tabla: std::collections::BTreeMap<String, Vec<Uuid>> = std::collections::BTreeMap::new();
+        for (t, id) in releer {
+            por_tabla.entry(t).or_default().push(id);
+        }
+        let mut descargadas = Vec::new();
+        for (t, ids) in por_tabla {
+            let mut filas = leer_filas_servidor(pg, &t, &ids).await?;
+            descargadas.extend(ids.into_iter().map(|id| (t.clone(), id, filas.remove(&id))));
         }
         let mut con = base.escritura.acquire().await?;
         let mut tx = con.begin().await?;
@@ -270,8 +276,24 @@ async fn subir(base: &BaseLocal, pg: &PgPool, disp: &Uuid, r: &mut ResumenSync) 
     }
 }
 
-/// Filas que el servidor no aceptó tal cual (o que cambió al fusionarse) y hay que releer para dejar la base local
-/// igual que el servidor. Se calcula solo con los resultados, antes de abrir la transacción local.
+/// Quita las claves de primer nivel con valor `null` cuando `op` es `INSERT`.
+///
+/// La captura local de un alta incluye todas las columnas, también las vacías. Si la fila ya existe
+/// en el servidor (fusión por clave natural), un `null` con HLC más reciente borraría el dato bueno
+/// del servidor (p. ej. `analistas.usuario_pg`). Para filas nuevas el servidor ya ignora los `null`,
+/// así que omitirlos es equivalente. Un borrado intencional de campo viaja como `UPDATE` con `null`
+/// y no se toca. Tampoco se eliminan `null` anidados dentro de columnas JSON, `false`, `0` ni `""`.
+fn limpiar_nulos_insercion(op: &str, mut campos: Value) -> Value {
+    if op == "INSERT" && let Some(obj) = campos.as_object_mut() {
+        obj.retain(|_, v| !v.is_null());
+    }
+    campos
+}
+
+/// Filas que el servidor no aceptó tal cual o que fusionó con otra existente y hay que releer para dejar la base
+/// local igual que el servidor. Una fila `fusionado` se relee siempre con su `id_servidor` (aunque no traiga
+/// `campos_descartados`), porque la fila local conserva vacíos que en el servidor sí tienen dato. Se calcula solo
+/// con los resultados, antes de abrir la transacción local.
 fn filas_a_releer(entradas: &[Entrada], resultados: &[Value]) -> BTreeSet<(String, Uuid)> {
     let nulo = Value::Null;
     let mut releer = BTreeSet::new();
@@ -279,8 +301,7 @@ fn filas_a_releer(entradas: &[Entrada], resultados: &[Value]) -> BTreeSet<(Strin
         let res = resultados.iter().find(|x| x["i"].as_i64() == Some(pos as i64 + 1)).unwrap_or(&nulo);
         match res["estado"].as_str().unwrap_or("error") {
             "fusionado" => {
-                let srv = res["id_servidor"].as_str().and_then(|s| Uuid::parse_str(s).ok());
-                if let Some(srv) = srv.filter(|_| res.get("campos_descartados").is_some()) {
+                if let Some(srv) = res["id_servidor"].as_str().and_then(|s| Uuid::parse_str(s).ok()) {
                     releer.insert((e.tabla.clone(), srv));
                 }
             }
@@ -296,24 +317,62 @@ fn filas_a_releer(entradas: &[Entrada], resultados: &[Value]) -> BTreeSet<(Strin
     releer
 }
 
-/// Lee una fila del servidor (`None` si ya no existe). Hace red: no llamar con una transacción local abierta.
-async fn leer_fila_servidor(pg: &PgPool, t: &str, id: &Uuid) -> Resultado<Option<Value>> {
+/// Lee varias filas de una tabla del servidor en una sola consulta (las que ya no existen no vienen). Hace red: no
+/// llamar con una transacción local abierta.
+async fn leer_filas_servidor(pg: &PgPool, t: &str, ids: &[Uuid]) -> Resultado<std::collections::HashMap<Uuid, Value>> {
     tabla(t)?;
-    let fila: Option<Value> = crate::remoto::con_limite(
-        "la relectura de una fila del servidor",
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT to_jsonb(t) FROM public.{} t WHERE t.id = $1", q(t))))
-            .bind(id)
-            .fetch_optional(pg),
+    let filas: Vec<(Uuid, Value)> = crate::remoto::con_limite(
+        "la relectura de filas del servidor",
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT t.id, to_jsonb(t) FROM public.{} t WHERE t.id = ANY($1)", q(t))))
+            .bind(ids)
+            .fetch_all(pg),
     )
     .await?;
-    Ok(fila)
+    Ok(filas.into_iter().collect())
 }
 
-/// Deja la fila local igual a la del servidor (o la borra si en el servidor no existe). Solo escribe en local.
+/// Deja la fila local igual a la del servidor (o la borra si en el servidor no existe), sin pisar
+/// ediciones locales que sigan pendientes en `sync_salida` (`estado <> 'ENVIADO'`).
+///
+/// Las entradas del lote actual ya están marcadas `ENVIADO` en esta misma transacción, así que solo
+/// se sobreponen las que quedaron pendientes o en error. Si hay un `DELETE` pendiente, no se vuelve
+/// a crear la fila. En entradas `INSERT` solo se sobreponen valores no `null` (para no tapar datos
+/// del servidor con columnas vacías); en `UPDATE` se sobreponen todos, incluido `null`.
 async fn aplicar_fila_releida(con: &mut SqliteConnection, t: &str, id: &Uuid, fila: Option<&Value>) -> Resultado<()> {
     let tb = tabla(t)?;
     match fila.and_then(Value::as_object) {
-        Some(obj) => upsert_fila(con, tb, obj).await?,
+        Some(obj_srv) => {
+            let pendientes: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT op, campos FROM sync_salida WHERE tabla = ? AND id = ? AND estado <> 'ENVIADO' ORDER BY seq",
+            )
+            .bind(t)
+            .bind(id)
+            .fetch_all(&mut *con)
+            .await?;
+            if pendientes.iter().any(|(op, _)| op == "DELETE") {
+                return Ok(());
+            }
+            let mut combinado = obj_srv.clone();
+            for (op, campos_raw) in pendientes {
+                let Some(raw) = campos_raw.as_deref() else { continue };
+                let v: Value = match serde_json::from_str(raw) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        log::warn!("sync: campos inválidos en sync_salida al releer {t} {id}: {err}");
+                        continue;
+                    }
+                };
+                let Value::Object(campos_pg) = campos_hacia_pg(tb, &v) else { continue };
+                let es_insert = op == "INSERT";
+                for (k, val) in campos_pg {
+                    if k == "id" || (es_insert && val.is_null()) {
+                        continue;
+                    }
+                    combinado.insert(k, val);
+                }
+            }
+            upsert_fila(con, tb, &combinado).await?;
+        }
         None => {
             sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {} WHERE id = ?", q(t)))).bind(id).execute(&mut *con).await?;
         }
@@ -2463,5 +2522,289 @@ mod tests {
         );
 
         base.cerrar().await;
+    }
+
+    #[test]
+    fn limpiar_nulos_insercion_solo_quita_nulos_de_primer_nivel_en_insert() {
+        let entrada = json!({
+            "nombre": "CLIENTE DEMO",
+            "razon_social": null,
+            "activo": false,
+            "intentos": 0,
+            "nota": "",
+            "detalle": { "campo_vacio": null, "ok": true },
+        });
+        let ins = limpiar_nulos_insercion("INSERT", entrada);
+        assert_eq!(
+            ins,
+            json!({
+                "nombre": "CLIENTE DEMO",
+                "activo": false,
+                "intentos": 0,
+                "nota": "",
+                "detalle": { "campo_vacio": null, "ok": true },
+            })
+        );
+        assert!(ins.get("razon_social").is_none());
+
+        let upd = limpiar_nulos_insercion("UPDATE", json!({ "razon_social": null, "nombre": "OTRO" }));
+        assert_eq!(upd, json!({ "razon_social": null, "nombre": "OTRO" }));
+
+        let del = limpiar_nulos_insercion("DELETE", json!({ "extra": null }));
+        assert_eq!(del, json!({ "extra": null }));
+    }
+
+    #[test]
+    fn filas_a_releer_incluye_fusionado_sin_campos_descartados() {
+        let id_local = Uuid::now_v7();
+        let id_srv = Uuid::now_v7();
+        let entradas = vec![Entrada {
+            seq: 1,
+            tabla: "clientes".into(),
+            id: id_local,
+            op: "INSERT".into(),
+        }];
+        let resultados = vec![json!({
+            "i": 1,
+            "estado": "fusionado",
+            "id_servidor": id_srv.to_string(),
+        })];
+        let releer = filas_a_releer(&entradas, &resultados);
+        assert_eq!(releer, BTreeSet::from([("clientes".to_string(), id_srv)]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn aplicar_fila_releida_respeta_cambios_pendientes() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, _bov) = base_con_esquema(d.path()).await;
+        let id_upd = Uuid::now_v7();
+        let id_del = Uuid::now_v7();
+
+        let mut con = base.escritura.acquire().await.unwrap();
+        marcar_bajada(&mut con, true).await.unwrap();
+        sqlx::query("INSERT INTO clientes (id, nombre, razon_social, rfc) VALUES (?, ?, ?, ?)")
+            .bind(id_upd)
+            .bind("NOMBRE LOCAL")
+            .bind("RAZON LOCAL PENDIENTE")
+            .bind("XDEMO000001A")
+            .execute(&mut *con)
+            .await
+            .unwrap();
+        marcar_bajada(&mut con, false).await.unwrap();
+
+        // Pendiente local: UPDATE de razon_social (PENDIENTE), UPDATE ya ENVIADO de representante_legal,
+        // y DELETE pendiente de otra fila que no debe revivirse al releerla del servidor.
+        sqlx::query(
+            "INSERT INTO sync_salida (tabla, id, op, campos, hlc, estado) VALUES \
+                 ('clientes', ?, 'UPDATE', '{\"razon_social\":\"RAZON LOCAL PENDIENTE\"}', '000000000000002-0', 'PENDIENTE'), \
+                 ('clientes', ?, 'UPDATE', '{\"representante_legal\":\"REP VIEJO\"}', '000000000000001-0', 'ENVIADO'), \
+                 ('clientes', ?, 'DELETE', NULL, '000000000000003-0', 'PENDIENTE')",
+        )
+        .bind(id_upd)
+        .bind(id_upd)
+        .bind(id_del)
+        .execute(&mut *con)
+        .await
+        .unwrap();
+
+        let fila_srv_upd = json!({
+            "id": id_upd.to_string(),
+            "nombre": "NOMBRE SERVIDOR",
+            "razon_social": "RAZON SERVIDOR",
+            "rfc": "XDEMO000001A",
+            "representante_legal": "REP SERVIDOR",
+            "inserted_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+        });
+        let fila_srv_del = json!({
+            "id": id_del.to_string(),
+            "nombre": "CLIENTE BORRADO LOCAL",
+            "rfc": "XDEMO000002B",
+            "inserted_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+        });
+
+        marcar_bajada(&mut con, true).await.unwrap();
+        aplicar_fila_releida(&mut con, "clientes", &id_upd, Some(&fila_srv_upd)).await.unwrap();
+        aplicar_fila_releida(&mut con, "clientes", &id_del, Some(&fila_srv_del)).await.unwrap();
+        marcar_bajada(&mut con, false).await.unwrap();
+
+        let leida: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT nombre, razon_social, rfc, representante_legal FROM clientes WHERE id = ?",
+        )
+        .bind(id_upd)
+        .fetch_one(&mut *con)
+        .await
+        .unwrap();
+        assert_eq!(
+            leida,
+            (
+                "NOMBRE SERVIDOR".into(),
+                Some("RAZON LOCAL PENDIENTE".into()),
+                Some("XDEMO000001A".into()),
+                Some("REP SERVIDOR".into()),
+            )
+        );
+
+        let revivida: i64 = sqlx::query_scalar("SELECT count(*) FROM clientes WHERE id = ?")
+            .bind(id_del)
+            .fetch_one(&mut *con)
+            .await
+            .unwrap();
+        assert_eq!(revivida, 0, "un DELETE pendiente no debe permitir revivir la fila");
+
+        // Extra: un INSERT pendiente con null no pisa el dato del servidor; sí sobrepone los no nulos.
+        let id_ins = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO sync_salida (tabla, id, op, campos, hlc, estado) VALUES \
+                 ('clientes', ?, 'INSERT', '{\"nombre\":\"ALTA LOCAL\",\"razon_social\":null,\"curp\":\"CURPDEMO0000000001\"}', '000000000000001-0', 'PENDIENTE')",
+        )
+        .bind(id_ins)
+        .execute(&mut *con)
+        .await
+        .unwrap();
+        let fila_srv_ins = json!({
+            "id": id_ins.to_string(),
+            "nombre": "ALTA SERVIDOR",
+            "razon_social": "RAZON BUENA SERVIDOR",
+            "rfc": "XDEMO000003C",
+            "inserted_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+        });
+        marcar_bajada(&mut con, true).await.unwrap();
+        aplicar_fila_releida(&mut con, "clientes", &id_ins, Some(&fila_srv_ins)).await.unwrap();
+        marcar_bajada(&mut con, false).await.unwrap();
+        let leida_ins: (String, Option<String>, Option<String>) =
+            sqlx::query_as("SELECT nombre, razon_social, curp FROM clientes WHERE id = ?")
+                .bind(id_ins)
+                .fetch_one(&mut *con)
+                .await
+                .unwrap();
+        assert_eq!(
+            leida_ins,
+            (
+                "ALTA LOCAL".into(),
+                Some("RAZON BUENA SERVIDOR".into()),
+                Some("CURPDEMO0000000001".into()),
+            )
+        );
+
+        drop(con);
+        base.cerrar().await;
+    }
+
+    /// Un alta hecha sin red que se fusiona por clave natural no debe borrar datos existentes del servidor;
+    /// un UPDATE intencional a NULL sí debe borrarlos.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requiere DOCU_PRUEBA_PG_URL_A y DOCU_PRUEBA_PG_URL_B"]
+    async fn alta_sin_red_no_borra_datos_del_servidor() {
+        let (Ok(url_a), Ok(url_b)) = (std::env::var("DOCU_PRUEBA_PG_URL_A"), std::env::var("DOCU_PRUEBA_PG_URL_B")) else { return };
+        let d = tempfile::tempdir().unwrap();
+        let (a, pg_a, _bov_a) = equipo(url_a, &d.path().join("a")).await;
+        let (b, pg_b, _bov_b) = equipo(url_b, &d.path().join("b")).await;
+
+        let sufijo = Uuid::now_v7().simple().to_string().to_uppercase();
+        let rfc = format!("Z{}", &sufijo[sufijo.len() - 12..]).to_uppercase();
+        let nombre_a = format!("PRUEBA ALTA A {sufijo}");
+        let nombre_b = format!("PRUEBA ALTA B {sufijo}");
+        let razon = format!("RAZON SOCIAL A {sufijo}");
+
+        // A crea un cliente con RFC y razón social, y sincroniza.
+        let id_a = Uuid::now_v7();
+        sqlx::query("INSERT INTO clientes (id, nombre, rfc, razon_social) VALUES (?, ?, ?, ?)")
+            .bind(id_a)
+            .bind(&nombre_a)
+            .bind(&rfc)
+            .bind(&razon)
+            .execute(&a.escritura)
+            .await
+            .unwrap();
+        let ra = sincronizar_solo_bd(&a, &pg_a).await.unwrap();
+        assert_eq!((ra.con_error, ra.rechazados), (0, 0), "{}", ra.texto());
+
+        // B, sin bajar cambios, crea el mismo RFC con otro id y sin razón social, y sincroniza.
+        let id_b = Uuid::now_v7();
+        sqlx::query("INSERT INTO clientes (id, nombre, rfc) VALUES (?, ?, ?)")
+            .bind(id_b)
+            .bind(&nombre_b)
+            .bind(&rfc)
+            .execute(&b.escritura)
+            .await
+            .unwrap();
+        let rb = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!((rb.con_error, rb.rechazados), (0, 0), "{}", rb.texto());
+        assert_eq!(rb.fusionados, 1, "el alta de B debe fusionarse con la de A: {}", rb.texto());
+
+        let razon_srv: Option<String> = sqlx::query_scalar("SELECT razon_social FROM public.clientes WHERE id = $1")
+            .bind(id_a)
+            .fetch_one(&pg_a)
+            .await
+            .unwrap();
+        assert_eq!(razon_srv, Some(razon.clone()), "la razón social debe seguir en el servidor");
+
+        let clientes_b = cliente_por_rfc(&b, &rfc).await;
+        assert_eq!(clientes_b.len(), 1, "un solo cliente con ese RFC en B");
+        assert_eq!(clientes_b[0].0, id_a, "gana el id de A");
+        assert_eq!(razon_social(&b, id_a).await, Some(razon.clone()), "la razón social debe estar en la base de B");
+        let cola_b: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_salida").fetch_one(&b.lectura).await.unwrap();
+        assert_eq!(cola_b, 0, "la cola de B debe quedar vacía");
+
+        // B pone razón social NULL con UPDATE, sincroniza, y en el servidor queda NULL.
+        sqlx::query("UPDATE clientes SET razon_social = NULL WHERE id = ?")
+            .bind(id_a)
+            .execute(&b.escritura)
+            .await
+            .unwrap();
+        let rb2 = sincronizar_solo_bd(&b, &pg_b).await.unwrap();
+        assert_eq!((rb2.con_error, rb2.rechazados), (0, 0), "{}", rb2.texto());
+        let razon_srv_nula: Option<String> = sqlx::query_scalar("SELECT razon_social FROM public.clientes WHERE id = $1")
+            .bind(id_a)
+            .fetch_one(&pg_a)
+            .await
+            .unwrap();
+        assert_eq!(razon_srv_nula, None, "un UPDATE intencional a NULL sí debe borrar razon_social en el servidor");
+
+        // Analista: enviar un INSERT de analistas con id nuevo, el nombre del analista de A y usuario_pg null
+        // pasado por limpiar_nulos_insercion; usuario_pg no debe cambiar en el servidor.
+        let (id_analista, nombre_analista, usuario_pg_antes): (Uuid, String, String) = sqlx::query_as(
+            "SELECT id, nombre, usuario_pg FROM public.analistas WHERE usuario_pg = current_user",
+        )
+        .fetch_one(&pg_a)
+        .await
+        .unwrap();
+        let campos_analista = limpiar_nulos_insercion(
+            "INSERT",
+            json!({
+                "nombre": nombre_analista,
+                "usuario_pg": null,
+            }),
+        );
+        assert!(campos_analista.get("usuario_pg").is_none());
+        let disp_a = dispositivo(&a).await.unwrap();
+        let hlc = format!("{:015}-{}", chrono::Utc::now().timestamp_millis(), disp_a.simple());
+        let lote = json!([{
+            "tabla": "analistas",
+            "id": Uuid::now_v7().to_string(),
+            "op": "INSERT",
+            "campos": campos_analista,
+            "hlc": hlc,
+        }]);
+        let resp: Value = sqlx::query_scalar("SELECT public.sync_aplicar_lote($1, $2)")
+            .bind(disp_a)
+            .bind(Json(lote))
+            .fetch_one(&pg_a)
+            .await
+            .unwrap();
+        assert_eq!(resp["resultados"][0]["estado"].as_str(), Some("fusionado"), "{resp}");
+        let usuario_pg_despues: Option<String> = sqlx::query_scalar("SELECT usuario_pg FROM public.analistas WHERE id = $1")
+            .bind(id_analista)
+            .fetch_one(&pg_a)
+            .await
+            .unwrap();
+        assert_eq!(usuario_pg_despues.as_deref(), Some(usuario_pg_antes.as_str()), "usuario_pg no debe cambiar");
+
+        for base in [a, b] {
+            base.cerrar().await;
+        }
     }
 }

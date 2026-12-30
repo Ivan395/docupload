@@ -211,6 +211,28 @@ pub fn fetch_catalogos_bundle(client: &mut Client) -> Result<CatalogosBundle, St
     Ok(bundle)
 }
 
+/// Cuenta cuántos de los 9 catálogos base tienen al menos una fila en una sola consulta con EXISTS.
+pub fn contar_catalogos_cargados(client: &mut Client) -> Result<i32, String> {
+    let row = client
+        .query_one(
+            r#"
+            SELECT
+                (CASE WHEN EXISTS (SELECT 1 FROM tipos_personas) THEN 1 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM clases) THEN 1 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM clasificaciones_clientes) THEN 1 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM clasificaciones_registros_patronales) THEN 1 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM regimenes_fiscales) THEN 1 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM fracciones) THEN 1 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM delegaciones) THEN 1 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM subdelegaciones) THEN 1 ELSE 0 END)
+                + (CASE WHEN EXISTS (SELECT 1 FROM imss_inhabiles) THEN 1 ELSE 0 END)
+            "#,
+            &[],
+        )
+        .map_err(|e| format!("Error contando catálogos cargados: {}", e))?;
+    Ok(row.get(0))
+}
+
 pub fn fetch_regimenes_by_tipo_persona(
     client: &mut Client,
     tipo_persona: &str,
@@ -1562,6 +1584,28 @@ mod tests {
         assert_eq!(etiqueta_datos(true, false), "Solo nóminas");
         assert_eq!(etiqueta_datos(false, true), "Solo cédulas");
         assert_eq!(etiqueta_datos(false, false), "Sin nóminas ni cédulas");
+    }
+
+    #[test]
+    fn contar_catalogos_cargados_vacia_y_con_dos_catalogos() {
+        let mut c = crate::db::local::pruebas::conectar();
+        let base = contar_catalogos_cargados(&mut c).expect("contar catálogos base vacía");
+        assert_eq!(base, 0);
+
+        c.execute(
+            "INSERT INTO tipos_personas (tipo) VALUES ('MORAL PRUEBA')",
+            &[],
+        )
+        .expect("insertar tipo persona ficticio");
+        c.execute(
+            "INSERT INTO clases (nombre, descripcion) VALUES ('I', 'Riesgo mínimo de prueba')",
+            &[],
+        )
+        .expect("insertar clase ficticia");
+
+        let con_dos = contar_catalogos_cargados(&mut c).expect("contar catálogos con dos filas");
+        assert_eq!(con_dos - base, 2);
+        assert_eq!(con_dos, 2);
     }
 }
 

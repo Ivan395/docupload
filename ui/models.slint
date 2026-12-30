@@ -1046,7 +1046,7 @@ export global AppData {
     in-out property <int> total_clientes_count: 0;
     in-out property <int> total_rp_count: 0;
     in-out property <int> total_empleados_activos_count: 0;
-    in-out property <string> catalogos_loaded_str: "100% (9 Catálogos)";
+    in-out property <string> catalogos_loaded_str: "";
 
     // Estado y Diagnóstico de Base de Datos PostgreSQL
     in-out property <bool> db_connected: false;
@@ -1812,7 +1812,7 @@ export global AppData {
     // Calendario Fiscal & Revisiones IMSS
     in-out property <int> cal_view_year: 0; // 0: sin elegir, se abre en el mes actual
     in-out property <int> cal_view_month: 0;
-    in-out property <string> cal_month_name: "Septiembre 2026";
+    in-out property <string> cal_month_name: "";
     in-out property <[CalendarDayCell]> cal_day_cells: [];
     in-out property <[CalendarRevisionItem]> cal_revisions_list: [];
     in-out property <[CalendarHolidayItem]> cal_holidays_list: [];

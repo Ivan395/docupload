@@ -125,6 +125,8 @@ mod duplicados_ui;
 mod sync_usuario;
 #[cfg(test)]
 mod pruebas_golden_excel;
+#[cfg(test)]
+mod pruebas_modales_ui;
 #[cfg(test)] mod captura_ui;
 #[cfg(test)] mod captura_vistas_ui;
 #[cfg(test)] mod captura_errores_ui;
@@ -295,6 +297,17 @@ fn aplicar_estado_bd(app_data: &AppData, diag: &crate::db::client::PostgresDiagn
     }
 }
 
+/// Refresca los clientes, las estadísticas globales y, si están visibles, el calendario (8) o permisos (12).
+fn refrescar_datos_ui(ui: &MainWindow, pool: &Arc<DbPool>) {
+    load_clientes_ui(ui, pool);
+    update_global_stats(ui, pool);
+    match ui.global::<AppData>().get_current_view() {
+        8 => load_calendar_ui(ui, pool, None, None, None),
+        12 => crate::colaboracion_view_logic::al_abrir_vista_permisos(ui, Some(pool.clone())),
+        _ => {}
+    }
+}
+
 /// Abre la base local en un hilo de trabajo (la prepara si falta) y actualiza la interfaz al terminar.
 fn abrir_base_en_segundo_plano(ui_weak: slint::Weak<MainWindow>, inhabiles: Arc<RwLock<HashSet<chrono::NaiveDate>>>) {
     if ABRIENDO_BASE.swap(true, Ordering::SeqCst) {
@@ -344,8 +357,7 @@ fn abrir_base_en_segundo_plano(ui_weak: slint::Weak<MainWindow>, inhabiles: Arc<
             match resultado {
                 Ok(preparada) => {
                     if let Some(pool) = crate::db::get_global_pool() {
-                        load_clientes_ui(&ui, &pool);
-                        update_global_stats(&ui, &pool);
+                        refrescar_datos_ui(&ui, &pool);
                     }
                     let mensaje = match preparada {
                         crate::db::client::BasePreparada::Existente | crate::db::client::BasePreparada::DelServidor => {
@@ -1040,6 +1052,11 @@ fn aplicar_limites_a_ficha(app_data: &AppData, limites: &crate::plazos_tramite::
     app_data.set_rev_form_fecha_entrega_con_prorroga(fmt(limites.con_prorroga));
 }
 
+/// Determina si una revisión cuenta como vigente («en término legal»): no finalizada y no vencida.
+fn revision_en_termino(finalizada: bool, vencida: bool) -> bool {
+    !finalizada && !vencida
+}
+
 fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
     if rp_id.trim().is_empty() {
         ui.global::<AppData>().set_revisiones_list(ModelRc::new(VecModel::default()));
@@ -1077,11 +1094,31 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
     let search = app_data.get_revisiones_search().to_lowercase();
     let filter_tab = app_data.get_revisiones_filter_tab();
 
+    let hoy = chrono::Local::now().date_naive();
+    let revs_con_estado: Vec<_> = revs
+        .into_iter()
+        .map(|r| {
+            let limite_entrega = limite_entrega_revision(
+                r.fecha_maxima_entrega_revision,
+                r.prorroga_pedida,
+                r.fecha_aprobacion_prorroga,
+                r.fecha_entrega_con_prorroga,
+            );
+            let estado_entrega = estado_entrega_revision(
+                r.fecha_maxima_entrega_revision,
+                limite_entrega,
+                r.fecha_entrega_revision,
+                hoy,
+            );
+            (r, estado_entrega)
+        })
+        .collect();
+
     let mut vigentes_count = 0;
     let mut prorrogas_count = 0;
     let mut prorrogas_autorizadas = 0;
 
-    for r in &revs {
+    for (r, estado_entrega) in &revs_con_estado {
         if r.prorroga_pedida {
             prorrogas_count += 1;
             if r.fecha_aprobacion_prorroga.is_some() {
@@ -1092,7 +1129,7 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
             crate::db::fases_revision::TipoFase::Revision,
             &r.estatus,
         ) == 2;
-        if !finalizada {
+        if revision_en_termino(finalizada, estado_entrega.es_vencida()) {
             vigentes_count += 1;
         }
     }
@@ -1101,9 +1138,9 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
     app_data.set_revisiones_prorrogas_count(prorrogas_count);
     app_data.set_revisiones_prorrogas_autorizadas(prorrogas_autorizadas);
 
-    let mut filtered: Vec<RevisionData> = revs
+    let mut filtered: Vec<RevisionData> = revs_con_estado
         .into_iter()
-        .filter(|r| {
+        .filter(|(r, _)| {
             let finalizada = crate::db::fases_revision::indice_fase(
                 crate::db::fases_revision::TipoFase::Revision,
                 &r.estatus,
@@ -1141,7 +1178,7 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
             }
             true
         })
-        .map(|r| {
+        .map(|(r, estado_entrega)| {
             let eventos = Uuid::parse_str(&r.id)
                 .ok()
                 .and_then(|id| historial_por_rev.get(&id))
@@ -1152,18 +1189,6 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
                 &r.estatus_imss,
                 eventos,
                 r.pidio_prorroga,
-            );
-            let limite_entrega = limite_entrega_revision(
-                r.fecha_maxima_entrega_revision,
-                r.prorroga_pedida,
-                r.fecha_aprobacion_prorroga,
-                r.fecha_entrega_con_prorroga,
-            );
-            let estado_entrega = estado_entrega_revision(
-                r.fecha_maxima_entrega_revision,
-                limite_entrega,
-                r.fecha_entrega_revision,
-                chrono::Local::now().date_naive(),
             );
             let entrega_revision_vencida = estado_entrega.es_vencida();
             RevisionData {
@@ -1335,6 +1360,33 @@ fn load_obras_ui(ui: &MainWindow, pool: &DbPool, revision_id: &str) {
     app_data.set_obras_list(ModelRc::new(VecModel::from(filtered)));
 }
 
+const OPCION_SIN_CONCEPTO: &str = "-- Seleccionar Concepto Diferencia --";
+
+/// Carga los conceptos de nómina desde la base y publica `AppData.conceptos_combo`.
+/// Devuelve las opciones obtenidas (vacío si falla la consulta) para mapear id ↔ etiqueta.
+/// Solo se llama al abrir la ventana de revisión: cambiar la lista con la ventana abierta reinicia la selección.
+fn cargar_conceptos_combo(
+    ui: &MainWindow,
+    client: &mut crate::db::local::Client,
+) -> Vec<ConceptoOption> {
+    match fetch_conceptos_options(client) {
+        Ok(opts) => {
+            let mut con_strings = Vec::with_capacity(opts.len() + 1);
+            con_strings.push(SharedString::from(OPCION_SIN_CONCEPTO));
+            for co in &opts {
+                con_strings.push(SharedString::from(co.etiqueta.as_str()));
+            }
+            ui.global::<AppData>()
+                .set_conceptos_combo(ModelRc::new(VecModel::from(con_strings)));
+            opts
+        }
+        Err(e) => {
+            log::warn!("No se pudieron cargar los conceptos de nómina: {e}");
+            Vec::new()
+        }
+    }
+}
+
 fn update_global_stats(ui: &MainWindow, pool: &DbPool) {
     if let Ok(mut client) = pool.get() {
         let app_data = ui.global::<AppData>();
@@ -1343,8 +1395,6 @@ fn update_global_stats(ui: &MainWindow, pool: &DbPool) {
         let need_combos = app_data.get_tipos_personas_combo().row_count() == 0;
         if need_combos {
             if let Ok(bundle) = fetch_catalogos_bundle(&mut client) {
-                app_data.set_catalogos_loaded_str("100% (9 Catálogos)".into());
-
                 // Tipos personas combo
                 let mut tp_strings = vec!["-- Seleccionar Tipo Persona --".to_string()];
                 for tp in bundle.tipos_personas {
@@ -1361,15 +1411,15 @@ fn update_global_stats(ui: &MainWindow, pool: &DbPool) {
                 let c_models: Vec<SharedString> = c_strings.into_iter().map(|s| s.into()).collect();
                 app_data.set_clases_combo(ModelRc::new(VecModel::from(c_models)));
             }
+        }
 
-            // Conceptos combo
-            if let Ok(conc_opts) = fetch_conceptos_options(&mut client) {
-                let mut con_strings = vec!["-- Seleccionar Concepto Diferencia --".to_string()];
-                for co in conc_opts {
-                    con_strings.push(co.nombre);
-                }
-                let con_models: Vec<SharedString> = con_strings.into_iter().map(|s| s.into()).collect();
-                app_data.set_conceptos_combo(ModelRc::new(VecModel::from(con_models)));
+        // Conteo real de catálogos con datos (fuera de need_combos porque los combos traen opciones de relleno)
+        match contar_catalogos_cargados(&mut client) {
+            Ok(0) => app_data.set_catalogos_loaded_str("".into()),
+            Ok(n) => app_data.set_catalogos_loaded_str(n.to_string().into()),
+            Err(e) => {
+                log::warn!("No se pudo contar los catálogos cargados: {e}");
+                app_data.set_catalogos_loaded_str("".into());
             }
         }
 
@@ -4480,6 +4530,55 @@ fn main() -> Result<(), slint::PlatformError> {
     // El asa global se captura desde ya: aunque la base aún no esté abierta, cuando se abra (aquí o en el hilo de
     // preparación) todos los callbacks la verán. Por eso `db_pool` siempre es `Some`.
     let imss_inhabiles: Arc<RwLock<HashSet<chrono::NaiveDate>>> = Arc::new(RwLock::new(HashSet::new()));
+    {
+        let ui_weak_base = main_window.as_weak();
+        let inhabiles_base = imss_inhabiles.clone();
+        crate::sync_local::registrar_observador_base_llenada(Box::new(move || {
+            let Some(pool) = crate::db::get_global_pool() else {
+                return;
+            };
+            if let Ok(mut client) = pool.get() {
+                match fetch_imss_inhabiles(&mut client) {
+                    Ok(set) => {
+                        if let Ok(mut inhabiles_lock) = inhabiles_base.write() {
+                            *inhabiles_lock = set;
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("No se pudieron recargar los días inhábiles tras llenar la base: {e}");
+                    }
+                }
+            }
+            let ui_weak_ui = ui_weak_base.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui_weak_ui.upgrade() else { return };
+                let Some(pool) = crate::db::get_global_pool() else { return };
+                let selected_cid = ui.global::<AppData>().get_selected_cliente_id().to_string();
+                let cliente_desaparecido = !selected_cid.trim().is_empty() && match Uuid::parse_str(selected_cid.trim()) {
+                    Ok(cid_uuid) => match pool.get() {
+                        Ok(mut client) => match client.query_opt("SELECT 1 FROM clientes WHERE id = $1", &[&cid_uuid]) {
+                            Ok(None) => true,
+                            Ok(Some(_)) => false,
+                            Err(e) => {
+                                log::warn!("No se pudo verificar si el cliente seleccionado sigue existiendo: {e}");
+                                false
+                            }
+                        },
+                        Err(e) => {
+                            log::warn!("No se pudo abrir conexión para verificar el cliente seleccionado: {e}");
+                            false
+                        }
+                    },
+                    Err(_) => true,
+                };
+                if cliente_desaparecido {
+                    ui.global::<AppLogic>().invoke_navigate_view(1);
+                }
+                refrescar_datos_ui(&ui, &pool);
+                show_toast_message(&ui, "Los datos del servidor ya están en este equipo.");
+            });
+        }));
+    }
     let db_pool: Option<Arc<DbPool>> = Some(crate::db::pool_global());
     if docu_local::perfil::RutasPerfil::predeterminada().db().exists() {
         match create_pool(8) {
@@ -5847,7 +5946,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let ui_weak = main_window.as_weak();
+        let pool_clone = db_pool.clone();
         app_logic.on_open_new_revision_dialog(move || {
+            let pool_clone = crate::db::get_global_pool().or_else(|| pool_clone.clone());
             if let Some(ui) = ui_weak.upgrade() {
                 let app_data = ui.global::<AppData>();
                 let rp_id = app_data.get_selected_rp_id().to_string();
@@ -5864,7 +5965,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 app_data.set_rev_form_id("".into());
                 app_data.set_rev_form_nombre("".into());
                 app_data.set_rev_form_folio("".into());
-                app_data.set_rev_form_concepto_val("-- Seleccionar Concepto Diferencia --".into());
+                if let Some(ref pool) = pool_clone {
+                    if let Ok(mut client) = pool.get() {
+                        cargar_conceptos_combo(&ui, &mut client);
+                    }
+                }
+                app_data.set_rev_form_concepto_val(OPCION_SIN_CONCEPTO.into());
                 app_data.set_rev_form_estatus_val("Inicia en INICIADA".into());
                 app_data.set_rev_form_estatus_imss_val("Inicia en CORP 01".into());
                 app_data.set_rev_form_fecha_entrega_rev("".into());
@@ -5911,19 +6017,18 @@ fn main() -> Result<(), slint::PlatformError> {
                                 let folio_edit = if r.folio.trim() == "S/F" { "" } else { r.folio.trim() };
                                 app_data.set_rev_form_folio(folio_edit.into());
 
-                                let concepto_selected = if let Some(ref conc_id) = r.id_concepto_diferencia {
-                                    if !conc_id.trim().is_empty()
-                                        && !r.concepto_diferencia.trim().is_empty()
-                                        && r.concepto_diferencia != "Sin Concepto Asignado"
-                                        && !r.concepto_diferencia.starts_with("--")
-                                    {
-                                        r.concepto_diferencia.clone()
-                                    } else {
-                                        "-- Seleccionar Concepto Diferencia --".to_string()
-                                    }
-                                } else {
-                                    "-- Seleccionar Concepto Diferencia --".to_string()
-                                };
+                                let conceptos_opts = cargar_conceptos_combo(&ui, &mut client);
+                                let concepto_selected = r
+                                    .id_concepto_diferencia
+                                    .as_deref()
+                                    .filter(|id| !id.trim().is_empty())
+                                    .and_then(|id| {
+                                        conceptos_opts
+                                            .iter()
+                                            .find(|c| c.id == id.trim())
+                                            .map(|c| c.etiqueta.clone())
+                                    })
+                                    .unwrap_or_else(|| OPCION_SIN_CONCEPTO.to_string());
                                 app_data.set_rev_form_concepto_val(concepto_selected.into());
 
                                 let est_val = crate::db::fases_revision::fase_canonica(
@@ -6068,20 +6173,32 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     };
 
-                    let conc_id = if !concepto_val.trim().is_empty()
-                        && !concepto_val.starts_with("--")
-                        && concepto_val != "Sin Concepto Asignado"
+                    let concepto_trim = concepto_val.trim();
+                    let (conc_id, conc_name) = if !concepto_trim.is_empty()
+                        && !concepto_trim.starts_with("--")
+                        && concepto_trim != "Sin Concepto Asignado"
                     {
-                        client.query_one("SELECT id FROM conceptos WHERE nombre = $1 LIMIT 1", &[&concepto_val.trim()])
-                            .map(|r| { let u: uuid::Uuid = r.get(0); u.to_string() }).ok()
+                        let conceptos_opts = match fetch_conceptos_options(&mut client) {
+                            Ok(lista) => lista,
+                            Err(e) => {
+                                form_errors::mostrar_error_general(
+                                    &ui,
+                                    "No se pudieron consultar los conceptos",
+                                    &format!("Error al consultar conceptos de nómina: {}", e),
+                                );
+                                return;
+                            }
+                        };
+                        match conceptos_opts.iter().find(|c| c.etiqueta == concepto_trim) {
+                            Some(encontrado) => (Some(encontrado.id.clone()), encontrado.nombre.clone()),
+                            None => {
+                                errores.agregar("concepto", "El concepto elegido ya no existe. Elige otro.");
+                                form_errors::mostrar_errores(&ui, &errores);
+                                return;
+                            }
+                        }
                     } else {
-                        None
-                    };
-
-                    let conc_name = if conc_id.is_some() {
-                        concepto_val.trim().to_string()
-                    } else {
-                        "Sin Concepto Asignado".to_string()
+                        (None, "Sin Concepto Asignado".to_string())
                     };
 
                     let holidays_set = holidays_clone.read().unwrap_or_else(|e| e.into_inner());
@@ -9778,4 +9895,36 @@ mod tests_mensajes_obras {
     }
 }
 
+#[cfg(test)]
+mod tests_revision_en_termino {
+    use super::*;
 
+    #[test]
+    fn cuenta_solo_no_finalizadas_y_no_vencidas() {
+        let hoy = chrono::NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let pasada = chrono::NaiveDate::from_ymd_opt(2026, 6, 10).unwrap();
+        let futura = chrono::NaiveDate::from_ymd_opt(2026, 6, 20).unwrap();
+
+        // Finalizada → no cuenta (en plazo ni vencida)
+        assert!(!revision_en_termino(true, false));
+        assert!(!revision_en_termino(true, true));
+
+        // Vencida → no cuenta
+        let lim_vencida = limite_entrega_revision(Some(pasada), false, None, None);
+        let est_vencida = estado_entrega_revision(Some(pasada), lim_vencida, None, hoy);
+        assert!(est_vencida.es_vencida());
+        assert!(!revision_en_termino(false, est_vencida.es_vencida()));
+
+        // En plazo → cuenta
+        let lim_en_plazo = limite_entrega_revision(Some(futura), false, None, None);
+        let est_en_plazo = estado_entrega_revision(Some(futura), lim_en_plazo, None, hoy);
+        assert!(!est_en_plazo.es_vencida());
+        assert!(revision_en_termino(false, est_en_plazo.es_vencida()));
+
+        // Sin fecha límite → cuenta
+        let lim_ninguno = limite_entrega_revision(None, false, None, None);
+        let est_sin_limite = estado_entrega_revision(None, lim_ninguno, None, hoy);
+        assert!(!est_sin_limite.es_vencida());
+        assert!(revision_en_termino(false, est_sin_limite.es_vencida()));
+    }
+}
