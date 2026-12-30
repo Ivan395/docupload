@@ -27,6 +27,7 @@ static DISPARADOR_SYNC: OnceLock<Arc<(Mutex<bool>, Condvar)>> = OnceLock::new();
 
 type ObservadorRemoto = Arc<dyn Fn() + Send + Sync + 'static>;
 static OBSERVADORES_REMOTOS: OnceLock<Mutex<Vec<ObservadorRemoto>>> = OnceLock::new();
+static OBSERVADORES_BASE_LLENADA: OnceLock<Mutex<Vec<ObservadorRemoto>>> = OnceLock::new();
 static ESCUCHA_RT_INICIADA: AtomicBool = AtomicBool::new(false);
 
 fn disparador_sync() -> &'static Arc<(Mutex<bool>, Condvar)> {
@@ -48,6 +49,28 @@ pub fn registrar_observador_remoto(cb: Box<dyn Fn() + Send + Sync + 'static>) {
 fn notificar_observadores_remotos() {
     let callbacks: Vec<ObservadorRemoto> = {
         let lista = observadores_remotos().lock().unwrap_or_else(|e| e.into_inner());
+        lista.clone()
+    };
+    for cb in callbacks {
+        cb();
+    }
+}
+
+fn observadores_base_llenada() -> &'static Mutex<Vec<ObservadorRemoto>> {
+    OBSERVADORES_BASE_LLENADA.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registra un callback que se invocará cuando la sincronización cree y llene la base local
+/// desde el servidor (`res.base_creada`). Seguro para llamar desde cualquier hilo.
+pub fn registrar_observador_base_llenada(cb: Box<dyn Fn() + Send + Sync + 'static>) {
+    if let Ok(mut lista) = observadores_base_llenada().lock() {
+        lista.push(Arc::from(cb));
+    }
+}
+
+fn notificar_observadores_base_llenada() {
+    let callbacks: Vec<ObservadorRemoto> = {
+        let lista = observadores_base_llenada().lock().unwrap_or_else(|e| e.into_inner());
         lista.clone()
     };
     for cb in callbacks {
@@ -127,6 +150,9 @@ pub fn sincronizar_ahora() -> Result<String, String> {
             log::info!("{texto}");
             recalcular_reportes_pendientes();
             crate::analista_view_logic::refrescar_analista_del_equipo();
+            if res.base_creada {
+                notificar_observadores_base_llenada();
+            }
             if res.sync.bajados > 0 || res.base_creada {
                 notificar_observadores_remotos();
             }
@@ -726,6 +752,18 @@ mod tests {
             c2.fetch_add(1, Ordering::SeqCst);
         }));
         notificar_observadores_remotos();
+        assert!(contador.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn observador_base_llenada_se_notifica() {
+        use std::sync::atomic::AtomicUsize;
+        let contador = Arc::new(AtomicUsize::new(0));
+        let c2 = Arc::clone(&contador);
+        registrar_observador_base_llenada(Box::new(move || {
+            c2.fetch_add(1, Ordering::SeqCst);
+        }));
+        notificar_observadores_base_llenada();
         assert!(contador.load(Ordering::SeqCst) >= 1);
     }
 }

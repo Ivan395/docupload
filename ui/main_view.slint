@@ -135,6 +135,7 @@ export component MainWindow inherits Window {
             || AppData.nominas_show_copy_modal
             || AppData.nominas_show_edit_modal
             || AppData.nominas_show_faltantes_modal
+            || AppData.nominas_show_percepciones
             || AppData.papel_trabajo_mostrar
             || AppData.corp02_mostrar
             || AppData.corp01_mostrar
@@ -150,6 +151,160 @@ export component MainWindow inherits Window {
     // Al cerrar un modal, el foco vuelve a la capa de atajos para que F2..F10 sigan funcionando
     changed modal_abierto => {
         if (!root.modal_abierto) { atajos.focus(); }
+    }
+
+    // Cierra solo la ventana superior abierta (equivalente a Cancelar/Cerrar/✕; nunca confirma ni borra).
+    // Orden: primero las ventanas globales y confirmaciones/submodales que se abren encima de otras, al final las principales.
+    function cerrar_ventana_superior() {
+        // Ventanas globales dibujadas en main_view (encima de todas las vistas)
+        if (AppData.show_system_error_modal) {
+            AppData.show_system_error_modal = false;
+            AppLogic.close_system_error_modal();
+        } else if (AppData.show_carga_adv_modal) {
+            AppLogic.carga_adv_cancelar();
+        } else if (AppData.show_solicitar_permiso) {
+            AppLogic.permiso_solicitar_cerrar();
+        } else if (AppData.show_compartir_revision) {
+            AppLogic.permiso_compartir_cerrar();
+        } else if (AppData.show_conceder_permiso_modal) {
+            AppLogic.conceder_permiso_cerrar();
+        } else if (AppData.show_duplicados_modal) {
+            AppLogic.duplicados_cerrar();
+        } else if (AppData.show_colaboracion_modal) {
+            AppLogic.colaboracion_cerrar();
+        } else if (AppData.show_contrasena_modal) {
+            if (!AppData.contrasena_en_curso) {
+                AppLogic.contrasena_cerrar();
+            }
+        } else if (AppData.show_update_modal) {
+            if (!AppData.update_downloading) {
+                AppLogic.close_update_modal();
+            }
+        } else if (AppData.show_explorador_carpeta) {
+            AppLogic.explorador_cancelar();
+        // Confirmaciones, avisos y submodales que se abren encima de otras ventanas
+        } else if (AppData.show_cedulas_overwrite_confirm_modal) {
+            AppLogic.cancelar_sobrescribir_cedulas();
+        } else if (AppData.show_cedulas_duplicate_modal) {
+            AppLogic.close_cedulas_duplicate_modal();
+        } else if (AppData.show_cedulas_client_mismatch_modal) {
+            AppLogic.close_cedulas_client_mismatch_modal();
+        } else if (AppData.show_cedulas_success_modal) {
+            AppLogic.close_cedulas_success_modal();
+        } else if (AppData.show_delete_all_cedulas_modal) {
+            AppLogic.cancelar_borrar_todas_cedulas();
+        } else if (AppData.show_nominas_mismatch_modal) {
+            AppLogic.close_nominas_mismatch_modal();
+        } else if (AppData.show_delete_all_nominas_modal) {
+            AppLogic.cancelar_borrar_todas_nominas();
+        } else if (AppData.show_delete_cliente_modal) {
+            AppLogic.close_delete_cliente_dialog();
+        } else if (AppData.show_delete_rp_modal) {
+            AppLogic.close_delete_rp_dialog();
+        } else if (AppData.show_delete_revision_modal) {
+            AppLogic.close_delete_revision_dialog();
+        } else if (AppData.show_delete_obra_modal) {
+            AppLogic.close_delete_obra_dialog();
+        } else if (AppData.cal_show_delete_holiday_modal) {
+            AppLogic.cal_cancel_delete_holiday();
+        } else if (AppData.show_confirmar_fase_modal) {
+            AppLogic.cancelar_cambio_fase();
+        } else if (AppData.show_entregable_historial) {
+            AppLogic.entregable_cerrar_historial();
+        } else if (AppData.show_entregable_modal) {
+            AppLogic.entregable_cerrar();
+        } else if (AppData.show_reporte_confirmar_revertir) {
+            AppLogic.reporte_cancelar_revertir();
+        } else if (AppData.show_reporte_export_sua_modal) {
+            AppLogic.reporte_cerrar_modal_exportar_sua();
+        } else if (AppData.show_reporte_select_obras_modal) {
+            AppLogic.reporte_close_select_obras_modal();
+        } else if (AppData.show_reporte_emp_modal) {
+            AppLogic.reporte_close_empleados_filter_modal();
+        } else if (AppData.show_reporte_sort_modal) {
+            AppLogic.reporte_close_sort_modal();
+        } else if (AppData.show_reporte_confirm_batch_dias_modal) {
+            AppLogic.reporte_cancel_confirm_igualar_dias();
+        } else if (AppData.show_reporte_batch_edit_modal) {
+            AppLogic.reporte_close_batch_edit_modal();
+        } else if (AppData.show_reporte_add_obra_modal) {
+            AppLogic.reporte_close_add_obra_modal();
+        } else if (AppData.show_reporte_edit_modal) {
+            AppLogic.reporte_close_edit_modal();
+        } else if (AppData.show_reporte_obra_picker_modal) {
+            AppData.show_reporte_obra_picker_modal = false;
+        } else if (AppData.show_reporte_edit_dias_modal) {
+            AppData.show_reporte_edit_dias_modal = false;
+        } else if (AppData.nominas_show_percepciones) {
+            AppLogic.nominas_close_percepciones();
+        } else if (AppData.nominas_show_copy_modal) {
+            AppLogic.nominas_close_copy_modal();
+        } else if (AppData.nominas_show_edit_modal) {
+            AppLogic.nominas_close_edit();
+        } else if (AppData.nominas_show_faltantes_modal) {
+            AppLogic.nominas_close_faltantes_modal();
+        } else if (AppData.show_cargar_cedulas_modal) {
+            AppData.show_cargar_cedulas_modal = false;
+        } else if (AppData.show_cargar_nominas_modal) {
+            AppData.show_cargar_nominas_modal = false;
+        } else if (AppData.show_asig_obra_agregar_modal) {
+            AppLogic.asig_obra_cerrar_agregar();
+        } else if (AppData.show_asig_asistente) {
+            AppLogic.asig_asistente_cerrar();
+        } else if (AppData.cal_show_add_holiday_modal) {
+            AppLogic.cal_close_add_holiday_modal();
+        } else if (AppData.cal_show_day_detail_modal) {
+            AppLogic.cal_close_day_detail_modal();
+        // Ventanas principales, lotes, historiales y paneles
+        } else if (AppData.show_historial_fases_modal) {
+            AppLogic.cerrar_historial_fases();
+        } else if (AppData.show_historial_empleado) {
+            AppLogic.historial_empleado_cerrar();
+        } else if (AppData.show_revisiones_lote_modal) {
+            AppLogic.revisiones_lote_cerrar();
+        } else if (AppData.show_obras_lote_modal) {
+            if (!AppData.obras_lote_procesando) {
+                AppLogic.obras_lote_cerrar();
+            }
+        } else if (AppData.show_new_cliente_modal) {
+            AppLogic.close_new_cliente_dialog();
+        } else if (AppData.show_edit_cliente_modal) {
+            AppLogic.close_edit_cliente_dialog();
+        } else if (AppData.show_rp_modal) {
+            AppLogic.close_rp_dialog();
+        } else if (AppData.show_edit_empleado_panel) {
+            AppLogic.close_edit_empleado_panel();
+        } else if (AppData.show_revision_modal) {
+            AppLogic.close_revision_dialog();
+        } else if (AppData.show_obra_modal) {
+            AppLogic.close_obra_dialog();
+        } else if (AppData.papel_trabajo_mostrar) {
+            AppLogic.papel_trabajo_cerrar();
+        } else if (AppData.corp02_mostrar) {
+            if (!AppData.corp02_leyendo_pdfs) {
+                AppLogic.corp02_cerrar();
+            }
+        } else if (AppData.corp01_mostrar) {
+            AppLogic.corp01_cerrar();
+        } else if (AppData.corp03_mostrar) {
+            AppLogic.corp03_cerrar();
+        } else if (AppData.plazos_mostrar) {
+            AppLogic.plazos_cerrar();
+        } else if (AppData.escritos_mostrar) {
+            AppLogic.escritos_cerrar();
+        } else if (AppData.seguimiento_mostrar) {
+            AppLogic.seguimiento_cerrar();
+        } else if (AppData.doc_mostrar) {
+            AppLogic.documentos_cerrar();
+        } else if (AppData.mov_mostrar) {
+            if (AppData.mov_confirmar_guardar) {
+                AppLogic.movimientos_confirmar_guardar_no();
+            } else if (AppData.mov_editar_abierto) {
+                AppLogic.movimientos_editar_cerrar();
+            } else {
+                AppLogic.movimientos_cerrar();
+            }
+        }
     }
 
     init => {
@@ -213,6 +368,12 @@ export component MainWindow inherits Window {
             enabled: root.atajos_activos && AppData.current_view == 3;
             activated => { AppData.revisiones_focus_buscar += 1; }
         }
+        // Escape: cierra la ventana superior abierta (no actúa durante una operación en curso)
+        KeyBinding {
+            keys: @keys(Escape);
+            enabled: root.modal_abierto && !AppData.operacion_en_curso;
+            activated => { root.cerrar_ventana_superior(); }
+        }
 
     HorizontalLayout {
         padding: 0px;
@@ -221,14 +382,26 @@ export component MainWindow inherits Window {
         height: parent.height;
 
         // 1. Barra Lateral de Navegación (Sidebar Colapsable)
-        if AppData.is_sidebar_open && !root.sidebar_overlay : Sidebar {
-            can_go_rp: root.can_go_rp;
-            can_go_revisiones: root.can_go_revisiones;
-            can_go_obras: root.can_go_obras;
-            can_go_empleados: root.can_go_empleados;
-            can_go_cedulas: root.can_go_cedulas;
-            can_go_reporte: root.can_go_reporte;
-            can_go_nominas: root.can_go_nominas;
+        if AppData.is_sidebar_open && !root.sidebar_overlay : Rectangle {
+            width: 268px;
+            Sidebar {
+                width: 100%;
+                height: 100%;
+                can_go_rp: root.can_go_rp;
+                can_go_revisiones: root.can_go_revisiones;
+                can_go_obras: root.can_go_obras;
+                can_go_empleados: root.can_go_empleados;
+                can_go_cedulas: root.can_go_cedulas;
+                can_go_reporte: root.can_go_reporte;
+                can_go_nominas: root.can_go_nominas;
+            }
+            // Bloquea clics en el menú lateral mientras hay una ventana modal abierta
+            if root.modal_abierto : TouchArea {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+            }
         }
 
         // 2. Contenedor Principal Derecho (TopBar + Vista Activa + BottomBar)
@@ -250,7 +423,20 @@ export component MainWindow inherits Window {
             }
 
             // Barra Superior de Contexto y Breadcrumbs
-            TopBar {}
+            Rectangle {
+                height: 60px;
+                TopBar {
+                    width: 100%;
+                    height: 100%;
+                }
+                // Bloquea clics en la barra superior mientras hay una ventana modal abierta
+                if root.modal_abierto : TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                }
+            }
 
             // Franjas de permisos sobre la revisión abierta (9.3)
             if AppData.selected_revision_id != "" && AppData.revision_solo_lectura : Rectangle {
@@ -317,6 +503,12 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+                if root.modal_abierto : TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                }
             }
             if AppData.selected_revision_id != "" && !AppData.revision_solo_lectura && (AppData.revision_permiso_permanente || AppData.revision_permiso_vence != "") : Rectangle {
                 height: 36px;
@@ -354,6 +546,12 @@ export component MainWindow inherits Window {
                             clicked => { AppLogic.navigate_view(12); }
                         }
                     }
+                }
+                if root.modal_abierto : TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
                 }
             }
             if AppData.selected_revision_id != "" && AppData.revision_soy_dueno : Rectangle {
@@ -413,6 +611,12 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+                if root.modal_abierto : TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                }
             }
             if AppData.selected_revision_id != "" && AppData.revision_sin_dueno : Rectangle {
                 height: 34px;
@@ -449,6 +653,12 @@ export component MainWindow inherits Window {
                             clicked => { AppLogic.revision_asignarme(); }
                         }
                     }
+                }
+                if root.modal_abierto : TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
                 }
             }
 
@@ -722,6 +932,14 @@ export component MainWindow inherits Window {
             drop-shadow-blur: 24px;
             drop-shadow-color: #00000055;
         }
+
+        // Bloquea clics en el menú superpuesto mientras hay una ventana modal abierta
+        if root.modal_abierto : TouchArea {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+        }
     }
 
     // TOAST FLOTANTE GLOBAL PARA NOTIFICACIONES Y ALERTAS (Visible por encima de todas las vistas y modales)
@@ -782,10 +1000,22 @@ export component MainWindow inherits Window {
     }
 
     // MODAL DE ACTUALIZACIÓN DE SOFTWARE
-    if AppData.show_update_modal : UpdateModal {}
+    if AppData.show_update_modal : UpdateModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 9200;
+    }
 
     // CONTRASEÑA DEL ANALISTA EN EL SERVIDOR (Fase 7)
-    if AppData.show_contrasena_modal : ContrasenaModal {}
+    if AppData.show_contrasena_modal : ContrasenaModal {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 9200;
+    }
 
     // PERMISOS Y ALERTAS (9.3 y 9.5)
     if AppData.show_colaboracion_modal : ColaboracionModal {

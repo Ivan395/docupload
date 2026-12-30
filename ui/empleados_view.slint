@@ -335,6 +335,7 @@ export component EmpleadosView inherits Rectangle {
                         vertical-stretch: 1;
 
                         VerticalLayout {
+                            alignment: start;
                             spacing: 8px;
                             padding-bottom: 12px;
 
@@ -391,12 +392,13 @@ export component EmpleadosView inherits Rectangle {
                                                 background: #1e3a8a;
                                                 y: (parent.height - self.height) / 2;
 
-                                                Text {
-                                                    text: "👤";
-                                                    font-size: 14px;
-                                                    color: #ffffff;
-                                                    horizontal-alignment: center;
-                                                    vertical-alignment: center;
+                                                Image {
+                                                    source: @image-url("assets/icons/user.svg");
+                                                    colorize: #ffffff;
+                                                    width: 18px;
+                                                    height: 18px;
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
                                                 }
                                             }
 

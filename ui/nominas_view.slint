@@ -606,6 +606,7 @@ export component NominasView inherits Rectangle {
                     vertical-stretch: 1;
 
                     VerticalLayout {
+                        alignment: start;
                         spacing: 0px;
                         min-width: AppData.nominas_table_min_width;
 
@@ -1136,6 +1137,7 @@ export component NominasView inherits Rectangle {
                     vertical-stretch: 1;
 
                     VerticalLayout {
+                        alignment: start;
                         spacing: 0px;
 
                         if AppData.nominas_percepciones_detalle.length == 0 : Text {
@@ -1887,18 +1889,17 @@ export component NominasView inherits Rectangle {
                             cross-axis-self-alignment: center;
                             width: 260px;
                             border-radius: 6px;
-                            background: AppData.nominas_faltantes_selected_count > 0 ? (btn_bulk.has-hover ? #1d4ed8 : #2563eb) : #cbd5e1;
-                            opacity: AppData.nominas_faltantes_selected_count > 0 ? 1.0 : 0.6;
+                            background: AppData.nominas_faltantes_selected_count > 0 ? (btn_bulk.has-hover ? #1d4ed8 : #2563eb) : #e2e8f0;
 
                             HorizontalLayout {
                                 alignment: center;
                                 spacing: 6px;
-                                Text { text: "⚡"; color: #ffffff; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "⚡"; color: AppData.nominas_faltantes_selected_count > 0 ? #ffffff : #475569; font-size: 12px; vertical-alignment: center; }
                                 Text {
                                     text: "Crear Faltantes de Forma Masiva";
                                     font-size: 12px;
                                     font-weight: 700;
-                                    color: #ffffff;
+                                    color: AppData.nominas_faltantes_selected_count > 0 ? #ffffff : #475569;
                                     vertical-alignment: center;
                                 }
                             }
@@ -1938,6 +1939,7 @@ export component NominasView inherits Rectangle {
                     vertical-stretch: 1;
 
                     VerticalLayout {
+                        alignment: start;
                         spacing: 2px;
 
                         if AppData.nominas_faltantes_list.length == 0 : Rectangle {
