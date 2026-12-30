@@ -4,6 +4,7 @@ import { FormField, FormErrorBanner } from "form_field.slint";
 import { Corp02Modal } from "corp02_modal.slint";
 import { EscritosModal } from "escritos_modal.slint";
 import { MovimientosModal } from "movimientos_modal.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 
 // Tarjeta de KPI del encabezado.
 component KpiCard inherits Rectangle {
@@ -135,6 +136,178 @@ component PapelResumenFila inherits Rectangle {
     }
 }
 
+// Botones de acción del encabezado; con revisión elegida van en su propio renglón alineados al inicio.
+component AccionesEncabezadoNominas inherits FlexboxLayout {
+    in property <bool> al_inicio: false;
+
+    spacing: 8px;
+    alignment: root.al_inicio ? start : end;
+    cross-axis-alignment: center;
+    vertical-stretch: 0;
+    min-width: 0px;
+
+    // Botón Detector de Nóminas Faltantes (el ancho sale del texto: antes era fijo y el de Excel no cabía)
+    Rectangle {
+        height: 38px;
+        min-width: self.preferred-width;
+        cross-axis-self-alignment: center;
+        border-radius: 6px;
+        background: btn_falt.has-hover ? #d97706 : #f59e0b;
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: center;
+            spacing: 6px;
+            Text { text: "🔍"; color: #ffffff; font-size: 13px; vertical-alignment: center; }
+            Text {
+                text: AppData.nominas_faltantes_count == 1 ? "Falta 1 nómina" : (AppData.nominas_faltantes_count > 1 ? ("Faltan " + AppData.nominas_faltantes_count + " nóminas") : "Detectar Faltantes");
+                font-size: 13px;
+                font-weight: 700;
+                color: #ffffff;
+                vertical-alignment: center;
+            }
+        }
+
+        btn_falt := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { AppLogic.nominas_open_faltantes_modal(); }
+        }
+    }
+
+    if AppData.selected_revision_id != "" : Rectangle {
+        height: 38px;
+        min-width: self.preferred-width;
+        cross-axis-self-alignment: center;
+        border-radius: 6px;
+        background: btn_papel.has-hover ? #1d4ed8 : #1e3a8a;
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: center;
+            Text {
+                text: "Papel de trabajo";
+                font-size: 13px;
+                font-weight: 700;
+                color: #ffffff;
+                cross-axis-self-alignment: center;
+            }
+        }
+
+        btn_papel := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { AppLogic.papel_trabajo_abrir(); }
+        }
+    }
+
+    if AppData.selected_revision_id != "" : Rectangle {
+        height: 38px;
+        min-width: self.preferred-width;
+        cross-axis-self-alignment: center;
+        border-radius: 6px;
+        background: btn_corp02.has-hover ? #0f766e : #0d9488;
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: center;
+            Text {
+                text: "Cuotas y CORP-02";
+                font-size: 13px;
+                font-weight: 700;
+                color: #ffffff;
+                cross-axis-self-alignment: center;
+            }
+        }
+
+        btn_corp02 := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { AppLogic.corp02_abrir(); }
+        }
+    }
+
+    if AppData.selected_revision_id != "" : Rectangle {
+        height: 38px;
+        min-width: self.preferred-width;
+        cross-axis-self-alignment: center;
+        border-radius: 6px;
+        background: btn_escritos.has-hover ? #0369a1 : #0284c7;
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: center;
+            Text {
+                text: "Escritos";
+                font-size: 13px;
+                font-weight: 700;
+                color: #ffffff;
+                cross-axis-self-alignment: center;
+            }
+        }
+
+        btn_escritos := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { AppLogic.escritos_abrir(); }
+        }
+    }
+
+    if AppData.selected_revision_id != "" : Rectangle {
+        height: 38px;
+        min-width: self.preferred-width;
+        cross-axis-self-alignment: center;
+        border-radius: 6px;
+        background: btn_mov.has-hover ? #4338ca : #4f46e5;
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: center;
+            Text {
+                text: "Movimientos ASC/DESC";
+                font-size: 13px;
+                font-weight: 700;
+                color: #ffffff;
+                cross-axis-self-alignment: center;
+            }
+        }
+
+        btn_mov := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { AppLogic.movimientos_abrir(); }
+        }
+    }
+
+    Rectangle {
+        height: 38px;
+        min-width: self.preferred-width;
+        cross-axis-self-alignment: center;
+        border-radius: 6px;
+        background: btn_excel.has-hover ? #15803d : #16a34a;
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: center;
+            spacing: 6px;
+            Text { text: "📥"; color: #ffffff; font-size: 13px; vertical-alignment: center; }
+            Text {
+                text: "Exportar a Excel (.xlsx)";
+                font-size: 13px;
+                font-weight: 700;
+                color: #ffffff;
+                vertical-alignment: center;
+            }
+        }
+
+        btn_excel := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { AppLogic.nominas_export_excel(); }
+        }
+    }
+}
+
 export component NominasView inherits Rectangle {
     background: #f8fafc;
 
@@ -159,259 +332,108 @@ export component NominasView inherits Rectangle {
         spacing: 14px;
 
         // ─── 1. Encabezado ────────────────────────────────────────────────
-        FlexboxLayout {
-            alignment: space-between;
-            cross-axis-alignment: center;
-            spacing: 16px;
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 12px;
 
-            VerticalLayout {
-                spacing: 4px;
-                horizontal-stretch: 1;
-                min-width: 0px;
+            FlexboxLayout {
+                alignment: space-between;
+                cross-axis-alignment: center;
+                vertical-stretch: 0;
+                spacing: 16px;
 
-                // Si el título y los dos chips no caben en una fila, los chips pasan a la siguiente (completos)
-                FlexboxLayout {
-                    spacing: 10px;
-                    cross-axis-alignment: center;
+                VerticalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
 
-                    Text {
-                        text: "💵"; color: #0f172a;
-                        font-size: 24px;
-                        vertical-alignment: center;
-                    }
+                    // Si el título y los dos chips no caben en una fila, los chips pasan a la siguiente (completos)
+                    FlexboxLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        vertical-stretch: 0;
 
-                    Text {
-                        text: "Reporte de Nóminas";
-                        font-size: 22px;
-                        font-weight: 800;
-                        color: #0f172a;
-                        vertical-alignment: center;
-                        // El título nunca se recorta: ceden primero los dos chips de la derecha
-                        min-width: self.preferred-width;
-                    }
+                        Text {
+                            text: "💵"; color: #0f172a;
+                            font-size: 24px;
+                            vertical-alignment: center;
+                        }
 
-                    Rectangle {
-                        height: 26px;
-                        border-radius: 13px;
-                        background: #eff6ff;
-                        border-width: 1px;
-                        border-color: #bfdbfe;
+                        Text {
+                            text: "Reporte de Nóminas";
+                            font-size: 22px;
+                            font-weight: 800;
+                            color: #0f172a;
+                            vertical-alignment: center;
+                            // El título nunca se recorta: ceden primero los dos chips de la derecha
+                            min-width: self.preferred-width;
+                        }
 
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            alignment: center;
-                            Text {
-                                text: "Comparativo días Nómina vs Cédula";
-                                font-size: 12px;
-                                font-weight: 700;
-                                color: #1d4ed8;
-                                vertical-alignment: center;
+                        Rectangle {
+                            height: 26px;
+                            border-radius: 13px;
+                            background: #eff6ff;
+                            border-width: 1px;
+                            border-color: #bfdbfe;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: center;
+                                Text {
+                                    text: "Comparativo días Nómina vs Cédula";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #1d4ed8;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // El reporte solo contiene nóminas de
+                        // empleados con obras creadas por el
+                        // usuario y fechas coincidentes.
+                        Rectangle {
+                            height: 26px;
+                            border-radius: 13px;
+                            background: #fef3c7;
+                            border-width: 1px;
+                            border-color: #fcd34d;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: center;
+                                Text {
+                                    text: "⚠ Solo obras creadas por el usuario";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #92400e;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }
 
-                    // El reporte solo contiene nóminas de
-                    // empleados con obras creadas por el
-                    // usuario y fechas coincidentes.
-                    Rectangle {
-                        height: 26px;
-                        border-radius: 13px;
-                        background: #fef3c7;
-                        border-width: 1px;
-                        border-color: #fcd34d;
-
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            alignment: center;
-                            Text {
-                                text: "⚠ Solo obras creadas por el usuario";
-                                font-size: 12px;
-                                font-weight: 700;
-                                color: #92400e;
-                                vertical-alignment: center;
-                            }
-                        }
+                    Text {
+                        text: AppData.nominas_subtitle != "" ? (AppData.selected_revision_folio != "" ? "Revisión " + AppData.selected_revision_folio + " · " : "") + AppData.nominas_subtitle : "Percepciones, días pagados y fechas de pago por trabajador.";
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: #64748b;
+                        wrap: word-wrap;
                     }
                 }
 
-                Text {
-                    text: AppData.nominas_subtitle != "" ? (AppData.selected_revision_folio != "" ? "Revisión " + AppData.selected_revision_folio + " · " : "") + AppData.nominas_subtitle : "Percepciones, días pagados y fechas de pago por trabajador.";
-                    font-size: 13px;
-                    font-weight: 500;
-                    color: #64748b;
-                    wrap: word-wrap;
+                // Sin revisión (2 botones): a la derecha del título, como antes
+                if AppData.selected_revision_id == "" : AccionesEncabezadoNominas {
+                    al_inicio: false;
+                    horizontal-stretch: 0;
                 }
             }
 
-            FlexboxLayout {
-                spacing: 8px;
-                alignment: end;
-                cross-axis-alignment: center;
-                horizontal-stretch: 0;
-                min-width: 0px;
-
-                // Botón Detector de Nóminas Faltantes (el ancho sale del texto: antes era fijo y el de Excel no cabía)
-                Rectangle {
-                    height: 38px;
-                    min-width: self.preferred-width;
-                    cross-axis-self-alignment: center;
-                    border-radius: 6px;
-                    background: btn_falt.has-hover ? #d97706 : #f59e0b;
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        alignment: center;
-                        spacing: 6px;
-                        Text { text: "🔍"; color: #ffffff; font-size: 13px; vertical-alignment: center; }
-                        Text {
-                            text: AppData.nominas_faltantes_count == 1 ? "Falta 1 nómina" : (AppData.nominas_faltantes_count > 1 ? ("Faltan " + AppData.nominas_faltantes_count + " nóminas") : "Detectar Faltantes");
-                            font-size: 13px;
-                            font-weight: 700;
-                            color: #ffffff;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    btn_falt := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppLogic.nominas_open_faltantes_modal(); }
-                    }
-                }
-
-                if AppData.selected_revision_id != "" : Rectangle {
-                    height: 38px;
-                    min-width: self.preferred-width;
-                    cross-axis-self-alignment: center;
-                    border-radius: 6px;
-                    background: btn_papel.has-hover ? #1d4ed8 : #1e3a8a;
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        alignment: center;
-                        Text {
-                            text: "Papel de trabajo";
-                            font-size: 13px;
-                            font-weight: 700;
-                            color: #ffffff;
-                            cross-axis-self-alignment: center;
-                        }
-                    }
-
-                    btn_papel := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppLogic.papel_trabajo_abrir(); }
-                    }
-                }
-
-                if AppData.selected_revision_id != "" : Rectangle {
-                    height: 38px;
-                    min-width: self.preferred-width;
-                    cross-axis-self-alignment: center;
-                    border-radius: 6px;
-                    background: btn_corp02.has-hover ? #0f766e : #0d9488;
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        alignment: center;
-                        Text {
-                            text: "Cuotas y CORP-02";
-                            font-size: 13px;
-                            font-weight: 700;
-                            color: #ffffff;
-                            cross-axis-self-alignment: center;
-                        }
-                    }
-
-                    btn_corp02 := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppLogic.corp02_abrir(); }
-                    }
-                }
-
-                if AppData.selected_revision_id != "" : Rectangle {
-                    height: 38px;
-                    min-width: self.preferred-width;
-                    cross-axis-self-alignment: center;
-                    border-radius: 6px;
-                    background: btn_escritos.has-hover ? #0369a1 : #0284c7;
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        alignment: center;
-                        Text {
-                            text: "Escritos";
-                            font-size: 13px;
-                            font-weight: 700;
-                            color: #ffffff;
-                            cross-axis-self-alignment: center;
-                        }
-                    }
-
-                    btn_escritos := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppLogic.escritos_abrir(); }
-                    }
-                }
-
-                if AppData.selected_revision_id != "" : Rectangle {
-                    height: 38px;
-                    min-width: self.preferred-width;
-                    cross-axis-self-alignment: center;
-                    border-radius: 6px;
-                    background: btn_mov.has-hover ? #4338ca : #4f46e5;
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        alignment: center;
-                        Text {
-                            text: "Movimientos ASC/DESC";
-                            font-size: 13px;
-                            font-weight: 700;
-                            color: #ffffff;
-                            cross-axis-self-alignment: center;
-                        }
-                    }
-
-                    btn_mov := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppLogic.movimientos_abrir(); }
-                    }
-                }
-
-                Rectangle {
-                    height: 38px;
-                    min-width: self.preferred-width;
-                    cross-axis-self-alignment: center;
-                    border-radius: 6px;
-                    background: btn_excel.has-hover ? #15803d : #16a34a;
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        alignment: center;
-                        spacing: 6px;
-                        Text { text: "📥"; color: #ffffff; font-size: 13px; vertical-alignment: center; }
-                        Text {
-                            text: "Exportar a Excel (.xlsx)";
-                            font-size: 13px;
-                            font-weight: 700;
-                            color: #ffffff;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    btn_excel := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppLogic.nominas_export_excel(); }
-                    }
-                }
+            // Con revisión (6 botones): en su propio renglón, a todo el ancho y alineados al inicio
+            if AppData.selected_revision_id != "" : AccionesEncabezadoNominas {
+                al_inicio: true;
             }
         }
 
@@ -1614,7 +1636,7 @@ export component NominasView inherits Rectangle {
 
                 // Selección de Plantilla Origen
                 Rectangle {
-                    min-height: max(copy_modal.compacto ? 44px : 52px, fila_plantilla.min-height);
+                    min-height: max(copy_modal.compacto ? 44px : 52px, fila_plantilla.preferred-height);
                     background: #f8fafc;
                     border-radius: 6px;
                     border-width: 1px;
@@ -1632,15 +1654,18 @@ export component NominasView inherits Rectangle {
                             font-size: 11px;
                             font-weight: 700;
                             color: #475569;
+                            height: 34px;
                             vertical-alignment: center;
+                            cross-axis-self-alignment: start;
                             horizontal-stretch: 0;
                         }
 
-                        ComboBox {
+                        SelectorAjustable {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            height: 32px;
-                            cross-axis-self-alignment: center;
+                            cross-axis-self-alignment: start;
+                            limite-superior: root.absolute-position.y + 8px;
+                            limite-inferior: root.absolute-position.y + root.height - 8px;
                             model: AppData.nominas_copy_template_labels;
                             current-index <=> AppData.nominas_copy_selected_template_idx;
                             selected(idx) => { AppLogic.nominas_copy_select_template(self.current-index); }

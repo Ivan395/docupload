@@ -86,6 +86,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --bin docu_ffacd captura_vistas_ui::boton_eliminar_festivo_responde -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --bin docu_ffacd captura_vistas_ui::formularios_con_errores_no_cierran_la_app -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release --bin docu_ffacd captura_vistas_ui::selector_ajustable_elige_con_clic_y_teclado -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Subir las capturas
         if: always()

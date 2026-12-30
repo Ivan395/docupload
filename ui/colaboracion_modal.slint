@@ -3,6 +3,7 @@
 import { ScrollView, Switch, TextEdit, LineEdit, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 
 // Botón compacto del modal (neutro, primario o peligro).
 component BotonCol inherits Rectangle {
@@ -593,7 +594,9 @@ export component SolicitarPermisoModal inherits ModalOverlay {
                     font-weight: 700;
                     color: #334155;
                 }
-                ComboBox {
+                SelectorAjustable {
+                    limite-superior: root.absolute-position.y + 8px;
+                    limite-inferior: root.absolute-position.y + root.height - 8px;
                     model: AppData.solicitud_obras;
                     current-index <=> AppData.solicitud_obra_indice;
                 }
@@ -797,7 +800,9 @@ export component ConcederPermisoModal inherits ModalOverlay {
             }
 
             Text { text: "Tu revisión"; font-size: 12px; font-weight: 700; color: #334155; }
-            ComboBox {
+            SelectorAjustable {
+                limite-superior: root.absolute-position.y + 8px;
+                limite-inferior: root.absolute-position.y + root.height - 8px;
                 model: AppData.conceder_revisiones;
                 current-index <=> AppData.conceder_rev_indice;
             }

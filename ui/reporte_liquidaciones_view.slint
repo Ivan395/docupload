@@ -5,6 +5,7 @@ import { AppData, AppLogic, ReporteLiquidacionRow, ReporteObraItem, ReporteEditO
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { Buscador } from "common.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 // Botón de acción de la cabecera: su ancho sale del contenido (icono + texto).
 // Con solo-icono se muestra únicamente el icono, con un botón cuadrado de 38px.
 component BotonAccion inherits Rectangle {
@@ -1930,14 +1931,37 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                     // Filtro Registro de Obra
                     HorizontalLayout {
-                        cross-axis-alignment: center;
+                        cross-axis-alignment: start;
                         spacing: 5px;
                         alignment: center;
-                        Image { source: @image-url("assets/icons/building.svg"); colorize: #475569; width: 16px; height: 16px; }
-                        Text { text: "Obra:"; font-size: 12px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                        ComboBox {
+                        Rectangle {
+                            width: 16px;
+                            height: 34px;
+                            cross-axis-self-alignment: start;
+                            Image {
+                                x: 0px;
+                                y: (parent.height - self.height) / 2;
+                                source: @image-url("assets/icons/building.svg");
+                                colorize: #475569;
+                                width: 16px;
+                                height: 16px;
+                            }
+                        }
+                        Text {
+                            text: "Obra:";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #475569;
+                            height: 34px;
+                            vertical-alignment: center;
+                            cross-axis-self-alignment: start;
+                        }
+                        SelectorAjustable {
                             width: 170px;
-                            height: 38px;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: start;
+                            limite-superior: root.absolute-position.y + 8px;
+                            limite-inferior: root.absolute-position.y + root.height - 8px;
                             enabled: !AppData.reporte_filtro_activo;
                             model: AppData.reporte_obras_filter_labels;
                             current-index <=> AppData.reporte_filter_obra_idx;

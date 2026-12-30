@@ -2,6 +2,7 @@ import { ScrollView, LineEdit, TextEdit, Button, ComboBox } from "std-widgets.sl
 import { AppData, AppLogic, RegistroPatronalData } from "models.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { Buscador } from "common.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 
 export component RegistrosPatronalesView inherits Rectangle {
     background: #f8fafc;
@@ -556,16 +557,17 @@ export component RegistrosPatronalesView inherits Rectangle {
         }
 
         Rectangle {
-            width: 580px;
-            height: 580px;
+            width: Math.min(parent.width - 32px, 580px);
+            height: Math.min(parent.height - 40px, rp_modal_layout.preferred-height);
             background: #ffffff;
             border-radius: 12px;
             border-width: 1px;
             border-color: #cbd5e1;
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
 
-            VerticalLayout {
+            rp_modal_layout := VerticalLayout {
                 padding: 22px;
                 spacing: 14px;
 
@@ -610,18 +612,23 @@ export component RegistrosPatronalesView inherits Rectangle {
 
                 Rectangle { height: 1px; background: #e2e8f0; }
 
-                LeyendaObligatorios { }
-                FormErrorBanner { }
-
-                // Formulario Scrollable
+                // Formulario Scrollable (leyenda y banner van dentro para que el pie quede siempre visible)
                 ScrollView {
                     content-width: self.width;
+                    content-height: rp_form_body.preferred-height;
+                    preferred-height: rp_form_body.preferred-height;
+                    min-height: 0px;
                     vertical-stretch: 1;
 
-                    VerticalLayout {
+                    rp_form_body := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
                         spacing: 12px;
                         padding-right: 8px;
                         padding-bottom: 8px;
+
+                        LeyendaObligatorios { }
+                        FormErrorBanner { }
 
                         // 1. Número de Registro Patronal (Obligatorio)
                         FormField {
@@ -824,7 +831,9 @@ export component RegistrosPatronalesView inherits Rectangle {
                                 VerticalLayout {
                                     spacing: 3px;
                                     Text { text: "Fracción y Actividad RT (Opcional)"; font-size: 10px; font-weight: 700; color: #475569; }
-                                    ComboBox {
+                                    SelectorAjustable {
+                                        limite-superior: root.absolute-position.y + 8px;
+                                        limite-inferior: root.absolute-position.y + root.height - 8px;
                                         model: AppData.fracciones_combo;
                                         current-value: AppData.rp_form_fraccion_val;
                                         selected(val) => {

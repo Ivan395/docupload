@@ -210,17 +210,22 @@ export component MovimientosModal inherits ModalOverlay {
                         border-width: 1px;
                         border-color: #e2e8f0;
 
-                        FlexboxLayout {
+                        // HorizontalLayout en lugar de FlexboxLayout: al haber errores, FormField
+                        // calcula el alto del mensaje según el ancho y Flexbox pide el alto para
+                        // repartir el ancho, lo que dispara «Recursion detected» en Slint 1.19.
+                        HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
                             padding-top: 7px;
                             padding-bottom: 7px;
                             spacing: 10px;
-                            cross-axis-alignment: center;
+                            cross-axis-alignment: start;
 
                             FormField {
-                                min-width: 240px;
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                cross-axis-self-alignment: start;
                                 label: "Salario diario integrado propuesto";
                                 campo: "mov_sdi_propuesto";
                                 required: false;
@@ -238,8 +243,10 @@ export component MovimientosModal inherits ModalOverlay {
                             }
 
                             FormField {
-                                min-width: 300px;
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                cross-axis-self-alignment: start;
                                 label: "Guía";
                                 campo: "mov_guia";
                                 required: true;
@@ -256,40 +263,48 @@ export component MovimientosModal inherits ModalOverlay {
                                 }
                             }
 
-                            Rectangle {
-                                min-height: 30px;
-                                cross-axis-self-alignment: center;
-                                border-radius: 6px;
-                                background: AppData.mov_ajustar ? #eff6ff : #ffffff;
-                                border-width: 1px;
-                                border-color: AppData.mov_ajustar ? #93c5fd : #cbd5e1;
+                            // Alineado arriba a la altura de los LineEdit (etiqueta + separación),
+                            // sin estirarse cuando aparece un mensaje de error en los campos.
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                vertical-stretch: 0;
+                                alignment: start;
+                                padding-top: 17px;
+                                cross-axis-self-alignment: start;
 
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 12px;
-                                    padding-top: 4px;
-                                    padding-bottom: 4px;
-                                    spacing: 8px;
+                                Rectangle {
+                                    height: 33px;
+                                    border-radius: 6px;
+                                    background: AppData.mov_ajustar ? #eff6ff : #ffffff;
+                                    border-width: 1px;
+                                    border-color: AppData.mov_ajustar ? #93c5fd : #cbd5e1;
 
-                                    Text {
-                                        text: AppData.mov_ajustar ? "☑" : "☐";
-                                        font-size: 14px;
-                                        color: AppData.mov_ajustar ? #1d4ed8 : #64748b;
-                                        cross-axis-self-alignment: center;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 12px;
+                                        padding-top: 4px;
+                                        padding-bottom: 4px;
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: AppData.mov_ajustar ? "☑" : "☐";
+                                            font-size: 14px;
+                                            color: AppData.mov_ajustar ? #1d4ed8 : #64748b;
+                                            cross-axis-self-alignment: center;
+                                        }
+                                        Text {
+                                            text: "Cuadrar la base en el último día";
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            color: #1e293b;
+                                            cross-axis-self-alignment: center;
+                                        }
                                     }
-                                    Text {
-                                        text: "Cuadrar la base en el último día";
-                                        font-size: 12px;
-                                        font-weight: 700;
-                                        color: #1e293b;
-                                        wrap: word-wrap;
-                                        cross-axis-self-alignment: center;
-                                    }
-                                }
 
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { AppLogic.movimientos_toggle_ajustar(); }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { AppLogic.movimientos_toggle_ajustar(); }
+                                    }
                                 }
                             }
                         }

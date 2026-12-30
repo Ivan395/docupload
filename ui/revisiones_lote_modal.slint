@@ -52,6 +52,7 @@ export component RevisionesLoteModal inherits Rectangle {
         y: (parent.height - self.height) / 2;
         border-radius: 12px;
         background: #ffffff;
+        clip: true;
 
         VerticalLayout {
             padding: 16px;
@@ -77,202 +78,222 @@ export component RevisionesLoteModal inherits Rectangle {
 
             FormErrorBanner { }
 
-            // Sección (a): generador por prefijo
-            Rectangle {
-                background: #f8fafc;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: #e2e8f0;
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 6px;
-                    Text {
-                        text: "Generar por prefijo";
-                        font-size: 12px;
-                        font-weight: 700;
-                        color: #0f172a;
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        FormField {
-                            label: "Prefijo de nombre";
-                            campo: "gen_prefijo";
-                            required: true;
-                            gen_prefijo_nombre := LineEdit {
-                                placeholder-text: "REV-";
-                                edited => { AppLogic.limpiar_error_campo("gen_prefijo"); }
-                            }
-                        }
-                        FormField {
-                            label: "Prefijo de folio";
-                            campo: "gen_folio";
-                            gen_prefijo_folio := LineEdit { placeholder-text: "F-"; }
-                        }
-                        FormField {
-                            width: 110px;
-                            label: "Desde";
-                            campo: "gen_desde";
-                            required: true;
-                            gen_desde := LineEdit {
-                                text: "1";
-                                edited => { AppLogic.limpiar_error_campo("gen_desde"); }
-                            }
-                        }
-                        FormField {
-                            width: 110px;
-                            label: "Cantidad";
-                            campo: "gen_cantidad";
-                            required: true;
-                            gen_cantidad := LineEdit {
-                                placeholder-text: "1 a 200";
-                                edited => { AppLogic.limpiar_error_campo("gen_cantidad"); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: end;
-                            BotonLote {
-                                width: 110px;
-                                texto: "Generar";
-                                habilitado: !AppData.revisiones_lote_procesando;
-                                clicked => {
-                                    AppLogic.revisiones_lote_generar(gen_prefijo_nombre.text, gen_prefijo_folio.text, gen_desde.text, gen_cantidad.text);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Sección (b): pegar o importar
-            Rectangle {
-                background: #f8fafc;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: #e2e8f0;
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 6px;
-                    Text {
-                        text: "Pegar o importar";
-                        font-size: 12px;
-                        font-weight: 700;
-                        color: #0f172a;
-                    }
-                    Text {
-                        text: "Columnas: NOMBRE, FOLIO, CONCEPTO, ESTATUS, PERIODO INICIO, PERIODO FIN, F. APROBACIÓN IMSS, F. ENTREGA REVISIÓN";
-                        font-size: 10px;
-                        color: #64748b;
-                        wrap: word-wrap;
-                    }
-                    rev_lote_texto := TextEdit {
-                        height: 80px;
-                        text <=> AppData.revisiones_lote_texto;
-                        placeholder-text: "Pega aquí desde Excel (con o sin encabezado)";
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-                        BotonLote {
-                            width: 130px;
-                            texto: "Importar archivo…";
-                            habilitado: !AppData.revisiones_lote_procesando;
-                            clicked => { AppLogic.revisiones_lote_elegir_archivo(); }
-                        }
-                        BotonLote {
-                            width: 130px;
-                            texto: "Vista previa";
-                            primario: true;
-                            habilitado: !AppData.revisiones_lote_procesando;
-                            clicked => { AppLogic.revisiones_lote_vista_previa(AppData.revisiones_lote_texto); }
-                        }
-                    }
-                }
-            }
-
-            // Lista de la vista previa
-            Rectangle {
+            // Cuerpo desplazable: mantiene encabezado, banner y pie siempre visibles en 1093×545.
+            ScrollView {
+                min-height: 0px;
                 vertical-stretch: 1;
-                border-width: 1px;
-                border-color: #e2e8f0;
-                border-radius: 8px;
-                background: #ffffff;
+                content-width: self.width;
 
-                if AppData.revisiones_lote_filas.length == 0 : Text {
-                    width: parent.width;
-                    height: parent.height;
-                    text: AppData.revisiones_lote_procesando ? "Validando…" : "Sin vista previa. Genera o pega revisiones y pulsa Vista previa.";
-                    font-size: 12px;
-                    color: #94a3b8;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+                VerticalLayout {
+                    padding-right: 6px;
+                    spacing: 10px;
 
-                if AppData.revisiones_lote_filas.length > 0 : ScrollView {
-                    VerticalLayout {
-                        padding: 6px;
-                        spacing: 4px;
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { vertical-alignment: center; width: 30px; text: "✓"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { vertical-alignment: center; width: 40px; text: "Ren."; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { vertical-alignment: center; width: 150px; text: "Nombre"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { vertical-alignment: center; width: 110px; text: "Folio"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { vertical-alignment: center; width: 200px; text: "Periodo"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { vertical-alignment: center; width: 100px; text: "F. aprobación"; font-size: 10px; font-weight: 700; color: #64748b; }
-                            Text { vertical-alignment: center; horizontal-stretch: 1; text: "Estado"; font-size: 10px; font-weight: 700; color: #64748b; }
-                        }
-
-                        for fila[i] in AppData.revisiones_lote_filas : Rectangle {
-                            height: fila.errores == "" ? 26px : 40px;
-                            background: Math.mod(i, 2) == 0 ? #ffffff : #f8fafc;
-
+                    // Sección (a): generador por prefijo
+                    Rectangle {
+                        vertical-stretch: 0;
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            Text {
+                                text: "Generar por prefijo";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: #0f172a;
+                            }
                             HorizontalLayout {
                                 spacing: 8px;
-                                padding-left: 4px;
-                                padding-right: 4px;
-
-                                Rectangle {
-                                    width: 30px;
-                                    Text {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        text: fila.incluir ? "☑" : "☐";
-                                        font-size: 14px;
-                                        color: fila.puede_incluir ? #1e3a8a : #cbd5e1;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
+                                FormField {
+                                    label: "Prefijo de nombre";
+                                    campo: "gen_prefijo";
+                                    required: true;
+                                    gen_prefijo_nombre := LineEdit {
+                                        placeholder-text: "REV-";
+                                        edited => { AppLogic.limpiar_error_campo("gen_prefijo"); }
                                     }
-                                    TouchArea {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        mouse-cursor: fila.puede_incluir ? pointer : not-allowed;
+                                }
+                                FormField {
+                                    label: "Prefijo de folio";
+                                    campo: "gen_folio";
+                                    gen_prefijo_folio := LineEdit { placeholder-text: "F-"; }
+                                }
+                                FormField {
+                                    width: 110px;
+                                    label: "Desde";
+                                    campo: "gen_desde";
+                                    required: true;
+                                    gen_desde := LineEdit {
+                                        min-width: 0px;
+                                        horizontal-stretch: 1;
+                                        text: "1";
+                                        edited => { AppLogic.limpiar_error_campo("gen_desde"); }
+                                    }
+                                }
+                                FormField {
+                                    width: 110px;
+                                    label: "Cantidad";
+                                    campo: "gen_cantidad";
+                                    required: true;
+                                    gen_cantidad := LineEdit {
+                                        min-width: 0px;
+                                        horizontal-stretch: 1;
+                                        placeholder-text: "1 a 200";
+                                        edited => { AppLogic.limpiar_error_campo("gen_cantidad"); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: end;
+                                    BotonLote {
+                                        width: 110px;
+                                        texto: "Generar";
+                                        habilitado: !AppData.revisiones_lote_procesando;
                                         clicked => {
-                                            if (fila.puede_incluir) {
-                                                AppLogic.revisiones_lote_alternar(i);
-                                            }
+                                            AppLogic.revisiones_lote_generar(gen_prefijo_nombre.text, gen_prefijo_folio.text, gen_desde.text, gen_cantidad.text);
                                         }
                                     }
                                 }
-                                Text { width: 40px; text: fila.renglon; font-size: 11px; color: #334155; vertical-alignment: center; }
-                                Text { width: 150px; text: fila.nombre; font-size: 11px; font-weight: 600; color: #0f172a; overflow: elide; vertical-alignment: center; }
-                                Text { width: 110px; text: fila.folio; font-size: 11px; color: #334155; overflow: elide; vertical-alignment: center; }
-                                Text { width: 200px; text: fila.periodo; font-size: 11px; color: #334155; overflow: elide; vertical-alignment: center; }
-                                Text { width: 100px; text: fila.aprobacion; font-size: 11px; color: #334155; vertical-alignment: center; }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    Text {
-                                        text: fila.estado;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        color: fila.es_error ? #b91c1c : #334155;
-                                    }
-                                    if fila.errores != "" : Text {
-                                        text: fila.errores;
-                                        font-size: 10px;
-                                        color: #b91c1c;
-                                        wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Sección (b): pegar o importar
+                    Rectangle {
+                        vertical-stretch: 0;
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            Text {
+                                text: "Pegar o importar";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: #0f172a;
+                            }
+                            Text {
+                                text: "Columnas: NOMBRE, FOLIO, CONCEPTO, ESTATUS, PERIODO INICIO, PERIODO FIN, F. APROBACIÓN IMSS, F. ENTREGA REVISIÓN";
+                                font-size: 10px;
+                                color: #64748b;
+                                wrap: word-wrap;
+                            }
+                            rev_lote_texto := TextEdit {
+                                height: 80px;
+                                text <=> AppData.revisiones_lote_texto;
+                                placeholder-text: "Pega aquí desde Excel (con o sin encabezado)";
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+                                BotonLote {
+                                    width: 130px;
+                                    texto: "Importar archivo…";
+                                    habilitado: !AppData.revisiones_lote_procesando;
+                                    clicked => { AppLogic.revisiones_lote_elegir_archivo(); }
+                                }
+                                BotonLote {
+                                    width: 130px;
+                                    texto: "Vista previa";
+                                    primario: true;
+                                    habilitado: !AppData.revisiones_lote_procesando;
+                                    clicked => { AppLogic.revisiones_lote_vista_previa(AppData.revisiones_lote_texto); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Lista de la vista previa
+                    Rectangle {
+                        min-height: 160px;
+                        vertical-stretch: 1;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+                        border-radius: 8px;
+                        background: #ffffff;
+                        clip: true;
+
+                        if AppData.revisiones_lote_filas.length == 0 : Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: AppData.revisiones_lote_procesando ? "Validando…" : "Sin vista previa. Genera o pega revisiones y pulsa Vista previa.";
+                            font-size: 12px;
+                            color: #94a3b8;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        if AppData.revisiones_lote_filas.length > 0 : ScrollView {
+                            VerticalLayout {
+                                padding: 6px;
+                                spacing: 4px;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { vertical-alignment: center; width: 30px; text: "✓"; font-size: 10px; font-weight: 700; color: #64748b; }
+                                    Text { vertical-alignment: center; width: 40px; text: "Ren."; font-size: 10px; font-weight: 700; color: #64748b; }
+                                    Text { vertical-alignment: center; width: 150px; text: "Nombre"; font-size: 10px; font-weight: 700; color: #64748b; }
+                                    Text { vertical-alignment: center; width: 110px; text: "Folio"; font-size: 10px; font-weight: 700; color: #64748b; }
+                                    Text { vertical-alignment: center; width: 200px; text: "Periodo"; font-size: 10px; font-weight: 700; color: #64748b; }
+                                    Text { vertical-alignment: center; width: 100px; text: "F. aprobación"; font-size: 10px; font-weight: 700; color: #64748b; }
+                                    Text { vertical-alignment: center; horizontal-stretch: 1; text: "Estado"; font-size: 10px; font-weight: 700; color: #64748b; }
+                                }
+
+                                for fila[i] in AppData.revisiones_lote_filas : Rectangle {
+                                    height: fila.errores == "" ? 26px : 40px;
+                                    background: Math.mod(i, 2) == 0 ? #ffffff : #f8fafc;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        padding-left: 4px;
+                                        padding-right: 4px;
+
+                                        Rectangle {
+                                            width: 30px;
+                                            Text {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text: fila.incluir ? "☑" : "☐";
+                                                font-size: 14px;
+                                                color: fila.puede_incluir ? #1e3a8a : #cbd5e1;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            TouchArea {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                mouse-cursor: fila.puede_incluir ? pointer : not-allowed;
+                                                clicked => {
+                                                    if (fila.puede_incluir) {
+                                                        AppLogic.revisiones_lote_alternar(i);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text { width: 40px; text: fila.renglon; font-size: 11px; color: #334155; vertical-alignment: center; }
+                                        Text { width: 150px; text: fila.nombre; font-size: 11px; font-weight: 600; color: #0f172a; overflow: elide; vertical-alignment: center; }
+                                        Text { width: 110px; text: fila.folio; font-size: 11px; color: #334155; overflow: elide; vertical-alignment: center; }
+                                        Text { width: 200px; text: fila.periodo; font-size: 11px; color: #334155; overflow: elide; vertical-alignment: center; }
+                                        Text { width: 100px; text: fila.aprobacion; font-size: 11px; color: #334155; vertical-alignment: center; }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            Text {
+                                                text: fila.estado;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                color: fila.es_error ? #b91c1c : #334155;
+                                            }
+                                            if fila.errores != "" : Text {
+                                                text: fila.errores;
+                                                font-size: 10px;
+                                                color: #b91c1c;
+                                                wrap: word-wrap;
+                                            }
+                                        }
                                     }
                                 }
                             }

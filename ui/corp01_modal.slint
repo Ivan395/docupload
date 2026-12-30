@@ -1,10 +1,11 @@
 // Modal de «Solicitud CORP-01» (solo hoja 1): pestaña 1 captura los datos sobre la
 // plantilla oficial del IMSS; pestaña 2 muestra la vista previa real del PDF generado.
-import { ScrollView, LineEdit, ComboBox, CheckBox } from "std-widgets.slint";
+import { ScrollView, LineEdit, CheckBox } from "std-widgets.slint";
 import { AppData, AppLogic } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
 import { DatePickerField } from "date_picker.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 
 component DatoSoloLectura inherits Rectangle {
     min-width: 0px;
@@ -616,24 +617,30 @@ export component Corp01Modal inherits ModalOverlay {
                                     font-size: 12.5px;
                                     font-weight: 800;
                                     color: #0f172a;
-                                    cross-axis-self-alignment: center;
+                                    height: 34px;
+                                    vertical-alignment: center;
+                                    cross-axis-self-alignment: start;
                                     wrap: word-wrap;
                                 }
 
                                 if AppData.corp01_obras_opciones.length > 0 : HorizontalLayout {
                                     spacing: 6px;
-                                    cross-axis-self-alignment: center;
+                                    cross-axis-self-alignment: start;
                                     Text {
                                         text: "Obra:";
                                         font-size: 11px;
                                         font-weight: 700;
                                         color: #475569;
-                                        cross-axis-self-alignment: center;
+                                        height: 34px;
+                                        vertical-alignment: center;
+                                        cross-axis-self-alignment: start;
                                     }
-                                    ComboBox {
+                                    SelectorAjustable {
                                         width: 280px;
-                                        height: 30px;
-                                        cross-axis-self-alignment: center;
+                                        horizontal-stretch: 0;
+                                        cross-axis-self-alignment: start;
+                                        limite-superior: root.absolute-position.y + 8px;
+                                        limite-inferior: root.absolute-position.y + root.height - 8px;
                                         model: AppData.corp01_obras_opciones;
                                         current-index <=> AppData.corp01_obra_idx;
                                         selected(_) => { AppLogic.corp01_seleccionar_obra(self.current-index); }

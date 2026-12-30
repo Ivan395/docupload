@@ -136,6 +136,33 @@ const ESCENAS: &[Escena] = &[
     Escena { nombre: "rep_entregable", vista: 7, preparar: escena_rep_entregable },
     Escena { nombre: "rep_entregable_historial", vista: 7, preparar: escena_rep_entregable_historial },
     Escena { nombre: "cedulas_encabezado", vista: 6, preparar: escena_cedulas_encabezado },
+    Escena { nombre: "cedulas_vacia", vista: 6, preparar: escena_cedulas_vacia },
+    Escena { nombre: "cedulas_guardadas", vista: 6, preparar: escena_cedulas_guardadas },
+    Escena { nombre: "cedulas_diferente", vista: 6, preparar: escena_cedulas_diferente },
+    Escena { nombre: "cedulas_sobrescribir", vista: 6, preparar: escena_cedulas_sobrescribir },
+    Escena { nombre: "cedulas_borrar_todas", vista: 6, preparar: escena_cedulas_borrar_todas },
+    Escena { nombre: "cedulas_procesando", vista: 6, preparar: escena_cedulas_procesando },
+    Escena { nombre: "err_festivo", vista: 8, preparar: escena_err_festivo },
+    Escena { nombre: "err_festivo_eliminar", vista: 8, preparar: escena_err_festivo_eliminar },
+    Escena { nombre: "err_cliente_nuevo", vista: 1, preparar: escena_err_cliente_nuevo },
+    Escena { nombre: "err_cliente_editar", vista: 1, preparar: escena_err_cliente_editar },
+    Escena { nombre: "err_empleado", vista: 5, preparar: escena_err_empleado },
+    Escena { nombre: "err_rp", vista: 2, preparar: escena_err_rp },
+    Escena { nombre: "err_obra", vista: 4, preparar: escena_err_obra },
+    Escena { nombre: "err_revision", vista: 3, preparar: escena_err_revision },
+    Escena { nombre: "err_revisiones_lote", vista: 3, preparar: escena_err_revisiones_lote },
+    Escena { nombre: "err_plazos", vista: 3, preparar: escena_err_plazos },
+    Escena { nombre: "err_seguimiento", vista: 8, preparar: escena_err_seguimiento },
+    Escena { nombre: "err_escritos", vista: 9, preparar: escena_err_escritos },
+    Escena { nombre: "err_movimientos", vista: 9, preparar: escena_err_movimientos },
+    Escena { nombre: "err_nom_editar", vista: 9, preparar: escena_err_nom_editar },
+    Escena { nombre: "err_nom_copiar", vista: 9, preparar: escena_err_nom_copiar },
+    Escena { nombre: "err_liq_agregar", vista: 7, preparar: escena_err_liq_agregar },
+    Escena { nombre: "err_liq_lote", vista: 7, preparar: escena_err_liq_lote },
+    Escena { nombre: "err_liq_3", vista: 7, preparar: escena_err_liq_3 },
+    Escena { nombre: "err_nominas_4", vista: 9, preparar: escena_err_nominas_4 },
+    Escena { nombre: "err_duplicados", vista: 5, preparar: escena_err_duplicados },
+    Escena { nombre: "err_carga", vista: 6, preparar: escena_err_carga },
 ];
 
 /// Empleados falsos de la asignación por empleado (25) y de las filas con discrepancia.
@@ -531,6 +558,21 @@ fn llenar_resumen_nominas(a: &AppData) {
 /// Vuelve al estado de llenar_datos en lo que tocan las escenas, para que una no herede a la anterior.
 fn limpiar_escena(a: &AppData) {
     a.set_show_carga_adv_modal(false);
+    a.set_show_duplicados_modal(false);
+    a.set_duplicados_cargando(false);
+    a.set_duplicados_confirmar_idx(-1);
+    a.set_duplicados_items(ModelRc::default());
+    a.set_cal_show_add_holiday_modal(false);
+    a.set_cal_show_delete_holiday_modal(false);
+    a.set_cal_holiday_error_msg("".into());
+    a.set_show_new_cliente_modal(false);
+    a.set_show_edit_empleado_panel(false);
+    a.set_show_rp_modal(false);
+    a.set_show_obra_modal(false);
+    a.set_show_revision_modal(false);
+    a.set_rev_form_pidio_prorroga(false);
+    a.set_show_revisiones_lote_modal(false);
+    a.set_revision_solo_lectura(false);
     a.set_form_errors(ModelRc::default());
     a.set_db_connected(true);
     a.set_db_preparando(false);
@@ -728,7 +770,493 @@ fn limpiar_escena(a: &AppData) {
     a.set_selected_revision_nombre("0503/CCE/2026/0220S".into());
     a.set_selected_revision_folio("".into());
     a.set_selected_rp_registro("A4455667788".into());
+    a.set_show_delete_all_cedulas_modal(false);
+    a.set_show_cedulas_client_mismatch_modal(false);
+    a.set_cedulas_mismatch_title("".into());
+    a.set_cedulas_mismatch_mensaje("".into());
+    a.set_cedulas_mismatch_expected_rfc("".into());
+    a.set_cedulas_mismatch_expected_rp("".into());
+    a.set_cedulas_mismatch_expected_cliente("".into());
+    a.set_cedulas_mismatch_items(ModelRc::default());
+    a.set_show_cedulas_duplicate_modal(false);
+    a.set_cedulas_duplicate_files_msg("".into());
+    a.set_show_cedulas_overwrite_confirm_modal(false);
+    a.set_cedulas_overwrite_confirm_msg("".into());
+    a.set_cedulas_view_is_processing(false);
+    a.set_cedulas_view_ocr_activo(false);
+    a.set_cedulas_ocr_descargando(false);
+    a.set_cedulas_view_progress_fraction(0.0);
+    a.set_cedulas_view_progress_text("".into());
+    a.set_progress_percentage(0.0);
+    a.set_current_file_name("".into());
+    a.set_processed_count(0);
+    a.set_total_files_count(0);
+    a.set_show_cedulas_success_modal(false);
+    a.set_cedulas_success_liquidaciones_msg("".into());
+    a.set_cedulas_success_obras_msg("".into());
+    a.set_cedulas_success_revision_msg("".into());
+    a.set_cedulas_success_empleados_msg("".into());
+    a.set_cedulas_success_patronal_msg("".into());
+    a.set_cedulas_success_omitidos_msg("".into());
+    a.set_cedulas_success_omitidos_count(0);
+    a.set_cedulas_view_files(ModelRc::default());
+    a.set_cedulas_view_files_count(0);
     a.set_cedulas_view_state(0);
+}
+
+fn publicar_errores_escena(a: &AppData, e: &crate::form_errors::ErroresFormulario) {
+    a.set_form_errors(crate::form_errors::modelo(e));
+    a.set_form_error_titulo("Revisa los datos del formulario".into());
+    a.set_form_error_general(e.resumen().into());
+}
+
+fn publicar_error_general_escena(a: &AppData, titulo: &str, detalle: &str) {
+    a.set_form_errors(ModelRc::default());
+    a.set_form_error_titulo(titulo.into());
+    a.set_form_error_general(crate::form_errors::describir_error(detalle).into());
+}
+
+fn escena_err_festivo(a: &AppData) {
+    escena_cal_festivos(a);
+    a.set_cal_new_holiday_date("".into());
+    a.set_cal_new_holiday_motivo("".into());
+    a.set_cal_holiday_error_msg("".into());
+    a.set_cal_show_add_holiday_modal(true);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar("fecha", "La fecha es obligatoria.");
+    e.requerido("motivo", "", "El motivo del día festivo");
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_festivo_eliminar(a: &AppData) {
+    escena_cal_festivos(a);
+    a.set_cal_delete_holiday_id("hol-usr-1".into());
+    a.set_cal_delete_holiday_motivo("Suspensión administrativa de prueba".into());
+    a.set_cal_delete_holiday_fecha("20/07/2026".into());
+    a.set_cal_show_delete_holiday_modal(true);
+    publicar_error_general_escena(
+        a,
+        "No se pudo eliminar el día festivo",
+        "[08006] connection closed: no hay conexión con la base de datos.",
+    );
+}
+
+fn errores_campos_cliente() -> crate::form_errors::ErroresFormulario {
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.requerido("nombre", "", "El nombre del cliente o empresa");
+    e.agregar(
+        "rfc",
+        "La fecha de constitución en el RFC ('261345') no es válida (Año: 26, Mes: 13, Día: 45).",
+    );
+    e.agregar(
+        "curp",
+        "Una empresa o persona moral no lleva CURP. Deja este campo vacío.",
+    );
+    e.agregar(
+        "razon_social",
+        "La razón social debe coincidir con el acta constitutiva registrada ante el SAT.",
+    );
+    e.agregar(
+        "representante_legal",
+        "El representante legal no debe incluir abreviaturas ni caracteres especiales.",
+    );
+    e.agregar(
+        "tipo_persona",
+        "El tipo de persona es obligatorio para validar el régimen fiscal SAT.",
+    );
+    e.agregar(
+        "regimen",
+        "El régimen fiscal SAT seleccionado no corresponde al tipo de persona.",
+    );
+    e
+}
+
+fn escena_err_cliente_nuevo(a: &AppData) {
+    a.set_new_cliente_nombre("".into());
+    a.set_new_cliente_rfc("CDN261345AB1".into());
+    a.set_new_cliente_curp("PERJ800101HDFRPN09".into());
+    a.set_new_cliente_razon_social("Constructora Demo".into());
+    a.set_new_cliente_representante_legal("Lic. Juan Pérez #1".into());
+    a.set_new_cliente_tipo_persona_val("MORAL".into());
+    a.set_new_cliente_regimen_enabled(true);
+    a.set_new_cliente_regimenes_combo(lista(&[
+        "-- Seleccionar Régimen Fiscal --",
+        "601 - General de Ley Personas Morales",
+    ]));
+    a.set_new_cliente_regimen_val("601 - General de Ley Personas Morales".into());
+    a.set_new_cliente_rfc_status("".into());
+    a.set_new_cliente_rfc_msg("".into());
+    a.set_new_cliente_curp_status("".into());
+    a.set_new_cliente_curp_msg("".into());
+    a.set_show_new_cliente_modal(true);
+    publicar_errores_escena(a, &errores_campos_cliente());
+}
+
+fn escena_err_cliente_editar(a: &AppData) {
+    escena_cliente_editar_sin_membrete(a);
+    a.set_edit_cliente_nombre("".into());
+    a.set_edit_cliente_rfc("CPR261345AB1".into());
+    a.set_edit_cliente_curp("PERJ800101HDFRPN09".into());
+    a.set_edit_cliente_rfc_status("".into());
+    a.set_edit_cliente_rfc_msg("".into());
+    a.set_edit_cliente_curp_status("".into());
+    a.set_edit_cliente_curp_msg("".into());
+    publicar_errores_escena(a, &errores_campos_cliente());
+}
+
+fn escena_err_empleado(a: &AppData) {
+    a.set_emp_edit_is_new(true);
+    a.set_emp_edit_nombre("".into());
+    a.set_emp_edit_rfc("P9RJ800101AB1".into());
+    a.set_emp_edit_nss("12000010019".into());
+    a.set_emp_edit_curp("PERJ800101HZZRPN09".into());
+    a.set_emp_edit_rfc_status("".into());
+    a.set_emp_edit_rfc_msg("".into());
+    a.set_emp_edit_nss_status("".into());
+    a.set_emp_edit_nss_msg("".into());
+    a.set_emp_edit_curp_status("".into());
+    a.set_emp_edit_curp_msg("".into());
+    a.set_show_edit_empleado_panel(true);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.requerido("nombre", "", "El nombre del empleado");
+    e.agregar(
+        "rfc",
+        "Los primeros 4 caracteres del RFC físico deben ser letras (error en posición 2: '9').",
+    );
+    e.agregar(
+        "nss",
+        "Dígito verificador de NSS inválido: el NSS '12000010019' tiene dígito '9', pero según el algoritmo IMSS le corresponde '1'.",
+    );
+    e.agregar(
+        "curp",
+        "La clave de entidad federativa 'ZZ' en la CURP (posiciones 12-13) no es válida según el catálogo de RENAPO.",
+    );
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_rp(a: &AppData) {
+    a.set_rp_form_is_editing(false);
+    a.set_rp_form_registro("A445566".into());
+    a.set_rp_form_registro_status("".into());
+    a.set_rp_form_registro_msg("".into());
+    a.set_rp_form_codigo_postal("6400".into());
+    a.set_rp_form_prima_riesgo("18.50000".into());
+    a.set_show_rp_modal(true);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar(
+        "registro",
+        "La estructura del registro patronal no es correcta. Debe tener exactamente 11 caracteres (1 letra y 10 dígitos; se ingresaron 7).",
+    );
+    e.agregar(
+        "codigo_postal",
+        "Formato inválido: el código postal debe tener 5 dígitos.",
+    );
+    e.agregar(
+        "prima",
+        "La prima de riesgo debe estar entre 0.5 y 15 (% anual).",
+    );
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_obra(a: &AppData) {
+    a.set_revision_solo_lectura(false);
+    a.set_obra_form_is_editing(false);
+    a.set_obra_form_numero("C1234".into());
+    a.set_obra_form_numero_status("".into());
+    a.set_obra_form_numero_msg("".into());
+    a.set_obra_form_fecha_inicio("31/02/2026".into());
+    a.set_obra_form_fecha_fin("01/01/2026".into());
+    a.set_obra_form_superficie("abc".into());
+    a.set_obra_form_monto("xyz".into());
+    a.set_show_obra_modal(true);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar(
+        "numero",
+        "Formato inválido: La estructura del registro de obra no es correcta. El folio SIROC debe iniciar con 'C' y tener 7 u 8 dígitos (ej. C1234567; se ingresaron 5 caracteres).",
+    );
+    e.agregar("clase", "Selecciona una clase de obra válida (pública o privada).");
+    e.agregar(
+        "tipo_obra",
+        "El tipo de obra es demasiado largo para el registro ante el IMSS.",
+    );
+    e.agregar(
+        "ubicacion",
+        "Revisa la ubicación: indica calle, número, colonia y municipio de la obra.",
+    );
+    e.agregar("fecha_inicio", "Formato inválido: usa DD/MM/AAAA.");
+    e.agregar(
+        "fecha_fin",
+        "La fecha final no puede ser anterior a la fecha de inicio.",
+    );
+    e.agregar(
+        "superficie",
+        "Formato inválido: escribe los m² como número, por ejemplo 4500.00",
+    );
+    e.agregar(
+        "monto",
+        "Formato inválido: escribe el monto como número, por ejemplo 300,000.00",
+    );
+    e.agregar(
+        "delegacion",
+        "La delegación IMSS no coincide con el registro patronal seleccionado.",
+    );
+    e.agregar(
+        "subdelegacion",
+        "La subdelegación IMSS no corresponde a la delegación indicada.",
+    );
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_revision(a: &AppData) {
+    a.set_rev_form_nombre("".into());
+    a.set_rev_form_folio("0503/CCE/2026/0220S".into());
+    a.set_rev_form_fecha_entrega_imss("99/99/2026".into());
+    a.set_rev_form_fecha_aprobacion_imss("99/99/2026".into());
+    a.set_rev_form_fecha_entrega_rev("99/99/2026".into());
+    a.set_rev_form_periodo_inicio("".into());
+    a.set_rev_form_periodo_fin("01/03/2026".into());
+    a.set_rev_form_pidio_prorroga(true);
+    a.set_rev_form_fecha_aprobacion_prorroga("99/99/2026".into());
+    a.set_show_revision_modal(true);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.requerido("nombre", "", "El nombre de la revisión");
+    e.agregar(
+        "folio",
+        "Ya existe otra revisión con ese mismo folio en este registro patronal.",
+    );
+    e.agregar("concepto", "El concepto elegido ya no existe. Elige otro.");
+    e.agregar("f_ent_imss", "Formato inválido: usa DD/MM/AAAA.");
+    e.agregar("f_aprob_imss", "Formato inválido: usa DD/MM/AAAA.");
+    e.agregar("f_ent_rev", "Formato inválido: usa DD/MM/AAAA.");
+    e.agregar(
+        "periodo_inicio",
+        "Captura también el inicio del periodo (o deja ambos vacíos).",
+    );
+    e.agregar(
+        "periodo_fin",
+        "El fin del periodo no puede ser anterior al inicio.",
+    );
+    e.agregar("f_aprob_pror", "Formato inválido: usa DD/MM/AAAA.");
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_revisiones_lote(a: &AppData) {
+    a.set_show_revisiones_lote_modal(true);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.requerido("gen_prefijo", "", "El prefijo del nombre");
+    e.agregar(
+        "gen_folio",
+        "El prefijo de folio no es válido: evita caracteres especiales.",
+    );
+    e.agregar("gen_desde", "Formato inválido: escribe un número entero.");
+    e.agregar("gen_cantidad", "Fuera de rango: debe estar entre 1 y 200.");
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_plazos(a: &AppData) {
+    escena_plazos_tramite(a);
+    let mut obras: Vec<PlazoObraSirocUi> = slint::Model::iter(&a.get_plazos_obras()).collect();
+    if let Some(primera) = obras.first_mut() {
+        primera.fecha_registro = "32/02/2026".into();
+        primera.error =
+            "SIROC obra OBR-100: formato inválido (usa dd/mm/aaaa o déjalo vacío para borrar)."
+                .into();
+    }
+    a.set_plazos_obras(ModelRc::new(VecModel::from(obras)));
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    for (campo, etiqueta) in [
+        ("plazos_notif_invitacion", "Notificación de invitación"),
+        ("plazos_solicitud_prorroga", "Solicitud de prórroga"),
+        (
+            "plazos_notif_complementaria",
+            "Notificación de información complementaria",
+        ),
+        (
+            "plazos_entrega_complementaria",
+            "Entrega de información complementaria",
+        ),
+        (
+            "plazos_notif_diferencias",
+            "Notificación de oficio de diferencias",
+        ),
+        (
+            "plazos_respuesta_diferencias",
+            "Respuesta al oficio de diferencias",
+        ),
+        ("plazos_conclusion_imss", "Conclusión del IMSS"),
+        ("plazos_notif_no_validacion", "Notificación de no validación"),
+        ("plazos_entrega_retomar", "Entrega del escrito para retomar"),
+    ] {
+        e.agregar(
+            campo,
+            format!("{etiqueta}: formato inválido (usa dd/mm/aaaa o déjalo vacío para borrar)."),
+        );
+    }
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_seguimiento(a: &AppData) {
+    escena_seguimiento_resumen(a);
+    publicar_error_general_escena(
+        a,
+        "Base de datos no disponible",
+        "No hay conexión con la base de datos local para consultar las revisiones.",
+    );
+}
+
+fn escena_err_escritos(a: &AppData) {
+    escena_escritos_retomar(a);
+    a.set_escritos_retomar_oficio("".into());
+    a.set_escritos_retomar_fecha("32/13/2026".into());
+    a.set_escritos_retomar_notificacion("fecha-mala".into());
+    a.set_escritos_retomar_importe("abc".into());
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.requerido("escritos_retomar_oficio", "", "El número de oficio");
+    e.agregar(
+        "escritos_retomar_fecha",
+        "Formato de fecha inválido (usa DD/MM/AAAA, DD-MM-AAAA o AAAA-MM-DD).",
+    );
+    e.agregar(
+        "escritos_retomar_notificacion",
+        "Formato de fecha inválido (usa DD/MM/AAAA, DD-MM-AAAA o AAAA-MM-DD).",
+    );
+    e.agregar(
+        "escritos_retomar_importe",
+        "Escribe un importe numérico válido, por ejemplo 12,345.67.",
+    );
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_movimientos(a: &AppData) {
+    preparar_movimientos_base(a);
+    a.set_mov_editar_abierto(false);
+    a.set_mov_sdi_input("abc".into());
+    a.set_mov_guia_input("034".into());
+    a.set_mov_mostrar(true);
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar(
+        "mov_sdi_propuesto",
+        "Formato inválido: escribe un número, por ejemplo 350 o 350.50.",
+    );
+    e.agregar("mov_guia", "La guía debe tener exactamente 5 dígitos.");
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_nom_editar(a: &AppData) {
+    escena_nom_editar(a);
+    a.set_nominas_edit_dias_input("abc".into());
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar(
+        "dias",
+        "Formato inválido: escribe un número, por ejemplo 15 o 7.5",
+    );
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_nom_copiar(a: &AppData) {
+    escena_nom_copiar(a);
+    a.set_nominas_copy_target_anio("26".into());
+    a.set_nominas_copy_dias_input("abc".into());
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar(
+        "anio",
+        "Formato inválido: escribe un año de 4 dígitos, por ejemplo 2025.",
+    );
+    e.agregar(
+        "dias",
+        "Formato inválido: escribe un número, por ejemplo 15 o 7.5",
+    );
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_liq_agregar(a: &AppData) {
+    escena_rep_agregar_obra(a);
+    a.set_reporte_add_dropdown_open(false);
+    a.set_reporte_add_dias_obra_val("25".into());
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar(
+        "dias_obra",
+        "La obra solo está activa 15 días en este periodo.",
+    );
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_liq_lote(a: &AppData) {
+    escena_rep_lote(a);
+    a.set_reporte_batch_edit_change_dias_cedula(true);
+    a.set_reporte_batch_edit_dias_cedula_val("35".into());
+    a.set_reporte_batch_edit_change_dias_obra(true);
+    a.set_reporte_batch_edit_dias_obra_val("40".into());
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar("dias_cedula", "Debe ser un número entero entre 1 y 31.");
+    e.agregar("dias_obra", "Debe ser un número entero entre 0 y 31.");
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_liq_3(a: &AppData) {
+    escena_exportar_sua(a);
+    publicar_error_general_escena(
+        a,
+        "Falta elegir qué exportar",
+        "Selecciona al menos una obra o la opción «Sin asignar» para exportar.",
+    );
+}
+
+fn escena_err_nominas_4(a: &AppData) {
+    escena_papel_trabajo(a);
+    a.set_papel_trabajo_sdi_input("abc".into());
+    a.set_papel_trabajo_factor_input("0.95".into());
+    let mut e = crate::form_errors::ErroresFormulario::new();
+    e.agregar(
+        "sdi_propuesto",
+        "Formato inválido: escribe un número, por ejemplo 350 o 350.50.",
+    );
+    e.agregar(
+        "factor_integracion",
+        "El factor de integración debe ser mayor o igual a 1.0 (por ejemplo 1.04931507).",
+    );
+    publicar_errores_escena(a, &e);
+}
+
+fn escena_err_duplicados(a: &AppData) {
+    let par = |id_a: &str, n1: &str, id_b: &str, n2: &str, motivo: &str| ParDuplicadoUi {
+        a_id: id_a.into(),
+        a_nombre: n1.into(),
+        a_nss: "12000010011".into(),
+        a_rfc: "PELO800101AB1".into(),
+        a_curp: "PELO800101HDFRPN09".into(),
+        a_liq: 12,
+        a_nom: 24,
+        b_id: id_b.into(),
+        b_nombre: n2.into(),
+        b_nss: "12000010029".into(),
+        b_rfc: "".into(),
+        b_curp: "PELO800101HDFRPN09".into(),
+        b_liq: 1,
+        b_nom: 0,
+        motivo: motivo.into(),
+    };
+    a.set_duplicados_cliente_nombre("Constructora Demo del Norte SA de CV".into());
+    a.set_duplicados_cargando(false);
+    a.set_duplicados_items(ModelRc::new(VecModel::from(vec![
+        par("a1", "PÉREZ LÓPEZ JUAN CARLOS", "b1", "PERES LOPEZ JUAN CARLOS", "Misma CURP"),
+        par("a2", "RUIZ GÓMEZ ANA SOFÍA", "b2", "GÓMEZ RUIZ ANA SOFÍA", "Mismo nombre"),
+    ])));
+    a.set_show_duplicados_modal(true);
+    publicar_error_general_escena(
+        a,
+        "No se pudieron unir los empleados",
+        "[23505] duplicate key value violates unique constraint \"uq_empleados_nss\"",
+    );
+}
+
+fn escena_err_carga(a: &AppData) {
+    escena_carga_adv_ocr(a);
+    publicar_error_general_escena(
+        a,
+        "Revisa antes de cargar",
+        "Hay 2 corrección(es) con un valor inválido (marcadas en rojo). Corrígelas, o elige «Dejar como viene» o «Usar sugerido».",
+    );
 }
 
 fn sin_preparar(_a: &AppData) {}
@@ -2082,6 +2610,136 @@ fn escena_cedulas_encabezado(a: &AppData) {
     a.set_cedulas_view_state(2);
 }
 
+/// Vista de cédulas vacía con revisión de nombre largo, folio y RP para revisar el encabezado.
+fn escena_cedulas_vacia(a: &AppData) {
+    a.set_selected_cliente_nombre("CONSTRUCTORA EJEMPLO DEL BAJÍO SA DE CV".into());
+    a.set_selected_revision_nombre("CORRECCIÓN INTEGRAL 2025 BIMESTRES 3 Y 4 CON NOMBRE LARGO".into());
+    a.set_selected_revision_folio("0503/CCE/2026/0001-EJ".into());
+    a.set_selected_rp_registro("A0000000101".into());
+    a.set_cedulas_view_files(ModelRc::default());
+    a.set_cedulas_view_files_count(0);
+    a.set_cedulas_view_state(0);
+}
+
+/// Diálogo «Cédulas Guardadas y Resumen de Actualizaciones» con los cinco textos largos y tres avisos.
+fn escena_cedulas_guardadas(a: &AppData) {
+    escena_cedulas_detalle(a);
+    a.set_selected_revision_nombre("CORRECCIÓN 2025 BIMESTRES 3 Y 4".into());
+    a.set_selected_revision_folio("0503/CCE/2026/0001".into());
+    a.set_selected_rp_registro("A0000000101".into());
+    a.set_cedulas_success_liquidaciones_msg(
+        "Se registraron 14 liquidaciones y 168 líneas de detalle con cuotas patronales y obreras en la base de datos.".into(),
+    );
+    a.set_cedulas_success_obras_msg(
+        "Se leyeron de las cédulas 3 registro(s) de obra nuevos (quedan como 'detectados en cédula', no visibles en Registros de Obras hasta que los registres) y se crearon 28 vinculaciones de liquidaciones con obras.".into(),
+    );
+    a.set_cedulas_success_revision_msg(
+        "Todas las liquidaciones y detalles fueron asociadas a la revisión activa: 'CORRECCIÓN 2025 BIMESTRES 3 Y 4'. No se crearon revisiones nuevas.".into(),
+    );
+    a.set_cedulas_success_empleados_msg(
+        "Se vincularon/actualizaron 42 empleados con sus datos de afiliación y SDI.".into(),
+    );
+    a.set_cedulas_success_patronal_msg(
+        "Se conservaron los datos del cliente y se actualizaron los datos patronales complementarios (delegación, prima de riesgo).".into(),
+    );
+    a.set_cedulas_success_omitidos_count(3);
+    a.set_cedulas_success_omitidos_msg(
+        [
+            "03.26_cedula_ejemplo_obr_pat.pdf: trabajador con NSS 12345678901 omitido por dígito verificador inválido.",
+            "04.26_cedula_ejemplo_obr_pat.pdf: PRUEBA EJEMPLO UNO — patronal ($1,200.00) + obrera ($80.00) no coincide con subtotal ($1,280.05).",
+            "05.26_cedula_ejemplo_obr_pat.pdf: no se encontró el registro de obra 'C9999001' en el catálogo de esta revisión; se guardó sin obra.",
+        ]
+        .join("\n")
+        .into(),
+    );
+    a.set_show_cedulas_success_modal(true);
+}
+
+/// Diálogo «Discrepancia en Cédulas de Cuotas» con datos ficticios largos y tres archivos distintos.
+fn escena_cedulas_diferente(a: &AppData) {
+    escena_cedulas_detalle(a);
+    a.set_selected_cliente_nombre("CONSTRUCTORA EJEMPLO DEL BAJÍO SA DE CV".into());
+    a.set_selected_cliente_rfc("CEB150320AB7".into());
+    a.set_selected_rp_registro("A0000000101".into());
+    a.set_cedulas_mismatch_title(
+        "Las cédulas seleccionadas no corresponden a la empresa o registro patronal activo".into(),
+    );
+    a.set_cedulas_mismatch_mensaje(
+        "Se detectaron 3 archivos con diferencias en RFC, razón social o registro patronal respecto a la revisión activa. Revisa cada archivo antes de volver a cargar."
+            .into(),
+    );
+    a.set_cedulas_mismatch_expected_cliente("CONSTRUCTORA EJEMPLO DEL BAJÍO SA DE CV".into());
+    a.set_cedulas_mismatch_expected_rfc("CEB150320AB7".into());
+    a.set_cedulas_mismatch_expected_rp("A0000000101".into());
+    let items = vec![
+        MismatchDetailItem {
+            filename: "01.26_constructora_alternativa_del_pacifico_cedula_oportuna_cuotas_obr_pat.pdf".into(),
+            tipo_error: "RFC distinto".into(),
+            valor_esperado: "CEB150320AB7".into(),
+            valor_encontrado: "CAP180912XY9".into(),
+            descripcion: "El RFC encontrado en el encabezado de la cédula corresponde a otra razón social registrada en el padrón ficticio.".into(),
+        },
+        MismatchDetailItem {
+            filename: "02.26_constructora_ejemplo_del_bajio_registro_patronal_secundario.pdf".into(),
+            tipo_error: "Registro patronal distinto".into(),
+            valor_esperado: "A0000000101".into(),
+            valor_encontrado: "B9999990202".into(),
+            descripcion: "El archivo pertenece al mismo cliente pero a un registro patronal diferente al de esta revisión activa.".into(),
+        },
+        MismatchDetailItem {
+            filename: "03.26_empresa_ficticia_del_norte_y_asociados_sa_de_cv_bimestre_02.pdf".into(),
+            tipo_error: "Razón social distinta".into(),
+            valor_esperado: "CONSTRUCTORA EJEMPLO DEL BAJÍO SA DE CV".into(),
+            valor_encontrado: "EMPRESA FICTICIA DEL NORTE Y ASOCIADOS SA DE CV".into(),
+            descripcion: "La denominación social leída en la cédula mensual no coincide con la empresa seleccionada en el catálogo.".into(),
+        },
+    ];
+    a.set_cedulas_mismatch_items(ModelRc::new(VecModel::from(items)));
+    a.set_show_cedulas_client_mismatch_modal(true);
+}
+
+/// Diálogo «Meses ya cargados» con lista larga de meses que requieren fusionar o reemplazar.
+fn escena_cedulas_sobrescribir(a: &AppData) {
+    escena_cedulas_detalle(a);
+    let lineas: Vec<String> = (1..=6)
+        .map(|m| {
+            format!(
+                "{m:02}/2026 — ya tiene {} trabajadores (archivo nuevo: {m:02}.26_constructora_ejemplo_del_bajio_cedula_complementaria_obr_pat.pdf)",
+                36 + m * 3
+            )
+        })
+        .collect();
+    a.set_cedulas_overwrite_confirm_msg(lineas.join("\n").into());
+    a.set_show_cedulas_overwrite_confirm_modal(true);
+}
+
+/// Diálogo «¿Borrar Todas las Cédulas?» sobre una revisión y registro patronal con nombre largo.
+fn escena_cedulas_borrar_todas(a: &AppData) {
+    escena_cedulas_detalle(a);
+    a.set_selected_cliente_nombre("CONSTRUCTORA EJEMPLO DEL BAJÍO SA DE CV".into());
+    a.set_selected_revision_nombre("CORRECCIÓN INTEGRAL 2025 BIMESTRES 3 Y 4 CON NOMBRE LARGO".into());
+    a.set_selected_revision_folio("0503/CCE/2026/0001-EJ".into());
+    a.set_selected_rp_registro("A0000000101".into());
+    a.set_show_delete_all_cedulas_modal(true);
+}
+
+/// Capa bloqueante «Procesando Cédulas de Cuotas SUA / EMA» en modo OCR con nombre de archivo largo.
+fn escena_cedulas_procesando(a: &AppData) {
+    escena_cedulas_detalle(a);
+    let archivo = "07.26_constructora_ejemplo_del_bajio_cedula_escaneada_cuotas_obr_pat_gbl.pdf";
+    a.set_cedulas_view_ocr_activo(true);
+    a.set_cedulas_ocr_descargando(false);
+    a.set_total_files_count(12);
+    a.set_processed_count(7);
+    a.set_progress_percentage(58.0);
+    a.set_cedulas_view_progress_fraction(0.58);
+    a.set_current_file_name(archivo.into());
+    a.set_cedulas_view_progress_text(
+        format!("Reconociendo texto escaneado (OCR) en {archivo} — página 4 de 9...").into(),
+    );
+    a.set_cedulas_view_is_processing(true);
+}
+
 /// Modal «Exportar Archivos para SUA (IMSS)» con obras variadas, una sin asignar y un tipo largo.
 fn escena_exportar_sua(a: &AppData) {
     let obras = vec![
@@ -3210,11 +3868,21 @@ fn captura_vistas() {
         let indice = indice.clone();
         let pngs = pngs.clone();
         let dir = dir.clone();
+        // Avisos de la escena en curso: se ponen un paso después de abrir el diálogo y se capturan en el siguiente.
+        let errores_pendientes = RefCell::new(None);
         timer.start(slint::TimerMode::Repeated, INTERVALO, move || {
             let Some(win) = w.upgrade() else {
                 let _ = slint::quit_event_loop();
                 return;
             };
+            if let Some((errores, titulo, general)) = errores_pendientes.take() {
+                let a = win.global::<AppData>();
+                a.set_form_errors(errores);
+                a.set_form_error_titulo(titulo);
+                a.set_form_error_general(general);
+                win.window().request_redraw();
+                return;
+            }
             let i = indice.get();
             if i > pasos.len() {
                 return; // el temporizador puede disparar otra vez antes de que termine el ciclo de eventos
@@ -3248,11 +3916,19 @@ fn captura_vistas() {
             // Cierra modales y estado de la escena anterior (ya capturada) antes de preparar esta.
             limpiar_escena(&a);
             preparar(&a);
+            // FormErrorBanner limpia los errores en `init`; si el modal o la vista se crean de forma
+            // diferida, se vuelven a poner en el paso siguiente, antes de capturar, para que las escenas *_errores / err_* salgan completas.
+            let errs_escena = a.get_form_errors();
+            let err_titulo = a.get_form_error_titulo();
+            let err_general = a.get_form_error_general();
             // Por debajo de 1280 px el menú es un cajón que la app mantiene cerrado (ver `sidebar_overlay`).
             a.set_is_sidebar_open(*sidebar && *ancho >= 1280);
             a.set_current_view(*vista);
             win.window().set_size(slint::LogicalSize::new(*ancho as f32, *alto as f32));
             win.window().request_redraw();
+            if !err_general.is_empty() {
+                errores_pendientes.replace(Some((errs_escena, err_titulo, err_general)));
+            }
             // CAPTURA_RUEDA=<px>: baja el contenido bajo el centro de la ventana para ver el final de los formularios.
             if let Some(px) = std::env::var("CAPTURA_RUEDA").ok().and_then(|v| v.parse::<f32>().ok()) {
                 let (w, centro) = (w.clone(), slint::LogicalPosition::new(*ancho as f32 / 2.0, *alto as f32 / 2.0));
@@ -3975,4 +4651,802 @@ fn escenas_modales_nominas_registradas_con_datos_largos() {
     assert!(faltantes
         .iter()
         .any(|f| f.template_label.chars().count() >= 50));
+}
+
+const ESCENAS_ERRORES: [(&str, i32, &[&str]); 21] = [
+    ("err_festivo", 8, &["fecha", "motivo"]),
+    ("err_festivo_eliminar", 8, &[]),
+    (
+        "err_cliente_nuevo",
+        1,
+        &[
+            "nombre",
+            "rfc",
+            "curp",
+            "razon_social",
+            "representante_legal",
+            "tipo_persona",
+            "regimen",
+        ],
+    ),
+    (
+        "err_cliente_editar",
+        1,
+        &[
+            "nombre",
+            "rfc",
+            "curp",
+            "razon_social",
+            "representante_legal",
+            "tipo_persona",
+            "regimen",
+        ],
+    ),
+    ("err_empleado", 5, &["nombre", "rfc", "nss", "curp"]),
+    ("err_rp", 2, &["registro", "codigo_postal", "prima"]),
+    (
+        "err_obra",
+        4,
+        &[
+            "numero",
+            "clase",
+            "tipo_obra",
+            "ubicacion",
+            "fecha_inicio",
+            "fecha_fin",
+            "superficie",
+            "monto",
+            "delegacion",
+            "subdelegacion",
+        ],
+    ),
+    (
+        "err_revision",
+        3,
+        &[
+            "nombre",
+            "folio",
+            "concepto",
+            "f_ent_imss",
+            "f_aprob_imss",
+            "f_ent_rev",
+            "periodo_inicio",
+            "periodo_fin",
+            "f_aprob_pror",
+        ],
+    ),
+    (
+        "err_revisiones_lote",
+        3,
+        &["gen_prefijo", "gen_folio", "gen_desde", "gen_cantidad"],
+    ),
+    (
+        "err_plazos",
+        3,
+        &[
+            "plazos_notif_invitacion",
+            "plazos_solicitud_prorroga",
+            "plazos_notif_complementaria",
+            "plazos_entrega_complementaria",
+            "plazos_notif_diferencias",
+            "plazos_respuesta_diferencias",
+            "plazos_conclusion_imss",
+            "plazos_notif_no_validacion",
+            "plazos_entrega_retomar",
+        ],
+    ),
+    ("err_seguimiento", 8, &[]),
+    (
+        "err_escritos",
+        9,
+        &[
+            "escritos_retomar_oficio",
+            "escritos_retomar_fecha",
+            "escritos_retomar_notificacion",
+            "escritos_retomar_importe",
+        ],
+    ),
+    ("err_movimientos", 9, &["mov_sdi_propuesto", "mov_guia"]),
+    ("err_nom_editar", 9, &["dias"]),
+    ("err_nom_copiar", 9, &["anio", "dias"]),
+    ("err_liq_agregar", 7, &["dias_obra"]),
+    ("err_liq_lote", 7, &["dias_cedula", "dias_obra"]),
+    ("err_liq_3", 7, &[]),
+    ("err_nominas_4", 9, &["sdi_propuesto", "factor_integracion"]),
+    ("err_duplicados", 5, &[]),
+    ("err_carga", 6, &[]),
+];
+
+#[test]
+fn escenas_errores_formularios_registradas() {
+    for (nombre, vista_esperada, _) in ESCENAS_ERRORES {
+        let escena = ESCENAS
+            .iter()
+            .find(|e| e.nombre == nombre)
+            .unwrap_or_else(|| panic!("falta la escena {nombre}"));
+        assert_eq!(escena.vista, vista_esperada, "vista incorrecta en {nombre}");
+    }
+    let errs_cli = errores_campos_cliente();
+    assert_eq!(errs_cli.len(), 7);
+    assert!(errs_cli.tiene("nombre") && errs_cli.tiene("rfc") && errs_cli.tiene("regimen"));
+}
+
+#[test]
+#[ignore]
+fn escenas_errores_formularios_abren_y_limpian() {
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    let a = win.global::<AppData>();
+
+    for (nombre, _, campos) in ESCENAS_ERRORES {
+        let escena = ESCENAS
+            .iter()
+            .find(|e| e.nombre == nombre)
+            .unwrap_or_else(|| panic!("falta la escena {nombre}"));
+        limpiar_escena(&a);
+        (escena.preparar)(&a);
+        assert!(
+            !a.get_form_error_general().is_empty(),
+            "{nombre} debe mostrar el banner general"
+        );
+        let errs: Vec<CampoErrorUi> = slint::Model::iter(&a.get_form_errors()).collect();
+        assert_eq!(
+            errs.len(),
+            campos.len(),
+            "{nombre}: cantidad de errores por campo inesperada"
+        );
+        for campo in campos {
+            assert!(
+                errs.iter()
+                    .any(|e| e.campo.as_str() == *campo && !e.mensaje.is_empty()),
+                "{nombre}: falta error para el campo {campo}"
+            );
+        }
+        limpiar_escena(&a);
+        assert!(a.get_form_error_general().is_empty());
+        assert_eq!(slint::Model::iter(&a.get_form_errors()).count(), 0);
+        assert!(!a.get_cal_show_add_holiday_modal());
+        assert!(!a.get_cal_show_delete_holiday_modal());
+        assert!(!a.get_show_new_cliente_modal());
+        assert!(!a.get_show_edit_cliente_modal());
+        assert!(!a.get_show_edit_empleado_panel());
+        assert!(!a.get_show_rp_modal());
+        assert!(!a.get_show_obra_modal());
+        assert!(!a.get_show_revision_modal());
+        assert!(!a.get_show_revisiones_lote_modal());
+        assert!(!a.get_plazos_mostrar());
+        assert!(!a.get_seguimiento_mostrar());
+        assert!(!a.get_escritos_mostrar());
+        assert!(!a.get_mov_mostrar());
+        assert!(!a.get_nominas_show_edit_modal());
+        assert!(!a.get_nominas_show_copy_modal());
+        assert!(!a.get_show_reporte_add_obra_modal());
+        assert!(!a.get_show_reporte_batch_edit_modal());
+        assert!(!a.get_show_reporte_export_sua_modal());
+        assert!(!a.get_papel_trabajo_mostrar());
+        assert!(!a.get_show_duplicados_modal());
+        assert!(!a.get_show_carga_adv_modal());
+    }
+}
+
+fn resolver_escenas_errores() -> Vec<(&'static str, i32, fn(&AppData))> {
+    ESCENAS_ERRORES
+        .iter()
+        .map(|(nombre, vista_esperada, _)| {
+            let escena = ESCENAS
+                .iter()
+                .find(|e| e.nombre == *nombre)
+                .unwrap_or_else(|| panic!("falta la escena {nombre}"));
+            assert_eq!(escena.vista, *vista_esperada, "vista incorrecta en {nombre}");
+            (escena.nombre, escena.vista, escena.preparar)
+        })
+        .collect()
+}
+
+#[test]
+fn escenas_errores_sin_duplicados() {
+    let mut vistas = std::collections::HashSet::new();
+    let resueltas = resolver_escenas_errores();
+    assert_eq!(resueltas.len(), ESCENAS_ERRORES.len());
+    for (nombre, _, _) in resueltas {
+        assert!(vistas.insert(nombre), "escena de error duplicada: {nombre}");
+    }
+}
+
+/// Abre una por una las escenas de `ESCENAS_ERRORES` a 1093×545 con los errores visibles
+/// (incluidos los campos marcados en rojo), toma captura y comprueba que ninguna cierra la app.
+#[test]
+#[ignore]
+fn formularios_con_errores_no_cierran_la_app() {
+    const ANCHO: f32 = 1093.0;
+    const ALTO: f32 = 545.0;
+
+    crate::fuentes_simbolos::registrar_respaldo_de_simbolos();
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    crate::form_errors::wire_callbacks(&win);
+    win.window().set_size(slint::LogicalSize::new(ANCHO, ALTO));
+    llenar_datos(&win);
+    {
+        let w = win.as_weak();
+        win.global::<AppLogic>().on_view_resized(move |ancho| {
+            if let Some(win) = w.upgrade() {
+                win.global::<AppData>().set_window_width(ancho);
+            }
+        });
+    }
+    let a = win.global::<AppData>();
+    a.set_is_sidebar_open(false);
+    a.set_window_width(ANCHO);
+    win.show().expect("no se pudo mostrar la ventana");
+
+    let escenas = Rc::new(resolver_escenas_errores());
+    let indice = Rc::new(Cell::new(0usize));
+    let fase = Cell::new(0u8);
+    let terminada = Cell::new(false);
+    let recorridas = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let fallos = Rc::new(RefCell::new(Vec::<String>::new()));
+    let errores_pendientes: RefCell<Option<(ModelRc<CampoErrorUi>, SharedString, SharedString)>> =
+        RefCell::new(None);
+
+    let timer = slint::Timer::default();
+    {
+        let w = win.as_weak();
+        let escenas = escenas.clone();
+        let indice = indice.clone();
+        let recorridas = recorridas.clone();
+        let fallos = fallos.clone();
+        timer.start(slint::TimerMode::Repeated, INTERVALO, move || {
+            if terminada.get() {
+                return;
+            }
+            let Some(win) = w.upgrade() else {
+                fallos
+                    .borrow_mut()
+                    .push("la ventana se cerró antes de terminar".to_string());
+                terminada.set(true);
+                let _ = slint::quit_event_loop();
+                return;
+            };
+            let idx = indice.get();
+            match fase.get() {
+                0 => {
+                    if idx >= escenas.len() {
+                        terminada.set(true);
+                        let _ = slint::quit_event_loop();
+                        return;
+                    }
+                    let (_, vista, preparar) = escenas[idx];
+                    let a = win.global::<AppData>();
+                    limpiar_escena(&a);
+                    preparar(&a);
+                    let errs = a.get_form_errors();
+                    let titulo = a.get_form_error_titulo();
+                    let general = a.get_form_error_general();
+                    errores_pendientes.replace(Some((errs, titulo, general)));
+                    a.set_is_sidebar_open(false);
+                    a.set_window_width(ANCHO);
+                    a.set_current_view(vista);
+                    win.window().set_size(slint::LogicalSize::new(ANCHO, ALTO));
+                    win.window().request_redraw();
+                    fase.set(1);
+                }
+                1 => {
+                    // FormErrorBanner limpia los errores en `init`; se vuelven a poner ya creado el diálogo.
+                    if let Some((errs, titulo, general)) = errores_pendientes.take() {
+                        let a = win.global::<AppData>();
+                        a.set_form_errors(errs);
+                        a.set_form_error_titulo(titulo);
+                        a.set_form_error_general(general);
+                    }
+                    win.window().request_redraw();
+                    fase.set(2);
+                }
+                _ => {
+                    let nombre = escenas[idx].0;
+                    if let Err(e) = win.window().take_snapshot() {
+                        fallos
+                            .borrow_mut()
+                            .push(format!("{nombre}: take_snapshot falló: {e}"));
+                    }
+                    if win.global::<AppData>().get_form_error_general().is_empty() {
+                        fallos
+                            .borrow_mut()
+                            .push(format!("{nombre}: el banner de error quedó vacío"));
+                    }
+                    recorridas.borrow_mut().push(nombre);
+                    indice.set(idx + 1);
+                    fase.set(0);
+                }
+            }
+        });
+    }
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+
+    assert!(
+        fallos.borrow().is_empty(),
+        "fallaron escenas con errores:\n{}",
+        fallos.borrow().join("\n")
+    );
+    assert_eq!(
+        recorridas.borrow().len(),
+        ESCENAS_ERRORES.len(),
+        "no se recorrieron todas las escenas de ESCENAS_ERRORES"
+    );
+}
+
+const REGIMENES_PRUEBA_SELECTOR: [&str; 3] = [
+    "601 - General de Ley Personas Morales",
+    "603 - Personas Morales con Fines no Lucrativos",
+    "622 - Actividades Agrícolas, Ganaderas, Silvícolas y Pesqueras de Personas Morales en Régimen I",
+];
+
+/// Ubica en coordenadas lógicas un punto dentro de la caja del `SelectorAjustable`
+/// de «Régimen Fiscal SAT» (el borde horizontal más bajo sobre el pie del modal).
+fn ubicar_selector_en_modal(buf: &SharedPixelBuffer<Rgba8Pixel>, escala: f32) -> Option<(f32, f32)> {
+    let w = buf.width() as usize;
+    let h = buf.height() as usize;
+    if w < 100 || h < 100 || escala <= 0.0 {
+        return None;
+    }
+    let bytes = buf.as_bytes();
+    let pixel = |x: usize, y: usize| -> (u8, u8, u8) {
+        let i = (y * w + x) * 4;
+        (bytes[i], bytes[i + 1], bytes[i + 2])
+    };
+    let cx = w / 2;
+    let x_margen = cx.checked_sub((250.0 * escala).round() as usize)?;
+    let (mut mejor_ini, mut mejor_largo, mut act_ini, mut act_largo) = (0usize, 0usize, 0usize, 0usize);
+    for y in 0..h {
+        let (r, g, b) = pixel(x_margen, y);
+        if r >= 245 && g >= 245 && b >= 245 {
+            if act_largo == 0 {
+                act_ini = y;
+            }
+            act_largo += 1;
+            if act_largo > mejor_largo {
+                mejor_ini = act_ini;
+                mejor_largo = act_largo;
+            }
+        } else {
+            act_largo = 0;
+        }
+    }
+    if mejor_largo < (200.0 * escala) as usize {
+        return None;
+    }
+    let modal_top = mejor_ini;
+    let modal_bot = mejor_ini + mejor_largo;
+    let x_ini = cx.checked_sub((230.0 * escala).round() as usize)?;
+    let x_fin = (cx + (210.0 * escala).round() as usize).min(w);
+    if x_fin <= x_ini {
+        return None;
+    }
+    let ancho = x_fin - x_ini;
+    let y_desde = modal_bot.saturating_sub((56.0 * escala).round() as usize);
+    let y_hasta = (modal_top + (100.0 * escala).round() as usize).min(y_desde);
+    for y in (y_hasta..=y_desde).rev() {
+        let mut hits = 0usize;
+        for x in x_ini..x_fin {
+            let (r, g, b) = pixel(x, y);
+            if r < 232 && g < 234 && b >= r && b >= 140 {
+                hits += 1;
+            }
+        }
+        if hits * 100 >= ancho * 85 {
+            return Some((cx as f32 / escala, y as f32 / escala - 14.0));
+        }
+    }
+    None
+}
+
+/// Ubica la lista desplegable abierta de `SelectorAjustable` (borde `#93c5fd`).
+/// Devuelve `(x_centro, y_arriba, y_abajo)` en coordenadas lógicas.
+fn ubicar_popup_azul(buf: &SharedPixelBuffer<Rgba8Pixel>, escala: f32) -> Option<(f32, f32, f32)> {
+    let w = buf.width() as usize;
+    let h = buf.height() as usize;
+    if w < 100 || h < 100 || escala <= 0.0 {
+        return None;
+    }
+    let bytes = buf.as_bytes();
+    let cx = w / 2;
+    let x_ini = cx.checked_sub((230.0 * escala).round() as usize)?;
+    let x_fin = (cx + (210.0 * escala).round() as usize).min(w);
+    if x_fin <= x_ini {
+        return None;
+    }
+    let ancho = x_fin - x_ini;
+    let renglon = |y: usize, cumple: &dyn Fn(u8, u8, u8) -> bool| {
+        let n = (x_ini..x_fin)
+            .filter(|x| {
+                let i = (y * w + x) * 4;
+                cumple(bytes[i], bytes[i + 1], bytes[i + 2])
+            })
+            .count();
+        n * 100 >= ancho * 80
+    };
+    // Azul fuerte del borde de foco de la caja (#2563eb): sus renglones suavizados parecen de la lista.
+    let es_caja = |y: usize| renglon(y, &|r, g, b| r < 100 && g < 160 && b >= 200);
+    let es_lista = |y: usize| {
+        renglon(y, &|r, g, b| {
+            (100..=205).contains(&r)
+                && (165..=235).contains(&g)
+                && b >= 230
+                && b > r.saturating_add(35)
+                && g > r.saturating_add(20)
+        }) && !es_caja(y.saturating_sub(1))
+            && !es_caja((y + 1).min(h - 1))
+    };
+    let y_top = (0..h).find(|y| es_lista(*y));
+    let y_bot = (0..h).rev().find(|y| es_lista(*y));
+    match (y_top, y_bot) {
+        (Some(yt), Some(yb)) if yb > yt + (30.0 * escala) as usize => {
+            Some((cx as f32 / escala, yt as f32 / escala, yb as f32 / escala))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn detector_selector_ajustable_y_regimen_largo() {
+    assert_eq!(
+        REGIMENES_PRUEBA_SELECTOR[2].chars().count(),
+        95,
+        "el tercer régimen de prueba debe medir 95 caracteres"
+    );
+
+    let (w, h) = (1536u32, 900u32);
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    let bytes = buf.make_mut_bytes();
+    // Fondo oscuro de modal y tarjeta blanca centrada de 520×520.
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let i = (y * w as usize + x) * 4;
+            let en_modal = (508..=1028).contains(&x) && (190..=710).contains(&y);
+            let col = if en_modal { 255u8 } else { 150u8 };
+            bytes[i] = col;
+            bytes[i + 1] = col;
+            bytes[i + 2] = col;
+            bytes[i + 3] = 255;
+        }
+    }
+    // Borde inferior de la caja en y=640.
+    for x in 530..=996 {
+        let i = (640 * w as usize + x) * 4;
+        bytes[i] = 203;
+        bytes[i + 1] = 213;
+        bytes[i + 2] = 225;
+    }
+    let caja = ubicar_selector_en_modal(&buf, 1.0).expect("debe detectar la caja");
+    assert!((caja.0 - 768.0).abs() <= 1.0);
+    assert!((caja.1 - 626.0).abs() <= 1.0);
+    assert!(ubicar_popup_azul(&buf, 1.0).is_none());
+
+    let bytes = buf.make_mut_bytes();
+    // Lista abierta con borde #93c5fd entre y=644 y y=780.
+    for y in [644usize, 780usize] {
+        for x in 530..=996 {
+            let i = (y * w as usize + x) * 4;
+            bytes[i] = 147;
+            bytes[i + 1] = 197;
+            bytes[i + 2] = 253;
+        }
+    }
+    let popup = ubicar_popup_azul(&buf, 1.0).expect("debe detectar la lista");
+    assert!((popup.1 - 644.0).abs() <= 1.0);
+    assert!((popup.2 - 780.0).abs() <= 1.0);
+}
+
+/// Comprueba en ventana real que `SelectorAjustable` abre con clic, cierra con Escape sin cerrar el
+/// diálogo, no cambia la elección con Enter+Enter, elige la segunda con ↑+Enter y la primera con clic.
+#[test]
+#[ignore]
+fn selector_ajustable_elige_con_clic_y_teclado() {
+    use slint::platform::Key;
+    const ANCHO: f32 = 1536.0;
+    const ALTO: f32 = 900.0;
+
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(ANCHO, ALTO));
+    llenar_datos(&win);
+    let a = win.global::<AppData>();
+    a.set_is_sidebar_open(false);
+    a.set_window_width(ANCHO);
+    a.set_new_cliente_tipo_persona_val("MORAL".into());
+    a.set_new_cliente_regimen_enabled(true);
+    a.set_new_cliente_regimenes_combo(lista(&REGIMENES_PRUEBA_SELECTOR));
+    a.set_new_cliente_regimen_val(REGIMENES_PRUEBA_SELECTOR[2].into());
+    a.set_show_new_cliente_modal(true);
+    a.set_current_view(1);
+
+    let eventos = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+    {
+        let ev = eventos.clone();
+        let w = win.as_weak();
+        win.global::<AppLogic>().on_limpiar_error_campo(move |campo| {
+            let Some(win) = w.upgrade() else { return };
+            let val = win.global::<AppData>().get_new_cliente_regimen_val().to_string();
+            ev.borrow_mut().push((campo.to_string(), val));
+        });
+    }
+
+    win.show().expect("no se pudo mostrar la ventana");
+
+    let fallos = Rc::new(RefCell::new(Vec::<String>::new()));
+    let timer = slint::Timer::default();
+    let w = win.as_weak();
+    let ev = eventos.clone();
+    let fl = fallos.clone();
+    let paso = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+        let Some(win) = w.upgrade() else { return };
+        let escala = win.window().scale_factor();
+        let actual = paso.get();
+        paso.set(actual + 1);
+        // Con CAPTURA_DIR se guarda cada paso para revisar una falla sin recompilar.
+        if let (Ok(dir), Ok(buf)) = (std::env::var("CAPTURA_DIR"), win.window().take_snapshot()) {
+            let _ = guardar_png(Path::new(&dir), &format!("selector_{actual}"), &buf);
+        }
+        match actual {
+            0 => {
+                win.window().request_redraw();
+            }
+            1 => match win.window().take_snapshot() {
+                Ok(buf) => match ubicar_selector_en_modal(&buf, escala) {
+                    Some((x, y)) => clic(&win, x, y),
+                    None => {
+                        fl.borrow_mut().push("no se ubicó la caja de SelectorAjustable".into());
+                        let _ = slint::quit_event_loop();
+                    }
+                },
+                Err(e) => {
+                    fl.borrow_mut().push(format!("take_snapshot inicial falló: {e}"));
+                    let _ = slint::quit_event_loop();
+                }
+            },
+            2 => {
+                match win.window().take_snapshot() {
+                    Ok(buf) => {
+                        if ubicar_popup_azul(&buf, escala).is_none() {
+                            fl.borrow_mut().push("el clic en la caja no abrió la lista".into());
+                        }
+                    }
+                    Err(e) => fl.borrow_mut().push(format!("take_snapshot con lista abierta falló: {e}")),
+                }
+                pulsar(&win, Key::Escape, false);
+            }
+            3 => {
+                if !win.global::<AppData>().get_show_new_cliente_modal() {
+                    fl.borrow_mut().push("Escape cerró el diálogo en vez de solo la lista".into());
+                }
+                match win.window().take_snapshot() {
+                    Ok(buf) => {
+                        if ubicar_popup_azul(&buf, escala).is_some() {
+                            fl.borrow_mut().push("Escape no cerró la lista desplegable".into());
+                        }
+                    }
+                    Err(e) => fl.borrow_mut().push(format!("take_snapshot tras Escape falló: {e}")),
+                }
+                if !ev.borrow().is_empty() {
+                    fl.borrow_mut().push("Escape disparó selección en el callback".into());
+                }
+                // Enter para abrir la lista.
+                pulsar(&win, Key::Return, false);
+            }
+            4 => {
+                match win.window().take_snapshot() {
+                    Ok(buf) => {
+                        if ubicar_popup_azul(&buf, escala).is_none() {
+                            fl.borrow_mut().push("Enter no abrió la lista desplegable".into());
+                        }
+                    }
+                    Err(e) => fl.borrow_mut().push(format!("take_snapshot tras Enter de apertura falló: {e}")),
+                }
+                // Enter para confirmar sin mover el resaltado: no debe cambiar el tercer régimen.
+                pulsar(&win, Key::Return, false);
+            }
+            5 => {
+                let val = win.global::<AppData>().get_new_cliente_regimen_val().to_string();
+                if val != REGIMENES_PRUEBA_SELECTOR[2] {
+                    fl.borrow_mut().push(format!("Enter+Enter cambió el régimen a {val:?}"));
+                }
+                // Enter para abrir de nuevo.
+                pulsar(&win, Key::Return, false);
+            }
+            6 => {
+                pulsar(&win, Key::UpArrow, false);
+            }
+            7 => {
+                pulsar(&win, Key::Return, false);
+            }
+            8 => {
+                let val = win.global::<AppData>().get_new_cliente_regimen_val().to_string();
+                if val != REGIMENES_PRUEBA_SELECTOR[1] {
+                    fl.borrow_mut().push(format!("↑+Enter debía elegir el segundo régimen, eligió {val:?}"));
+                }
+                match win.window().take_snapshot() {
+                    Ok(buf) => match ubicar_selector_en_modal(&buf, escala) {
+                        Some((x, y)) => clic(&win, x, y),
+                        None => {
+                            fl.borrow_mut().push("no se reubicó la caja tras cambiar de régimen".into());
+                            let _ = slint::quit_event_loop();
+                        }
+                    },
+                    Err(e) => {
+                        fl.borrow_mut().push(format!("take_snapshot antes del clic final falló: {e}"));
+                        let _ = slint::quit_event_loop();
+                    }
+                }
+            }
+            9 => match win.window().take_snapshot() {
+                Ok(buf) => match ubicar_popup_azul(&buf, escala) {
+                    Some((px, py_top, _)) => clic(&win, px, py_top + 20.0),
+                    None => fl.borrow_mut().push("no se abrió la lista para elegir la primera opción".into()),
+                },
+                Err(e) => fl.borrow_mut().push(format!("take_snapshot para clic en primera opción falló: {e}")),
+            },
+            _ => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+
+    assert!(
+        fallos.borrow().is_empty(),
+        "fallos en selector_ajustable_elige_con_clic_y_teclado:\n{}",
+        fallos.borrow().join("\n")
+    );
+    let registrados: Vec<(String, String)> = eventos
+        .borrow()
+        .iter()
+        .filter(|(c, _)| c == "regimen")
+        .cloned()
+        .collect();
+    assert_eq!(
+        registrados,
+        vec![
+            ("regimen".into(), REGIMENES_PRUEBA_SELECTOR[2].into()),
+            ("regimen".into(), REGIMENES_PRUEBA_SELECTOR[1].into()),
+            ("regimen".into(), REGIMENES_PRUEBA_SELECTOR[0].into()),
+        ],
+        "el callback de régimen debe registrar Enter+Enter (3.º), ↑+Enter (2.º) y clic (1.º)"
+    );
+    assert_eq!(
+        win.global::<AppData>().get_new_cliente_regimen_val().as_str(),
+        REGIMENES_PRUEBA_SELECTOR[0],
+        "el clic en la primera opción debe dejar elegido el primer régimen"
+    );
+}
+
+#[test]
+fn escenas_cedulas_vacia_y_guardadas_registradas() {
+    let vacia = ESCENAS
+        .iter()
+        .find(|e| e.nombre == "cedulas_vacia")
+        .expect("falta la escena cedulas_vacia");
+    assert_eq!(vacia.vista, 6);
+
+    let guardadas = ESCENAS
+        .iter()
+        .find(|e| e.nombre == "cedulas_guardadas")
+        .expect("falta la escena cedulas_guardadas");
+    assert_eq!(guardadas.vista, 6);
+}
+
+#[test]
+#[ignore]
+fn escenas_cedulas_vacia_y_guardadas_abren_y_limpian() {
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    let a = win.global::<AppData>();
+
+    limpiar_escena(&a);
+    escena_cedulas_vacia(&a);
+    assert_eq!(a.get_cedulas_view_state(), 0);
+    assert_eq!(a.get_cedulas_view_files_count(), 0);
+    assert!(!a.get_selected_revision_nombre().is_empty());
+    assert!(!a.get_selected_revision_folio().is_empty());
+    assert!(!a.get_selected_rp_registro().is_empty());
+
+    limpiar_escena(&a);
+    escena_cedulas_guardadas(&a);
+    assert!(a.get_show_cedulas_success_modal());
+    assert!(!a.get_cedulas_success_liquidaciones_msg().is_empty());
+    assert!(!a.get_cedulas_success_obras_msg().is_empty());
+    assert!(!a.get_cedulas_success_revision_msg().is_empty());
+    assert!(!a.get_cedulas_success_empleados_msg().is_empty());
+    assert!(!a.get_cedulas_success_patronal_msg().is_empty());
+    assert_eq!(a.get_cedulas_success_omitidos_count(), 3);
+    assert_eq!(a.get_cedulas_success_omitidos_msg().lines().count(), 3);
+
+    limpiar_escena(&a);
+    assert!(!a.get_show_cedulas_success_modal());
+    assert_eq!(a.get_cedulas_success_omitidos_count(), 0);
+    assert!(a.get_cedulas_success_omitidos_msg().is_empty());
+    assert!(a.get_cedulas_success_liquidaciones_msg().is_empty());
+    assert!(a.get_cedulas_success_obras_msg().is_empty());
+    assert!(a.get_cedulas_success_revision_msg().is_empty());
+    assert!(a.get_cedulas_success_empleados_msg().is_empty());
+    assert!(a.get_cedulas_success_patronal_msg().is_empty());
+    assert_eq!(a.get_cedulas_view_state(), 0);
+}
+
+#[test]
+fn escenas_dialogos_cedulas_registradas() {
+    for nombre in [
+        "cedulas_diferente",
+        "cedulas_omitidos",
+        "cedulas_sobrescribir",
+        "cedulas_borrar_todas",
+        "cedulas_procesando",
+    ] {
+        let escena = ESCENAS
+            .iter()
+            .find(|e| e.nombre == nombre)
+            .unwrap_or_else(|| panic!("falta la escena {nombre}"));
+        assert_eq!(escena.vista, 6, "vista incorrecta en {nombre}");
+    }
+    assert!(
+        ESCENAS.iter().all(|e| e.nombre != "cedulas_duplicadas"),
+        "no repetir show_cedulas_duplicate_modal: ya lo cubre cedulas_omitidos"
+    );
+}
+
+#[test]
+#[ignore]
+fn escenas_dialogos_cedulas_abren_y_limpian() {
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    let a = win.global::<AppData>();
+
+    limpiar_escena(&a);
+    escena_cedulas_diferente(&a);
+    assert!(a.get_show_cedulas_client_mismatch_modal());
+    assert_eq!(slint::Model::row_count(&a.get_cedulas_mismatch_items()), 3);
+    assert!(!a.get_cedulas_mismatch_mensaje().is_empty());
+
+    limpiar_escena(&a);
+    assert!(!a.get_show_cedulas_client_mismatch_modal());
+    assert_eq!(slint::Model::row_count(&a.get_cedulas_mismatch_items()), 0);
+    assert!(a.get_cedulas_mismatch_mensaje().is_empty());
+
+    escena_cedulas_omitidos(&a);
+    assert!(a.get_show_cedulas_duplicate_modal());
+    assert!(!a.get_cedulas_duplicate_files_msg().is_empty());
+
+    limpiar_escena(&a);
+    assert!(!a.get_show_cedulas_duplicate_modal());
+    assert!(a.get_cedulas_duplicate_files_msg().is_empty());
+
+    escena_cedulas_sobrescribir(&a);
+    assert!(a.get_show_cedulas_overwrite_confirm_modal());
+    assert_eq!(a.get_cedulas_overwrite_confirm_msg().lines().count(), 6);
+
+    limpiar_escena(&a);
+    assert!(!a.get_show_cedulas_overwrite_confirm_modal());
+    assert!(a.get_cedulas_overwrite_confirm_msg().is_empty());
+
+    escena_cedulas_borrar_todas(&a);
+    assert!(a.get_show_delete_all_cedulas_modal());
+
+    limpiar_escena(&a);
+    assert!(!a.get_show_delete_all_cedulas_modal());
+
+    escena_cedulas_procesando(&a);
+    assert!(a.get_cedulas_view_is_processing());
+    assert!(a.get_cedulas_view_ocr_activo());
+    assert_eq!(a.get_total_files_count(), 12);
+    assert_eq!(a.get_processed_count(), 7);
+    assert!(!a.get_current_file_name().is_empty());
+    assert!(!a.get_cedulas_view_progress_text().is_empty());
+
+    limpiar_escena(&a);
+    assert!(!a.get_cedulas_view_is_processing());
+    assert!(!a.get_cedulas_view_ocr_activo());
+    assert!(!a.get_cedulas_ocr_descargando());
+    assert_eq!(a.get_total_files_count(), 0);
+    assert_eq!(a.get_processed_count(), 0);
+    assert_eq!(a.get_progress_percentage(), 0.0);
+    assert_eq!(a.get_cedulas_view_progress_fraction(), 0.0);
+    assert!(a.get_current_file_name().is_empty());
+    assert!(a.get_cedulas_view_progress_text().is_empty());
 }

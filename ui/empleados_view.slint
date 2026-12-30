@@ -362,14 +362,14 @@ export component EmpleadosView inherits Rectangle {
                             }
 
                             for emp in AppData.empleados_list : Rectangle {
-                                // Crece si el nombre se parte en dos renglones
-                                min-height: 58px;
+                                // Crece si el nombre o el RFC se parten en varios renglones
+                                min-height: max(58px, emp_fila.min-height);
                                 border-radius: 8px;
                                 background: #ffffff;
                                 border-width: 1px;
                                 border-color: #f1f5f9;
 
-                                HorizontalLayout {
+                                emp_fila := HorizontalLayout {
                                     padding-left: 16px;
                                     padding-right: 16px;
                                     padding-top: 6px;
@@ -377,74 +377,72 @@ export component EmpleadosView inherits Rectangle {
                                     spacing: 16px;
 
                                     // Columna 1: Nombre & RFC con Avatar de Iniciales (el nombre completo, en varios renglones)
-                                    Rectangle {
+                                    HorizontalLayout {
                                         horizontal-stretch: 1;
                                         min-width: 150px;
+                                        spacing: 12px;
+                                        alignment: start;
 
-                                        HorizontalLayout {
-                                            spacing: 12px;
-                                            alignment: start;
+                                        Rectangle {
+                                            width: 36px;
+                                            height: 36px;
+                                            cross-axis-self-alignment: center;
+                                            border-radius: 18px;
+                                            background: #1e3a8a;
 
-                                            Rectangle {
-                                                width: 36px;
-                                                height: 36px;
-                                                border-radius: 18px;
-                                                background: #1e3a8a;
+                                            Image {
+                                                source: @image-url("assets/icons/user.svg");
+                                                colorize: #ffffff;
+                                                width: 18px;
+                                                height: 18px;
+                                                x: (parent.width - self.width) / 2;
                                                 y: (parent.height - self.height) / 2;
-
-                                                Image {
-                                                    source: @image-url("assets/icons/user.svg");
-                                                    colorize: #ffffff;
-                                                    width: 18px;
-                                                    height: 18px;
-                                                    x: (parent.width - self.width) / 2;
-                                                    y: (parent.height - self.height) / 2;
-                                                }
                                             }
+                                        }
 
-                                            VerticalLayout {
-                                                alignment: center;
-                                                spacing: 2px;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                HorizontalLayout {
-                                                    spacing: 6px;
-                                                    alignment: start;
-                                                    cross-axis-alignment: center;
-                                                    Text {
-                                                        text: emp.nombre;
-                                                        font-size: 12.5px;
-                                                        font-weight: 700;
-                                                        color: #0f172a;
-                                                        wrap: word-wrap;
-                                                        min-width: 0px;
-                                                    }
-                                                    if emp.pensionado != "": Rectangle {
-                                                        height: 16px;
-                                                        border-radius: 3px;
-                                                        background: #fef3c7;
-                                                        border-width: 1px;
-                                                        border-color: #f59e0b;
-                                                        HorizontalLayout {
-                                                            padding-left: 4px;
-                                                            padding-right: 4px;
-                                                            cross-axis-alignment: center;
-                                                            Text {
-                                                                text: emp.pensionado;
-                                                                font-size: 9.5px;
-                                                                font-weight: 700;
-                                                                color: #b45309;
-                                                            }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 2px;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                cross-axis-alignment: center;
+                                                Text {
+                                                    text: emp.nombre;
+                                                    font-size: 12.5px;
+                                                    font-weight: 700;
+                                                    color: #0f172a;
+                                                    wrap: word-wrap;
+                                                    min-width: 0px;
+                                                }
+                                                if emp.pensionado != "": Rectangle {
+                                                    height: 16px;
+                                                    border-radius: 3px;
+                                                    background: #fef3c7;
+                                                    border-width: 1px;
+                                                    border-color: #f59e0b;
+                                                    HorizontalLayout {
+                                                        padding-left: 4px;
+                                                        padding-right: 4px;
+                                                        cross-axis-alignment: center;
+                                                        Text {
+                                                            text: emp.pensionado;
+                                                            font-size: 9.5px;
+                                                            font-weight: 700;
+                                                            color: #b45309;
                                                         }
                                                     }
                                                 }
-                                                Text {
-                                                    text: emp.rfc != "" ? ("RFC: " + emp.rfc) : "Sin RFC";
-                                                    font-size: 10.5px;
-                                                    font-weight: 600;
-                                                    color: #64748b;
-                                                    overflow: elide;
-                                                }
+                                            }
+                                            Text {
+                                                text: emp.rfc != "" ? ("RFC: " + emp.rfc) : "Sin RFC";
+                                                font-size: 10.5px;
+                                                font-weight: 600;
+                                                color: #64748b;
+                                                wrap: word-wrap;
+                                                min-width: 0px;
                                             }
                                         }
                                     }
@@ -595,11 +593,11 @@ export component EmpleadosView inherits Rectangle {
                                             Rectangle {
                                                 width: 80px;
                                                 height: 28px;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 6px;
                                                 background: hist_emp_btn.has-hover ? #f0fdf4 : #ffffff;
                                                 border-width: 1px;
                                                 border-color: #a7f3d0;
-                                                y: (parent.height - self.height) / 2;
 
                                                 HorizontalLayout {
                                                     alignment: center;
@@ -621,11 +619,11 @@ export component EmpleadosView inherits Rectangle {
                                             Rectangle {
                                                 width: 80px;
                                                 height: 28px;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 6px;
                                                 background: edit_emp_btn.has-hover ? #eff6ff : #ffffff;
                                                 border-width: 1px;
                                                 border-color: #bfdbfe;
-                                                y: (parent.height - self.height) / 2;
 
                                                 HorizontalLayout {
                                                     alignment: center;
