@@ -3,7 +3,7 @@
 
 use std::str::FromStr;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -172,6 +172,105 @@ pub fn prima_desde_catalogo(prima: f64) -> String {
         txt.pop();
     }
     txt
+}
+
+fn formatear_dmy(fecha: NaiveDate) -> String {
+    fecha.format("%d/%m/%Y").to_string()
+}
+
+/// Avisos no bloqueantes sobre el periodo de la revisión (artículo 179 del Reglamento):
+/// - Si el fin del periodo es posterior a la fecha base (solicitud u oficio).
+/// - Con obras registradas: si alguna obra no cabe completa en el periodo (máximo 3 y luego
+///   «y N obras más»). En ese caso no se avisa por ejercicio.
+/// - Sin obras: si el inicio es anterior al ejercicio inmediato anterior (espontánea) o a los
+///   dos últimos ejercicios (por invitación).
+/// Fechas inválidas (inicio > fin) nunca provocan pánico.
+pub fn avisos_periodo(
+    periodo: Option<(NaiveDate, NaiveDate)>,
+    espontanea: bool,
+    fecha_solicitud: Option<NaiveDate>,
+    fecha_oficio: Option<NaiveDate>,
+    obras: &[(String, Option<NaiveDate>, Option<NaiveDate>)],
+) -> Vec<String> {
+    let Some((p_ini, p_fin)) = periodo else {
+        return Vec::new();
+    };
+    if p_ini > p_fin {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let (fecha_base, etiqueta_base) = if espontanea {
+        (fecha_solicitud, "la solicitud")
+    } else {
+        (fecha_oficio, "la notificación del oficio")
+    };
+
+    if let Some(base) = fecha_base {
+        if p_fin > base {
+            out.push(format!(
+                "El periodo termina el {}, después de {etiqueta_base} ({}).",
+                formatear_dmy(p_fin),
+                formatear_dmy(base),
+            ));
+        }
+    }
+
+    if !obras.is_empty() {
+        let mut fuera = Vec::new();
+        for (nombre, o_ini, o_fin) in obras {
+            let antes = o_ini.is_some_and(|i| i < p_ini);
+            let despues = o_fin.is_some_and(|f| f > p_fin);
+            if antes || despues {
+                let etiqueta = if nombre.trim().is_empty() {
+                    "sin número"
+                } else {
+                    nombre.trim()
+                };
+                let ini_txt = o_ini.map(formatear_dmy).unwrap_or_else(|| "—".to_string());
+                let fin_txt = o_fin.map(formatear_dmy).unwrap_or_else(|| "—".to_string());
+                fuera.push(format!(
+                    "La obra {etiqueta} ({ini_txt} a {fin_txt}) no cabe completa en el periodo de la revisión."
+                ));
+            }
+        }
+        let total = fuera.len();
+        out.extend(fuera.into_iter().take(3));
+        if total > 3 {
+            let restantes = total - 3;
+            out.push(if restantes == 1 {
+                "y 1 obra más.".to_string()
+            } else {
+                format!("y {restantes} obras más.")
+            });
+        }
+        return out;
+    }
+
+    if let Some(base) = fecha_base {
+        let anios_atras = if espontanea { 1 } else { 2 };
+        if let Some(limite) = base
+            .year()
+            .checked_sub(anios_atras)
+            .and_then(|y| NaiveDate::from_ymd_opt(y, 1, 1))
+        {
+            if p_ini < limite {
+                if espontanea {
+                    out.push(
+                        "El periodo empieza antes del ejercicio inmediato anterior; la corrección espontánea cubre ese ejercicio y lo transcurrido (artículo 179)."
+                            .to_string(),
+                    );
+                } else {
+                    out.push(
+                        "El periodo empieza antes de los dos últimos ejercicios; la corrección por invitación cubre los dos últimos ejercicios y lo transcurrido (artículo 179)."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
+
+    out
 }
 
 impl DatosCorp01 {
@@ -492,5 +591,136 @@ mod tests {
             aviso_anio_folio("0503/CCE/20260999S", Some(2026)),
             Some("Al folio «0503/CCE/20260999S» parece faltarle una diagonal después del año.".to_string())
         );
+    }
+
+    fn fecha(a: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(a, m, d).unwrap()
+    }
+
+    #[test]
+    fn avisos_periodo_sin_periodo_sin_fecha_base_e_invertido() {
+        let f = fecha(2026, 6, 15);
+        assert!(avisos_periodo(None, true, Some(f), None, &[]).is_empty());
+        assert!(avisos_periodo(Some((fecha(2020, 1, 1), fecha(2026, 12, 31))), true, None, Some(f), &[]).is_empty());
+        assert!(avisos_periodo(Some((fecha(2020, 1, 1), fecha(2026, 12, 31))), false, Some(f), None, &[]).is_empty());
+        // Periodo inválido (inicio > fin): no entra en pánico ni avisa de más.
+        assert!(avisos_periodo(Some((fecha(2026, 12, 31), fecha(2025, 1, 1))), true, Some(f), None, &[]).is_empty());
+    }
+
+    #[test]
+    fn avisos_periodo_fin_posterior_a_fecha_base() {
+        let per = Some((fecha(2026, 1, 1), fecha(2026, 6, 16)));
+        assert_eq!(
+            avisos_periodo(per, true, Some(fecha(2026, 6, 15)), None, &[]),
+            vec!["El periodo termina el 16/06/2026, después de la solicitud (15/06/2026)."]
+        );
+        assert_eq!(
+            avisos_periodo(per, false, None, Some(fecha(2026, 6, 15)), &[]),
+            vec!["El periodo termina el 16/06/2026, después de la notificación del oficio (15/06/2026)."]
+        );
+        // Límite exacto: fin == fecha base no avisa.
+        assert!(avisos_periodo(per, true, Some(fecha(2026, 6, 16)), None, &[]).is_empty());
+        assert!(avisos_periodo(per, false, None, Some(fecha(2026, 6, 16)), &[]).is_empty());
+    }
+
+    #[test]
+    fn avisos_periodo_limites_ejercicio_art_179() {
+        let base = fecha(2026, 6, 15);
+        // Espontánea: límite 01/01/2025.
+        assert!(avisos_periodo(
+            Some((fecha(2025, 1, 1), fecha(2026, 3, 31))),
+            true,
+            Some(base),
+            None,
+            &[],
+        )
+        .is_empty());
+        let av_esp = avisos_periodo(
+            Some((fecha(2024, 12, 31), fecha(2026, 3, 31))),
+            true,
+            Some(base),
+            None,
+            &[],
+        );
+        assert_eq!(
+            av_esp,
+            vec!["El periodo empieza antes del ejercicio inmediato anterior; la corrección espontánea cubre ese ejercicio y lo transcurrido (artículo 179)."]
+        );
+
+        // Por invitación: límite 01/01/2024.
+        assert!(avisos_periodo(
+            Some((fecha(2024, 1, 1), fecha(2026, 3, 31))),
+            false,
+            None,
+            Some(base),
+            &[],
+        )
+        .is_empty());
+        let av_inv = avisos_periodo(
+            Some((fecha(2023, 12, 31), fecha(2026, 3, 31))),
+            false,
+            None,
+            Some(base),
+            &[],
+        );
+        assert_eq!(
+            av_inv,
+            vec!["El periodo empieza antes de los dos últimos ejercicios; la corrección por invitación cubre los dos últimos ejercicios y lo transcurrido (artículo 179)."]
+        );
+
+        // Ambos avisos juntos: empieza antes y termina después de la solicitud.
+        let av_ambos = avisos_periodo(
+            Some((fecha(2024, 12, 31), fecha(2026, 7, 1))),
+            true,
+            Some(base),
+            None,
+            &[],
+        );
+        assert_eq!(av_ambos.len(), 2);
+    }
+
+    #[test]
+    fn avisos_periodo_con_obras_no_avisa_ejercicio_y_limita_a_tres() {
+        // Periodo desde 2020 normalmente avisaría por art. 179, pero con obras no.
+        let per = Some((fecha(2020, 1, 1), fecha(2025, 12, 31)));
+        let base = fecha(2026, 6, 15);
+        let obras_ok = vec![(
+            "OBRA-DEMO-01".to_string(),
+            Some(fecha(2020, 1, 1)),
+            Some(fecha(2025, 12, 31)),
+        )];
+        assert!(avisos_periodo(per, true, Some(base), None, &obras_ok).is_empty());
+
+        // Obra con fechas invertidas no entra en pánico.
+        let obra_inv = vec![(
+            "OBRA-INV".to_string(),
+            Some(fecha(2025, 6, 1)),
+            Some(fecha(2024, 1, 1)),
+        )];
+        assert!(avisos_periodo(per, true, Some(base), None, &obra_inv).is_empty());
+
+        // 5 obras fuera (antes del inicio, después del fin, o sin una fecha).
+        let obras_fuera = vec![
+            ("OBRA-1".to_string(), Some(fecha(2019, 12, 31)), Some(fecha(2025, 6, 1))),
+            ("OBRA-2".to_string(), Some(fecha(2021, 1, 1)), Some(fecha(2026, 1, 1))),
+            ("OBRA-3".to_string(), Some(fecha(2018, 5, 1)), None),
+            ("OBRA-4".to_string(), Some(fecha(2019, 1, 1)), Some(fecha(2026, 2, 1))),
+            (" ".to_string(), None, Some(fecha(2026, 3, 1))),
+        ];
+        let av = avisos_periodo(per, true, Some(base), None, &obras_fuera);
+        assert_eq!(
+            av,
+            vec![
+                "La obra OBRA-1 (31/12/2019 a 01/06/2025) no cabe completa en el periodo de la revisión.",
+                "La obra OBRA-2 (01/01/2021 a 01/01/2026) no cabe completa en el periodo de la revisión.",
+                "La obra OBRA-3 (01/05/2018 a —) no cabe completa en el periodo de la revisión.",
+                "y 2 obras más.",
+            ]
+        );
+
+        // Con 4 obras fuera: singular «y 1 obra más.».
+        let av_4 = avisos_periodo(per, true, Some(base), None, &obras_fuera[..4]);
+        assert_eq!(av_4.len(), 4);
+        assert_eq!(av_4[3], "y 1 obra más.");
     }
 }

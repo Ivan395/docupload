@@ -1,6 +1,7 @@
 //! Datos del formato CORP-02 y utilidades de validación y separación de domicilio.
 
 use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 /// Domicilio desglosado conforme a las casillas del formato CORP-02.
@@ -98,6 +99,9 @@ pub struct DatosCorp02 {
     pub representante: String,
     pub lugar: String,
     pub fecha: Option<NaiveDate>,
+    pub multa_imss: Decimal,
+    pub multa_rcv: Decimal,
+    pub observaciones: String,
 }
 
 impl DatosCorp02 {

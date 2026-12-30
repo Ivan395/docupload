@@ -719,6 +719,7 @@ mod tests {
             representante: "REPRESENTANTE DE PRUEBA".into(),
             lugar: "SALTILLO, COAHUILA".into(),
             fecha: NaiveDate::from_ymd_opt(2026, 12, 4),
+            ..Default::default()
         };
 
         exportar(&ruta, &datos, &meta, None).unwrap();

@@ -294,7 +294,6 @@ pub fn validar_curp_formato(curp: &str) -> bool {
     // Excluir patrones sintéticos conocidos o inválidos
     if upper == "CAEH890101HCLSNS06"
         || upper == "RASF970101HCLNNR00"
-        || upper == "XEXX010101HCLXXX08"
         || upper == "PEGI800101HDFRRN01"
         || &upper[13..16] == "XXX"
         || upper.starts_with("CONC")

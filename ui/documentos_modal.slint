@@ -1,6 +1,6 @@
 // Modal de «Documentos» por revisión y por cliente (cifrados en la bóveda y sincronizados con RustFS).
 import { ScrollView, ComboBox } from "std-widgets.slint";
-import { AppData, AppLogic, DocumentoUi } from "models.slint";
+import { AppData, AppLogic, DocumentoUi, ItemControlUi } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 
 component PestanaDoc inherits Rectangle {
@@ -68,12 +68,44 @@ component BotonAccionFila inherits Rectangle {
     }
 }
 
+component ComboEstadoControl inherits Rectangle {
+    in property <string> item_id;
+    in property <int> estado_idx: 0;
+    in property <bool> habilitado: true;
+
+    property <string> etiqueta: root.estado_idx == 1 ? "Listo"
+        : (root.estado_idx == 2 ? "No se tiene"
+        : (root.estado_idx == 3 ? "No aplica" : "Pendiente"));
+
+    width: 150px;
+    height: 30px;
+
+    changed estado_idx => {
+        cb.current-index = root.estado_idx;
+        cb.current-value = root.estado_idx == 1 ? "Listo"
+            : (root.estado_idx == 2 ? "No se tiene"
+            : (root.estado_idx == 3 ? "No aplica" : "Pendiente"));
+    }
+
+    cb := ComboBox {
+        width: 100%;
+        height: 100%;
+        model: ["Pendiente", "Listo", "No se tiene", "No aplica"];
+        current-index: root.estado_idx;
+        current-value: root.etiqueta;
+        enabled: root.habilitado;
+        selected(_) => {
+            AppLogic.documentos_control_marcar(root.item_id, self.current-index);
+        }
+    }
+}
+
 export component DocumentosModal inherits ModalOverlay {
     ancho-max: 1080px;
     alto-contenido: 760px;
     cerrar-con-fondo: false;
 
-    property <bool> puede_editar: AppData.doc_tab == 1 || !AppData.doc_solo_lectura;
+    property <bool> puede_editar: AppData.doc_tab == 1 || (AppData.doc_tab == 0 && !AppData.doc_solo_lectura);
 
     init => {
         scope.focus();
@@ -157,12 +189,17 @@ export component DocumentosModal inherits ModalOverlay {
                     PestanaDoc {
                         texto: "De la revisión (" + AppData.doc_count_revision + ")";
                         activo: AppData.doc_tab == 0;
-                        clicked => { AppLogic.documentos_cambiar_tab(0); }
+                        clicked => { scope.focus(); AppLogic.documentos_cambiar_tab(0); }
                     }
                     PestanaDoc {
                         texto: "Del cliente (" + AppData.doc_count_cliente + ")";
                         activo: AppData.doc_tab == 1;
-                        clicked => { AppLogic.documentos_cambiar_tab(1); }
+                        clicked => { scope.focus(); AppLogic.documentos_cambiar_tab(1); }
+                    }
+                    PestanaDoc {
+                        texto: "Lista de control";
+                        activo: AppData.doc_tab == 2;
+                        clicked => { scope.focus(); AppLogic.documentos_cambiar_tab(2); }
                     }
                 }
 
@@ -223,7 +260,7 @@ export component DocumentosModal inherits ModalOverlay {
             }
 
             // Aviso de solo lectura (revisión de otro analista)
-            if AppData.doc_tab == 0 && AppData.doc_solo_lectura : Rectangle {
+            if (AppData.doc_tab == 0 || AppData.doc_tab == 2) && AppData.doc_solo_lectura : Rectangle {
                 background: #fef3c7;
                 border-radius: 8px;
                 border-width: 1px;
@@ -236,9 +273,13 @@ export component DocumentosModal inherits ModalOverlay {
                     padding-bottom: 8px;
 
                     Text {
-                        text: AppData.doc_dueno_nombre != ""
-                            ? ("Solo lectura: esta revisión es de " + AppData.doc_dueno_nombre + ". Puedes ver, abrir y guardar copia.")
-                            : "Solo lectura: esta revisión es de otro analista. Puedes ver, abrir y guardar copia.";
+                        text: AppData.doc_tab == 2
+                            ? (AppData.doc_dueno_nombre != ""
+                                ? ("Solo lectura: esta revisión es de " + AppData.doc_dueno_nombre + ". Puedes ver y armar el expediente.")
+                                : "Solo lectura: esta revisión es de otro analista. Puedes ver y armar el expediente.")
+                            : (AppData.doc_dueno_nombre != ""
+                                ? ("Solo lectura: esta revisión es de " + AppData.doc_dueno_nombre + ". Puedes ver, abrir y guardar copia.")
+                                : "Solo lectura: esta revisión es de otro analista. Puedes ver, abrir y guardar copia.");
                         font-size: 11.5px;
                         font-weight: 700;
                         color: #92400e;
@@ -494,8 +535,193 @@ export component DocumentosModal inherits ModalOverlay {
                 }
             }
 
+            // Barra de resumen y acción «Armar expediente…» (pestaña 2)
+            if AppData.doc_tab == 2 : HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: AppData.doc_control_resumen;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #334155;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    height: 34px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: btn_armar_exp.has-hover ? #1d4ed8 : #1e3a8a;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        alignment: center;
+
+                        Text {
+                            text: "Armar expediente…";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_armar_exp := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppLogic.documentos_armar_expediente(); }
+                    }
+                }
+            }
+
+            // Lista desplazable de control (pestaña 2)
+            if AppData.doc_tab == 2 : Rectangle {
+                vertical-stretch: 1;
+                background: #ffffff;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #e2e8f0;
+                clip: true;
+
+                if AppData.doc_cargando : VerticalLayout {
+                    alignment: center;
+                    padding: 24px;
+                    Text {
+                        text: "Cargando documentos…";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: #64748b;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                if !AppData.doc_cargando && AppData.doc_control_lista.length == 0 : VerticalLayout {
+                    alignment: center;
+                    padding: 24px;
+                    Text {
+                        text: "No hay renglones en la lista de control.";
+                        font-size: 13.5px;
+                        font-weight: 700;
+                        color: #64748b;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                if !AppData.doc_cargando && AppData.doc_control_lista.length > 0 : ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.width;
+
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 0px;
+
+                        for item[idx] in AppData.doc_control_lista : Rectangle {
+                            background: item.encabezado
+                                ? #f1f5f9
+                                : (Math.mod(idx, 2) == 0 ? #ffffff : #f8fafc);
+
+                            VerticalLayout {
+                                if item.encabezado : HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: item.nombre;
+                                        font-size: 12px;
+                                        font-weight: 800;
+                                        color: #1e293b;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                if !item.encabezado : HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    spacing: 12px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        spacing: 2px;
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                text: item.nombre;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                color: #0f172a;
+                                                wrap: word-wrap;
+                                                vertical-alignment: center;
+                                            }
+                                            if item.nota != "" : Rectangle {
+                                                height: 18px;
+                                                horizontal-stretch: 0;
+                                                cross-axis-self-alignment: center;
+                                                border-radius: 4px;
+                                                background: #f1f5f9;
+                                                border-width: 1px;
+                                                border-color: #cbd5e1;
+
+                                                HorizontalLayout {
+                                                    padding-left: 5px;
+                                                    padding-right: 5px;
+                                                    Text {
+                                                        text: item.nota;
+                                                        font-size: 10px;
+                                                        font-weight: 600;
+                                                        color: #64748b;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if item.archivo != "" : Text {
+                                            min-width: 0px;
+                                            text: item.archivo;
+                                            font-size: 11px;
+                                            color: #64748b;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    ComboEstadoControl {
+                                        item_id: item.id;
+                                        estado_idx: item.estado;
+                                        habilitado: !AppData.doc_solo_lectura;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: item.encabezado ? #e2e8f0 : #f1f5f9;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Encabezado de la tabla
-            Rectangle {
+            if AppData.doc_tab != 2 : Rectangle {
                 height: 32px;
                 background: #f1f5f9;
                 border-radius: 6px;
@@ -554,7 +780,7 @@ export component DocumentosModal inherits ModalOverlay {
             }
 
             // Cuerpo desplazable
-            Rectangle {
+            if AppData.doc_tab != 2 : Rectangle {
                 vertical-stretch: 1;
                 background: #ffffff;
                 border-radius: 8px;
@@ -748,7 +974,14 @@ export component DocumentosModal inherits ModalOverlay {
             // Pie fijo
             HorizontalLayout {
                 alignment: end;
-                spacing: 8px;
+                spacing: 12px;
+
+                if AppData.doc_tab == 2 : Text {
+                    text: "Las marcas se guardan en esta computadora.";
+                    font-size: 11px;
+                    color: #64748b;
+                    vertical-alignment: center;
+                }
 
                 Rectangle {
                     height: 36px;

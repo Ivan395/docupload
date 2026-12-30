@@ -386,7 +386,7 @@ pub fn calcular_rfc_sat(nombre: &str, curp_opt: Option<&str>, _nss_opt: Option<&
             && !upper_c.starts_with("CONC")
             && upper_c != "CAEH890101HCLSNS06"
             && upper_c != "RASF970101HCLNNR00"
-            && upper_c != "XEXX010101HCLXXX08"
+            && upper_c.get(13..16) != Some("XXX")
             && upper_c != "PEGI800101HDFRRN01"
         {
             let l = &upper_c[..4];

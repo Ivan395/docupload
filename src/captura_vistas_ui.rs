@@ -5,7 +5,7 @@
 //!   cargo test captura_vistas -- --ignored --nocapture
 //! Variables de entorno: CAPTURA_DIR (por defecto /tmp/capturas_ui), CAPTURA_VISTAS (lista de vistas y escenas
 //! separadas por comas), CAPTURA_ALTO (alto fijo para todas), CAPTURA_PESTANA_NOMINAS (pestaña del resumen de la carga
-//! de nóminas, 0–3) y SLINT_SCALE_FACTOR (escala de pantalla; el flujo capturas-ui.yml usa 1.25 en Windows).
+//! de nóminas, 0–3), CAPTURA_RUEDA (píxeles que se baja el contenido) y SLINT_SCALE_FACTOR (escala de pantalla; el flujo capturas-ui.yml usa 1.25 en Windows).
 //!
 //! Además de las vistas, las ESCENAS preparan un estado concreto sobre una vista: pestañas de Gestión de Permisos
 //! (view 12), modales de permisos y notificación sobre registros_obras (view 4) y la asignación por empleado y el
@@ -117,6 +117,8 @@ const ESCENAS: &[Escena] = &[
     Escena { nombre: "documentos_vacio", vista: 3, preparar: escena_documentos_vacio },
     Escena { nombre: "documentos_quitar", vista: 3, preparar: escena_documentos_quitar },
     Escena { nombre: "documentos_solo_lectura", vista: 3, preparar: escena_documentos_solo_lectura },
+    Escena { nombre: "documentos_control", vista: 3, preparar: escena_documentos_control },
+    Escena { nombre: "documentos_control_lectura", vista: 3, preparar: escena_documentos_control_lectura },
     Escena { nombre: "clientes_preparando", vista: 1, preparar: escena_clientes_preparando },
     Escena { nombre: "alertas_una", vista: 1, preparar: escena_alertas_una },
 ];
@@ -727,6 +729,9 @@ fn preparar_corp02_base(a: &AppData) {
     a.set_corp02_centro_cp("25900".into());
     a.set_corp02_lugar("SALTILLO, COAHUILA".into());
     a.set_corp02_fecha("07/12/2026".into());
+    a.set_corp02_multa_imss("$1,250.00".into());
+    a.set_corp02_multa_rcv("".into());
+    a.set_corp02_observaciones("Se anexa comprobante de pago de las diferencias de junio a noviembre.".into());
 }
 
 /// Con una revisión abierta salen todos los botones del encabezado: deben caber sin encimarse.
@@ -1293,6 +1298,47 @@ fn escena_documentos_quitar(a: &AppData) {
 
 fn escena_documentos_solo_lectura(a: &AppData) {
     escena_documentos_revision(a);
+    a.set_doc_solo_lectura(true);
+    a.set_doc_dueno_nombre("Ana Patricia Ruiz Gómez".into());
+}
+
+fn escena_documentos_control(a: &AppData) {
+    escena_documentos_revision(a);
+    let etapa = |nombre: &str| ItemControlUi { encabezado: true, nombre: nombre.into(), ..Default::default() };
+    let item = |nombre: &str, caso: bool, archivo: &str, estado: i32| ItemControlUi {
+        id: nombre.into(),
+        nombre: nombre.into(),
+        nota: if caso { "En su caso" } else { "" }.into(),
+        archivo: archivo.into(),
+        estado,
+        automatico: estado == 1,
+        ..Default::default()
+    };
+    a.set_doc_control_lista(ModelRc::new(VecModel::from(vec![
+        etapa("1. Solicitud (CORP-01)"),
+        item("Solicitud CORP-01", false, "solicitud_corp01.pdf", 1),
+        item("Tarjeta de identificación patronal", false, "", 0),
+        item("Aviso de cambio de domicilio", true, "", 3),
+        etapa("3. Entrega (CORP-02)"),
+        item(
+            "Comprobante de pago de las diferencias",
+            false,
+            "comprobante_de_pago_de_diferencias_corporativo_norte_saltillo_coahuila_diciembre_2026_firmado_y_sellado.pdf",
+            1,
+        ),
+        item("Balanza de comprobación", false, "", 2),
+        etapa("4. Documentos de construcción"),
+        item("Análisis de costo horario de maquinaria", true, "", 0),
+        item("Explosión de insumos", false, "", 2),
+        item("Planos", true, "", 3),
+        item("Estimaciones", false, "", 0),
+    ])));
+    a.set_doc_control_resumen("2 listos · 3 pendientes · 2 no se tienen · 2 no aplican".into());
+    a.set_doc_tab(2);
+}
+
+fn escena_documentos_control_lectura(a: &AppData) {
+    escena_documentos_control(a);
     a.set_doc_solo_lectura(true);
     a.set_doc_dueno_nombre("Ana Patricia Ruiz Gómez".into());
 }
@@ -2383,6 +2429,16 @@ fn captura_vistas() {
             a.set_current_view(*vista);
             win.window().set_size(slint::LogicalSize::new(*ancho as f32, *alto as f32));
             win.window().request_redraw();
+            // CAPTURA_RUEDA=<px>: baja el contenido bajo el centro de la ventana para ver el final de los formularios.
+            if let Some(px) = std::env::var("CAPTURA_RUEDA").ok().and_then(|v| v.parse::<f32>().ok()) {
+                let (w, centro) = (w.clone(), slint::LogicalPosition::new(*ancho as f32 / 2.0, *alto as f32 / 2.0));
+                slint::Timer::single_shot(INTERVALO / 2, move || {
+                    use slint::platform::WindowEvent;
+                    let Some(win) = w.upgrade() else { return };
+                    win.window().dispatch_event(WindowEvent::PointerMoved { position: centro });
+                    win.window().dispatch_event(WindowEvent::PointerScrolled { position: centro, delta_x: 0.0, delta_y: -px });
+                });
+            }
             indice.set(i + 1);
         });
     }

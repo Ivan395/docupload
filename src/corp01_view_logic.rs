@@ -387,6 +387,43 @@ fn armar_datos_escrito(st: &Corp01SessionState, datos: &DatosCorp01) -> DatosEsc
     }
 }
 
+fn avisos_periodo_y_fiscalizacion(
+    periodo: Option<(NaiveDate, NaiveDate)>,
+    espontanea: bool,
+    fecha_formato: Option<NaiveDate>,
+    fecha_solicitud_db: Option<NaiveDate>,
+    fecha_oficio: Option<NaiveDate>,
+    obras: &[ObraUbicacion],
+    sin_fiscalizacion: bool,
+) -> Vec<String> {
+    let fecha_solicitud = fecha_formato.or(fecha_solicitud_db);
+    let obras_resumen: Vec<(String, Option<NaiveDate>, Option<NaiveDate>)> = obras
+        .iter()
+        .map(|o| {
+            let nombre = if !o.registro.trim().is_empty() {
+                o.registro.trim().to_string()
+            } else {
+                o.etiqueta.trim().to_string()
+            };
+            (nombre, o.fecha_inicio, o.fecha_fin)
+        })
+        .collect();
+    let mut out = corp01::avisos_periodo(
+        periodo,
+        espontanea,
+        fecha_solicitud,
+        fecha_oficio,
+        &obras_resumen,
+    );
+    if !sin_fiscalizacion {
+        out.push(
+            "Confirma con el patrón que no hay fiscalización previa por este periodo: es requisito de la solicitud."
+                .to_string(),
+        );
+    }
+    out
+}
+
 fn publicar_avisos(win: &MainWindow, st: &Corp01SessionState, datos: &DatosCorp01) {
     let anio_sol = st.fecha_solicitud.map(|f| f.year());
     let trab_rev = (st.trabajadores_auto > 0).then_some(st.trabajadores_auto);
@@ -400,6 +437,16 @@ fn publicar_avisos(win: &MainWindow, st: &Corp01SessionState, datos: &DatosCorp0
         lista.push(aviso_prima);
     }
     lista.extend(armar_datos_escrito(st, datos).avisos());
+    let sin_fiscalizacion = win.global::<AppData>().get_corp01_sin_fiscalizacion();
+    lista.extend(avisos_periodo_y_fiscalizacion(
+        st.periodo,
+        datos.espontanea,
+        datos.fecha,
+        st.fecha_solicitud,
+        datos.fecha_oficio,
+        &st.obras,
+        sin_fiscalizacion,
+    ));
     let avisos: Vec<SharedString> = lista.into_iter().map(Into::into).collect();
     win.global::<AppData>()
         .set_corp01_avisos(ModelRc::new(VecModel::from(avisos)));
@@ -472,6 +519,7 @@ fn recordar_en(
     client: &mut crate::db::local::Client,
     st: &Corp01SessionState,
     datos: &DatosCorp01,
+    sin_fiscalizacion: bool,
     hoy: NaiveDate,
 ) -> crate::corp02_view_logic::CambioEspontanea {
     let mut despacho_efectivo = match corp02_datos::leer_despacho_contacto(client) {
@@ -563,6 +611,7 @@ fn recordar_en(
             } else {
                 datos.fecha_oficio
             },
+            sin_fiscalizacion,
         };
         if let Err(e) = corp02_datos::guardar_corp01_revision(client, rev, &rev_c01) {
             log::warn!("CORP-01: no se pudo recordar datos CORP-01 de la revisión: {e}");
@@ -571,13 +620,24 @@ fn recordar_en(
     cambio_espontanea
 }
 
-fn recordar(pool: &Option<Arc<DbPool>>, st: &Corp01SessionState, datos: &DatosCorp01) -> crate::corp02_view_logic::CambioEspontanea {
+fn recordar(
+    pool: &Option<Arc<DbPool>>,
+    st: &Corp01SessionState,
+    datos: &DatosCorp01,
+    sin_fiscalizacion: bool,
+) -> crate::corp02_view_logic::CambioEspontanea {
     let Some(pool) = pool else { return crate::corp02_view_logic::CambioEspontanea::Ninguno };
     let Ok(mut client) = pool.get() else {
         log::warn!("CORP-01: sin conexión para recordar datos locales.");
         return crate::corp02_view_logic::CambioEspontanea::Ninguno;
     };
-    recordar_en(&mut client, st, datos, chrono::Local::now().date_naive())
+    recordar_en(
+        &mut client,
+        st,
+        datos,
+        sin_fiscalizacion,
+        chrono::Local::now().date_naive(),
+    )
 }
 
 fn catalogo_completo(win: &MainWindow, datos: &DatosCorp01) -> bool {
@@ -924,6 +984,12 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     d.set_corp01_despacho_correo(despacho_actual.correo.into());
                     d.set_corp01_tiene_membrete(datos_db.tiene_membrete);
                     d.set_corp01_usar_membrete(true);
+                    d.set_corp01_sin_fiscalizacion(
+                        datos_db
+                            .c01_rev
+                            .as_ref()
+                            .is_some_and(|g| g.sin_fiscalizacion),
+                    );
                     d.set_corp01_ajustados(ModelRc::default());
                     d.set_corp01_preview_cargando(false);
                     d.set_corp01_preview_error("".into());
@@ -949,7 +1015,11 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
     app_logic.on_corp01_cerrar(move || {
         let Some(win) = ui_weak_close.upgrade() else { return };
         let (cambio, id_rp) = if let Ok(st) = sess_close.lock() {
-            (recordar(&pool_close, &st, &leer_datos_de_ui(&win, &st)), st.id_registro_patronal)
+            let sin_fisc = win.global::<AppData>().get_corp01_sin_fiscalizacion();
+            (
+                recordar(&pool_close, &st, &leer_datos_de_ui(&win, &st), sin_fisc),
+                st.id_registro_patronal,
+            )
         } else {
             (crate::corp02_view_logic::CambioEspontanea::Ninguno, None)
         };
@@ -1152,7 +1222,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 form_errors::mostrar_errores(&win, &errores);
                 return;
             }
-            let cambio_esp = recordar(&pool_save, &st, &datos);
+            let cambio_esp = recordar(&pool_save, &st, &datos, d.get_corp01_sin_fiscalizacion());
             let fecha = chrono::Local::now().date_naive();
             let nombre = nombre_archivo_corp01(
                 &datos.folio,
@@ -1263,7 +1333,7 @@ pub fn wire_corp01_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 return;
             }
 
-            let cambio_esp = recordar(&pool_word, &st, &datos);
+            let cambio_esp = recordar(&pool_word, &st, &datos, d.get_corp01_sin_fiscalizacion());
             let avisos_escrito = escrito.avisos();
             let nombre = corp01_escrito::nombre_archivo(&escrito.folio, &escrito.obras);
             let out_file = temporales::subdir("reportes").join(nombre);
@@ -1571,6 +1641,7 @@ mod tests {
             espontanea: true,
             cuotas: vec![cuota.clone()],
             fecha: NaiveDate::from_ymd_opt(2026, 12, 10),
+            ..Default::default()
         };
         corp02_datos::guardar_revision(&mut c, id_rev, &rev_previa).unwrap();
 
@@ -1607,7 +1678,7 @@ mod tests {
             None,
             None,
         );
-        recordar_en(&mut c, &st, &sin_editar, hoy);
+        recordar_en(&mut c, &st, &sin_editar, false, hoy);
         let reg1 = corp02_datos::leer_registro(&mut c, id_rp).unwrap().unwrap();
         let rev1 = corp02_datos::leer_revision(&mut c, id_rev).unwrap().unwrap();
         assert_eq!(reg1.fiscal, Domicilio::default());
@@ -1648,9 +1719,11 @@ mod tests {
         editado.fiscal.calle = "CALLE PROPIA".into();
         editado.centro.calle = "OBRA PROPIA".into();
         editado.lugar = "RAMOS ARIZPE, COAHUILA".into();
-        recordar_en(&mut c, &st, &editado, hoy);
+        recordar_en(&mut c, &st, &editado, true, hoy);
         let reg2 = corp02_datos::leer_registro(&mut c, id_rp).unwrap().unwrap();
         let rev2 = corp02_datos::leer_revision(&mut c, id_rev).unwrap().unwrap();
+        let rev2_c01 = corp02_datos::leer_corp01_revision(&mut c, id_rev).unwrap().unwrap();
+        assert!(rev2_c01.sin_fiscalizacion);
         assert_eq!(reg2.fiscal.calle, "CALLE PROPIA");
         assert_eq!(reg2.lugar, "RAMOS ARIZPE, COAHUILA");
         assert_eq!(rev2.centro.calle, "OBRA PROPIA");
@@ -1677,7 +1750,7 @@ mod tests {
             correo: "despacho@prueba.example".into(),
             ..Default::default()
         };
-        recordar_en(&mut c, &base_st(rp1), &datos1, hoy);
+        recordar_en(&mut c, &base_st(rp1), &datos1, false, hoy);
         let desp1 = corp02_datos::leer_despacho_contacto(&mut c).unwrap().unwrap();
         assert_eq!(desp1.telefono, "8441000001");
         assert_eq!(desp1.correo, "despacho@prueba.example");
@@ -1691,7 +1764,7 @@ mod tests {
             correo: "DESPACHO@PRUEBA.EXAMPLE".into(),
             ..Default::default()
         };
-        recordar_en(&mut c, &base_st(rp2), &datos2, hoy);
+        recordar_en(&mut c, &base_st(rp2), &datos2, false, hoy);
         let reg2 = corp02_datos::leer_registro(&mut c, rp2).unwrap().unwrap();
         assert_eq!(reg2.telefono, "");
         assert_eq!(reg2.correo, "");
@@ -1702,7 +1775,7 @@ mod tests {
             correo: "despacho@prueba.example".into(),
             ..Default::default()
         };
-        recordar_en(&mut c, &base_st(rp3), &datos3, hoy);
+        recordar_en(&mut c, &base_st(rp3), &datos3, false, hoy);
         let reg3 = corp02_datos::leer_registro(&mut c, rp3).unwrap().unwrap();
         assert_eq!(reg3.telefono, "8449990003");
         assert_eq!(reg3.correo, "");
@@ -1727,9 +1800,51 @@ mod tests {
             correo: "nuevo@prueba.example".into(),
             ..Default::default()
         };
-        recordar_en(&mut c, &base_st(rp3), &datos3_gen, hoy);
+        recordar_en(&mut c, &base_st(rp3), &datos3_gen, false, hoy);
         let reg3_limpio = corp02_datos::leer_registro(&mut c, rp3).unwrap().unwrap();
         assert_eq!(reg3_limpio.telefono, "");
         assert_eq!(reg3_limpio.correo, "");
+    }
+
+    #[test]
+    fn avisos_periodo_y_fiscalizacion_prioriza_fecha_formato_y_valida_casilla() {
+        let per = Some((
+            NaiveDate::from_ymd_opt(2024, 12, 31).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 3, 31).unwrap(),
+        ));
+        let fecha_formato = NaiveDate::from_ymd_opt(2026, 6, 15);
+        let fecha_db = NaiveDate::from_ymd_opt(2025, 2, 10);
+
+        // Con fecha en formato (2026) y sin marcar casilla: avisa art. 179 y fiscalización.
+        let av_sin = avisos_periodo_y_fiscalizacion(per, true, fecha_formato, fecha_db, None, &[], false);
+        assert_eq!(av_sin.len(), 2);
+        assert!(av_sin[0].contains("artículo 179"));
+        assert_eq!(
+            av_sin[1],
+            "Confirma con el patrón que no hay fiscalización previa por este periodo: es requisito de la solicitud."
+        );
+
+        // Sin fecha en formato cae a fecha_solicitud de la BD (2025-02-10): 2024-12-31 sí cabe,
+        // pero 2026-03-31 termina después de 10/02/2025; con casilla marcada no avisa fiscalización.
+        let av_db = avisos_periodo_y_fiscalizacion(per, true, None, fecha_db, None, &[], true);
+        assert_eq!(
+            av_db,
+            vec!["El periodo termina el 31/03/2026, después de la solicitud (10/02/2025)."]
+        );
+
+        // Con obras, propaga el registro de obra y omite el aviso de ejercicio.
+        let obras = vec![ObraUbicacion {
+            etiqueta: "OBRA-DEMO · Civil".into(),
+            registro: "OBRA-DEMO".into(),
+            ubicacion: String::new(),
+            fecha_inicio: NaiveDate::from_ymd_opt(2024, 1, 1),
+            fecha_fin: NaiveDate::from_ymd_opt(2025, 12, 31),
+            monto: None,
+        }];
+        let av_obras = avisos_periodo_y_fiscalizacion(per, true, fecha_formato, fecha_db, None, &obras, true);
+        assert_eq!(
+            av_obras,
+            vec!["La obra OBRA-DEMO (01/01/2024 a 31/12/2025) no cabe completa en el periodo de la revisión."]
+        );
     }
 }

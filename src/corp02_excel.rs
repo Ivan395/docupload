@@ -567,6 +567,11 @@ fn escribir_hoja_corp02(
     }
 
     let tot = totales(meses);
+    let multa_imss = datos.multa_imss;
+    let multa_rcv = datos.multa_rcv;
+    let total_imss_corp = tot.imss.total() + multa_imss;
+    let total_rcv_corp = tot.rcv.total() + multa_rcv;
+    let sum_multas = multa_imss + multa_rcv;
 
     let subdelegacion = valor_o_respaldo(&datos.subdelegacion, &meta.subdelegacion).to_uppercase();
     let razon = valor_o_respaldo(&datos.razon_social, &meta.cliente_nombre).to_uppercase();
@@ -1008,7 +1013,7 @@ fn escribir_hoja_corp02(
     ws.merge_range(28, 27, 28, 30, "MULTA", &fmt_cop_lbl)
         .map_err(err_xl)?;
     ws.merge_range(28, 31, 28, 35, "", &fmt_cop_val).map_err(err_xl)?;
-    ws.write_number_with_format(28, 31, 0.0, &fmt_cop_val)
+    ws.write_number_with_format(28, 31, dec_f64(multa_imss), &fmt_cop_val)
         .map_err(err_xl)?;
 
     ws.merge_range(28, 36, 28, 39, "TOTAL", &fmt_cop_lbl)
@@ -1019,7 +1024,7 @@ fn escribir_hoja_corp02(
         28,
         40,
         "=E29+N29+W29+AF29",
-        dec_f64(tot.imss.total()),
+        dec_f64(total_imss_corp),
         &fmt_cop_val,
     )?;
 
@@ -1056,7 +1061,7 @@ fn escribir_hoja_corp02(
     ws.merge_range(29, 27, 29, 30, "MULTA", &fmt_cop_lbl)
         .map_err(err_xl)?;
     ws.merge_range(29, 31, 29, 35, "", &fmt_cop_val).map_err(err_xl)?;
-    ws.write_number_with_format(29, 31, 0.0, &fmt_cop_val)
+    ws.write_number_with_format(29, 31, dec_f64(multa_rcv), &fmt_cop_val)
         .map_err(err_xl)?;
 
     ws.merge_range(29, 36, 29, 39, "TOTAL", &fmt_cop_lbl)
@@ -1067,7 +1072,7 @@ fn escribir_hoja_corp02(
         29,
         40,
         "=E30+N30+W30+AF30",
-        dec_f64(tot.rcv.total()),
+        dec_f64(total_rcv_corp),
         &fmt_cop_val,
     )?;
 
@@ -1075,7 +1080,7 @@ fn escribir_hoja_corp02(
     let sum_cuotas = tot.imss.cuotas + tot.rcv.cuotas;
     let sum_act = tot.imss.actualizacion + tot.rcv.actualizacion;
     let sum_rec = tot.imss.recargos + tot.rcv.recargos;
-    let gran_corp = tot.imss.total() + tot.rcv.total();
+    let gran_corp = total_imss_corp + total_rcv_corp;
 
     ws.merge_range(30, 0, 30, 3, "TOTAL", &fmt_cop_lbl_tot)
         .map_err(err_xl)?;
@@ -1095,7 +1100,7 @@ fn escribir_hoja_corp02(
     ws.merge_range(30, 27, 30, 30, "TOTAL", &fmt_cop_lbl_tot)
         .map_err(err_xl)?;
     ws.merge_range(30, 31, 30, 35, "", &fmt_cop_val_tot).map_err(err_xl)?;
-    escribir_formula_num(ws, 30, 31, "=AF29+AF30", 0.0, &fmt_cop_val_tot)?;
+    escribir_formula_num(ws, 30, 31, "=AF29+AF30", dec_f64(sum_multas), &fmt_cop_val_tot)?;
 
     ws.merge_range(30, 36, 30, 39, "GRAN TOTAL", &fmt_cop_lbl_tot)
         .map_err(err_xl)?;
@@ -1197,9 +1202,29 @@ fn escribir_hoja_corp02(
     alto(ws, 42, 12.0)?;
     ws.merge_range(42, 0, 42, 45, "OBSERVACIONES", &fmt_seccion_hdr)
         .map_err(err_xl)?;
-    for r in 43..=45 {
-        alto(ws, r, 14.0)?;
-        ws.merge_range(r, 0, r, 45, "", &fmt_obs).map_err(err_xl)?;
+    let obs = datos.observaciones.trim();
+    if obs.is_empty() {
+        for r in 43..=45 {
+            alto(ws, r, 14.0)?;
+            ws.merge_range(r, 0, r, 45, "", &fmt_obs).map_err(err_xl)?;
+        }
+    } else {
+        let fmt_obs_texto = fmt_obs
+            .clone()
+            .set_align(FormatAlign::Left)
+            .set_align(FormatAlign::Top)
+            .set_text_wrap();
+        // Excel guarda el alto en pasos de 0.75 puntos y redondea: se sube al paso siguiente para no cortar texto.
+        let alto_obs = altura_para_texto(obs, 90, 11.0, 42.0);
+        let alto_fila = (alto_obs / 3.0 * FACTOR_ALTO / 0.75).ceil() * 0.75 / FACTOR_ALTO;
+        for r in 43..=45 {
+            alto(ws, r, alto_fila)?;
+        }
+        ws.merge_range(43, 0, 45, 45, "", &fmt_obs_texto)
+            .map_err(err_xl)?;
+        // Escribir como cadena explícita evita que un texto que inicie con «=» se interprete como fórmula.
+        ws.write_string_with_format(43, 0, obs, &fmt_obs_texto)
+            .map_err(err_xl)?;
     }
 
     // ── Bloque 8: Manifiesto bajo protesta, firma, lugar/fecha y recuadro IMSS (filas 47..=53) ──
@@ -1409,6 +1434,7 @@ mod tests {
             representante: "REPRESENTANTE DE PRUEBA".into(),
             lugar: "SALTILLO, COAHUILA".into(),
             fecha: NaiveDate::from_ymd_opt(2026, 12, 7),
+            ..Default::default()
         };
         let meses = vec![
             CuotaMes {
@@ -1486,9 +1512,162 @@ mod tests {
         assert_eq!(formula_str(&k_form, 29, 4), "CUOTAS!B13");
         assert_eq!(formula_str(&k_form, 30, 4), "CUOTAS!F13");
         assert_eq!(formula_str(&k_form, 31, 40), "AO29+AO30");
+        assert!((dato_f64(&k_data, 29, 31) - 0.0).abs() < 0.001);
+        assert!((dato_f64(&k_data, 30, 31) - 0.0).abs() < 0.001);
+        assert!((dato_f64(&k_data, 31, 31) - 0.0).abs() < 0.001);
         assert!((dato_f64(&k_data, 29, 40) - 172.5).abs() < 0.001);
         assert!((dato_f64(&k_data, 30, 40) - 92.0).abs() < 0.001);
         assert!((dato_f64(&k_data, 31, 40) - 264.5).abs() < 0.001);
+
+        // Sin observaciones, las filas 43..=45 (Excel 44..=46) quedan separadas como antes.
+        let sheet2_xml = leer_parte_xlsx(&ruta, "xl/worksheets/sheet2.xml");
+        assert!(sheet2_xml.contains(r#"ref="A44:AT44""#));
+        assert!(sheet2_xml.contains(r#"ref="A45:AT45""#));
+        assert!(sheet2_xml.contains(r#"ref="A46:AT46""#));
+        assert!(!sheet2_xml.contains(r#"ref="A44:AT46""#));
+    }
+
+    fn leer_parte_xlsx(ruta: &Path, parte: &str) -> String {
+        use std::io::Read;
+        let archivo = std::fs::File::open(ruta).unwrap();
+        let mut zip = zip::ZipArchive::new(archivo).unwrap();
+        let mut xml = String::new();
+        zip.by_name(parte).unwrap().read_to_string(&mut xml).unwrap();
+        xml
+    }
+
+    #[test]
+    fn exportar_corp02_con_multa_y_observaciones_como_cadena() {
+        let dir = tempfile::tempdir().unwrap();
+        let ruta = dir.path().join("corp02_multa_obs.xlsx");
+
+        let meta = ReporteFinalHeaderMeta {
+            delegacion: "COAHUILA".into(),
+            subdelegacion: "SALTILLO".into(),
+            cliente_nombre: "EMPRESA DE PRUEBA SA DE CV".into(),
+            rp_registro: "A0000000101".into(),
+            rfc: "ABC010101AB1".into(),
+            periodo_obra: "01/06/2025 AL 30/06/2025".into(),
+            representante_legal: "REPRESENTANTE DE PRUEBA".into(),
+            revision_folio: "0000/CCE/2026/0002".into(),
+        };
+        let prefijo = "=SUM(A1:A2) ";
+        let obs = format!("{prefijo}{}", "x".repeat(300 - prefijo.chars().count()));
+        assert_eq!(obs.chars().count(), 300);
+
+        let datos = DatosCorp02 {
+            subdelegacion: "SALTILLO".into(),
+            razon_social: "EMPRESA DE PRUEBA SA DE CV".into(),
+            folio: "0000/CCE/2026/0002".into(),
+            registro: "A0000000101".into(),
+            rfc: "ABC010101AB1".into(),
+            multa_imss: d_num("1250.50"),
+            multa_rcv: d_num("340.25"),
+            observaciones: obs.clone(),
+            ..Default::default()
+        };
+        let meses = vec![CuotaMes {
+            anio: 2025,
+            mes: 6,
+            fecha_proceso: NaiveDate::from_ymd_opt(2026, 12, 1),
+            rfc: "ABC010101AB1".into(),
+            registro: "A0000000101".into(),
+            archivo: "jun.pdf".into(),
+            imss: Rama {
+                cuotas: d_num("100.00"),
+                actualizacion: d_num("5.00"),
+                recargos: d_num("10.00"),
+            },
+            rcv: Rama {
+                cuotas: d_num("80.00"),
+                actualizacion: d_num("4.00"),
+                recargos: d_num("8.00"),
+            },
+            guarderias: d_num("10.00"),
+            ..Default::default()
+        }];
+
+        exportar(&ruta, &datos, &meta, &meses, None).unwrap();
+        // Para revisar el impreso a la vista: DOCU_MUESTRAS=<carpeta>.
+        if let Ok(carpeta) = std::env::var("DOCU_MUESTRAS") {
+            let texto = "SE ANEXA COMPROBANTE DE PAGO DE LAS DIFERENCIAS DETERMINADAS Y RELACIÓN DE TRABAJADORES. ".repeat(4);
+            let muestra = DatosCorp02 { observaciones: texto.chars().take(300).collect(), ..datos.clone() };
+            exportar(&Path::new(&carpeta).join("corp02_multa_obs.xlsx"), &muestra, &meta, &meses, None).unwrap();
+        }
+
+        let mut wb: Xlsx<_> = open_workbook(&ruta).expect("Debe abrirse con calamine");
+        let k_data = wb.worksheet_range("CORP-02").unwrap();
+        let k_form = wb.worksheet_formula("CORP-02").unwrap();
+        sin_errores(&k_data, "CORP-02");
+
+        // Multas en AF29 y AF30, y valores guardados junto a las fórmulas actualizados.
+        assert!((dato_f64(&k_data, 29, 31) - 1250.50).abs() < 0.001);
+        assert!((dato_f64(&k_data, 30, 31) - 340.25).abs() < 0.001);
+        assert_eq!(formula_str(&k_form, 31, 31), "AF29+AF30");
+        assert!((dato_f64(&k_data, 31, 31) - 1590.75).abs() < 0.001);
+        assert!((dato_f64(&k_data, 29, 40) - 1365.50).abs() < 0.001);
+        assert!((dato_f64(&k_data, 30, 40) - 432.25).abs() < 0.001);
+        assert!((dato_f64(&k_data, 31, 40) - 1797.75).abs() < 0.001);
+
+        // Observaciones leídas como texto literal (sin evaluar «=SUM(...)»).
+        assert_eq!(k_data.get_value((43, 0)), Some(&Data::String(obs)));
+
+        let sheet2_xml = leer_parte_xlsx(&ruta, "xl/worksheets/sheet2.xml");
+        let styles_xml = leer_parte_xlsx(&ruta, "xl/styles.xml");
+        let doc = roxmltree::Document::parse(&sheet2_xml).unwrap();
+        let estilos = roxmltree::Document::parse(&styles_xml).unwrap();
+
+        assert!(
+            doc.descendants()
+                .any(|n| n.has_tag_name("mergeCell") && n.attribute("ref") == Some("A44:AT46")),
+            "las filas 44 a 46 deben combinarse en A44:AT46"
+        );
+
+        let page_setup_pr = doc.descendants().find(|n| n.has_tag_name("pageSetUpPr")).unwrap();
+        assert_eq!(page_setup_pr.attribute("fitToPage"), Some("1"));
+        let page_setup = doc.descendants().find(|n| n.has_tag_name("pageSetup")).unwrap();
+        assert_eq!(page_setup.attribute("orientation"), Some("portrait"));
+        assert!(matches!(page_setup.attribute("fitToWidth"), None | Some("1")));
+        assert!(matches!(page_setup.attribute("fitToHeight"), None | Some("1")));
+
+        let alto_total_obs: f64 = [44, 45, 46]
+            .into_iter()
+            .map(|r| {
+                doc.descendants()
+                    .find(|n| n.has_tag_name("row") && n.attribute("r") == Some(&r.to_string()))
+                    .unwrap()
+                    .attribute("ht")
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+            })
+            .sum();
+        assert!(
+            alto_total_obs >= 44.0 * FACTOR_ALTO - 0.1,
+            "alto insuficiente para 300 caracteres: {alto_total_obs}"
+        );
+
+        let celda_a44 = doc
+            .descendants()
+            .find(|n| n.has_tag_name("c") && n.attribute("r") == Some("A44"))
+            .unwrap();
+        assert!(
+            !celda_a44.children().any(|n| n.has_tag_name("f")),
+            "A44 no debe contener una fórmula"
+        );
+        assert!(matches!(celda_a44.attribute("t"), Some("s" | "str" | "inlineStr")));
+
+        let s_idx: usize = celda_a44.attribute("s").unwrap().parse().unwrap();
+        let cell_xfs = estilos.descendants().find(|n| n.has_tag_name("cellXfs")).unwrap();
+        let xf = cell_xfs
+            .children()
+            .filter(|n| n.has_tag_name("xf"))
+            .nth(s_idx)
+            .unwrap();
+        let align = xf.children().find(|n| n.has_tag_name("alignment")).unwrap();
+        assert_eq!(align.attribute("horizontal"), Some("left"));
+        assert_eq!(align.attribute("vertical"), Some("top"));
+        assert_eq!(align.attribute("wrapText"), Some("1"));
     }
 
     #[test]
