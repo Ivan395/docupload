@@ -779,7 +779,7 @@ export component Corp02Modal inherits ModalOverlay {
                                         DatePickerField {
                                             date-val <=> AppData.corp02_fecha;
                                             changed date-val => { AppLogic.limpiar_error_campo("corp02_fecha"); }
-                                            placeholder-text: "DD/MM/YYYY";
+                                            placeholder-text: "DD/MM/AAAA";
                                             enabled: true;
                                         }
                                     }

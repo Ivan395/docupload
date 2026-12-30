@@ -1704,13 +1704,13 @@ export component CalendarioView inherits Rectangle {
 
                         // Campo Fecha
                         FormField {
-                            label: "Fecha del Festivo (DD/MM/YYYY)";
+                            label: "Fecha del Festivo (DD/MM/AAAA)";
                             label-size: 11.5px;
                             campo: "fecha";
                             required: true;
                             DatePickerField {
                                 date-val <=> AppData.cal_new_holiday_date;
-                                placeholder-text: "DD/MM/YYYY";
+                                placeholder-text: "DD/MM/AAAA";
                                 changed date-val => { AppLogic.limpiar_error_campo("fecha"); }
                             }
                         }

@@ -1054,7 +1054,7 @@ export component RegistrosObrasView inherits Rectangle {
                                     input_obra_fi := DatePickerField {
                                         date-val <=> AppData.obra_form_fecha_inicio;
                                         changed date-val => { AppLogic.limpiar_error_campo("fecha_inicio"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 01/02/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 01/02/2023)";
                                         enabled: true;
                                         accepted => { input_obra_ff.focus(); }
                                     }
@@ -1069,7 +1069,7 @@ export component RegistrosObrasView inherits Rectangle {
                                     input_obra_ff := DatePickerField {
                                         date-val <=> AppData.obra_form_fecha_fin;
                                         changed date-val => { AppLogic.limpiar_error_campo("fecha_fin"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 30/11/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 30/11/2023)";
                                         enabled: true;
                                         accepted => { input_obra_superficie.focus(); }
                                     }

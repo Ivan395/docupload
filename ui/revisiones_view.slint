@@ -1448,7 +1448,7 @@ export component RevisionesView inherits Rectangle {
                             Rectangle { height: 1px; background: #f1f5f9; }
 
                             // Título de Sección: Fechas de Cumplimiento
-                            Text { text: "Calendario de Términos y Plazos Legales (DD/MM/YYYY):"; font-size: 10px; font-weight: 800; color: #1e3a8a; }
+                            Text { text: "Calendario de Términos y Plazos Legales (DD/MM/AAAA):"; font-size: 10px; font-weight: 800; color: #1e3a8a; }
 
                             // 1. Fila 1: Fecha Entrega IMSS & Fecha Máx Aprobación IMSS (Auto +15 días hábiles L-V)
                             HorizontalLayout {
@@ -1464,7 +1464,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_ent_imss := DatePickerField {
                                         date-val <=> AppData.rev_form_fecha_entrega_imss;
                                         changed date-val => { AppLogic.limpiar_error_campo("f_ent_imss"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 15/10/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 15/10/2023)";
                                         enabled: true;
                                         date-changed(val) => {
                                             AppLogic.on_fecha_entrega_imss_changed(val);
@@ -1504,7 +1504,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_aprob_imss := DatePickerField {
                                         date-val <=> AppData.rev_form_fecha_aprobacion_imss;
                                         changed date-val => { AppLogic.limpiar_error_campo("f_aprob_imss"); }
-                                        placeholder-text: "DD/MM/YYYY (opcional si pendiente)";
+                                        placeholder-text: "DD/MM/AAAA (opcional si pendiente)";
                                         enabled: true;
                                         date-changed(val) => {
                                             AppLogic.on_fecha_aprobacion_imss_changed(val);
@@ -1544,7 +1544,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_ent_rev := DatePickerField {
                                         date-val <=> AppData.rev_form_fecha_entrega_rev;
                                         changed date-val => { AppLogic.limpiar_error_campo("f_ent_rev"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 01/10/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 01/10/2023)";
                                         enabled: true;
                                         date-changed(val) => {
                                             AppLogic.on_fecha_entrega_rev_changed(val);
@@ -1587,7 +1587,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_per_ini := DatePickerField {
                                         date-val <=> AppData.rev_form_periodo_inicio;
                                         changed date-val => { AppLogic.limpiar_error_campo("periodo_inicio"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 01/01/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 01/01/2023)";
                                         enabled: true;
                                         accepted => { dp_rev_per_fin.focus(); }
                                     }
@@ -1603,7 +1603,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_per_fin := DatePickerField {
                                         date-val <=> AppData.rev_form_periodo_fin;
                                         changed date-val => { AppLogic.limpiar_error_campo("periodo_fin"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 31/12/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 31/12/2023)";
                                         enabled: true;
                                         accepted => { dp_rev_ent_rev.focus(); }
                                     }
@@ -1664,7 +1664,7 @@ export component RevisionesView inherits Rectangle {
                                     DatePickerField {
                                         date-val <=> AppData.rev_form_fecha_aprobacion_prorroga;
                                         changed date-val => { AppLogic.limpiar_error_campo("f_aprob_pror"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 05/11/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 05/11/2023)";
                                         enabled: true;
                                         date-changed(val) => {
                                             AppLogic.on_fecha_aprobacion_prorroga_changed(val);
