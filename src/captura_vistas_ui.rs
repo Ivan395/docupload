@@ -121,6 +121,16 @@ const ESCENAS: &[Escena] = &[
     Escena { nombre: "documentos_control_lectura", vista: 3, preparar: escena_documentos_control_lectura },
     Escena { nombre: "clientes_preparando", vista: 1, preparar: escena_clientes_preparando },
     Escena { nombre: "alertas_una", vista: 1, preparar: escena_alertas_una },
+    Escena { nombre: "exportar_sua", vista: 7, preparar: escena_exportar_sua },
+    Escena { nombre: "rep_editar", vista: 7, preparar: escena_rep_editar },
+    Escena { nombre: "rep_agregar_obra", vista: 7, preparar: escena_rep_agregar_obra },
+    Escena { nombre: "rep_lote", vista: 7, preparar: escena_rep_lote },
+    Escena { nombre: "rep_orden", vista: 7, preparar: escena_rep_orden },
+    Escena { nombre: "rep_empleados", vista: 7, preparar: escena_rep_empleados },
+    Escena { nombre: "rep_elegir_obras", vista: 7, preparar: escena_rep_elegir_obras },
+    Escena { nombre: "rep_entregable", vista: 7, preparar: escena_rep_entregable },
+    Escena { nombre: "rep_entregable_historial", vista: 7, preparar: escena_rep_entregable_historial },
+    Escena { nombre: "cedulas_encabezado", vista: 6, preparar: escena_cedulas_encabezado },
 ];
 
 /// Empleados falsos de la asignación por empleado (25) y de las filas con discrepancia.
@@ -590,6 +600,90 @@ fn limpiar_escena(a: &AppData) {
     a.set_asig_detalle(ModelRc::new(VecModel::from(Vec::<AsigCelda>::new())));
     a.set_asig_empleado_sel_id("".into());
     a.set_asig_empleado_sel_nombre("".into());
+    a.set_show_reporte_export_sua_modal(false);
+    a.set_reporte_sua_obras(ModelRc::default());
+    a.set_reporte_sua_selected_count(0);
+    a.set_reporte_sua_total_empleados_filtrados(0);
+    a.set_show_reporte_edit_modal(false);
+    a.set_reporte_edit_row_id("".into());
+    a.set_reporte_edit_worker_name("".into());
+    a.set_reporte_edit_periodo("".into());
+    a.set_reporte_edit_dias_cedula_val("".into());
+    a.set_reporte_edit_lic_info("0".into());
+    a.set_reporte_edit_inc_info("0".into());
+    a.set_reporte_edit_aus_info("0".into());
+    a.set_reporte_edit_total_disponibles(0);
+    a.set_reporte_edit_dias_asignados_sum(0);
+    a.set_reporte_edit_dias_restantes(0);
+    a.set_reporte_edit_selected_count(0);
+    a.set_reporte_edit_has_errors(false);
+    a.set_reporte_edit_alert_show(false);
+    a.set_reporte_edit_alert_text("".into());
+    a.set_reporte_edit_obras_list(ModelRc::default());
+    a.set_reporte_edit_selected_obras(ModelRc::default());
+    a.set_show_reporte_add_obra_modal(false);
+    a.set_reporte_add_row_id("".into());
+    a.set_reporte_add_worker_name("".into());
+    a.set_reporte_add_periodo("".into());
+    a.set_reporte_add_dias_cedula(0);
+    a.set_reporte_add_dias_used(0);
+    a.set_reporte_add_dias_available(0);
+    a.set_reporte_add_selected_obra_id("".into());
+    a.set_reporte_add_selected_obra_label("".into());
+    a.set_reporte_add_search_query("".into());
+    a.set_reporte_add_dropdown_open(false);
+    a.set_reporte_add_filtered_obras(ModelRc::default());
+    a.set_reporte_add_dias_obra_val("".into());
+    a.set_reporte_add_obra_vigencia_info("".into());
+    a.set_reporte_add_alert_show(false);
+    a.set_reporte_add_alert_text("".into());
+    a.set_show_reporte_batch_edit_modal(false);
+    a.set_reporte_batch_edit_workers(ModelRc::default());
+    a.set_reporte_batch_edit_worker_count(0);
+    a.set_reporte_batch_edit_obras_multiselect(ModelRc::default());
+    a.set_reporte_batch_edit_selected_obras_count(0);
+    a.set_reporte_batch_edit_multi_obra_enabled(false);
+    a.set_reporte_batch_edit_change_dias_cedula(false);
+    a.set_reporte_batch_edit_change_dias_obra(false);
+    a.set_reporte_batch_edit_dias_cedula_val("".into());
+    a.set_reporte_batch_edit_dias_obra_val("".into());
+    a.set_reporte_batch_edit_alert_show(false);
+    a.set_reporte_batch_edit_alert_text("".into());
+    a.set_show_reporte_sort_modal(false);
+    a.set_reporte_sort_by_obra(false);
+    a.set_reporte_sort_obra_asc(true);
+    a.set_reporte_sort_by_anio(false);
+    a.set_reporte_sort_anio_asc(true);
+    a.set_reporte_sort_by_mes(false);
+    a.set_reporte_sort_mes_asc(true);
+    a.set_reporte_sort_by_rfc(false);
+    a.set_reporte_sort_rfc_asc(true);
+    a.set_reporte_active_sort_count(0);
+    a.set_show_reporte_emp_modal(false);
+    a.set_reporte_filtro_modo_general(true);
+    a.set_reporte_filtro_coinciden(0);
+    a.set_reporte_filtro_aviso("".into());
+    a.set_reporte_filtro_busqueda_emp("".into());
+    a.set_reporte_filtro_anios(ModelRc::default());
+    a.set_reporte_filtro_meses(ModelRc::default());
+    a.set_reporte_filtro_obras(ModelRc::default());
+    a.set_reporte_filtro_emp_resultados(ModelRc::default());
+    a.set_reporte_filtro_emp_seleccionados(ModelRc::default());
+    a.set_show_reporte_select_obras_modal(false);
+    a.set_reporte_quick_select_obras(ModelRc::default());
+    a.set_show_entregable_modal(false);
+    a.set_entregable_resumen("".into());
+    a.set_entregable_borrador_solo_filtrada(false);
+    a.set_entregable_puede_entregar(false);
+    a.set_entregable_siguiente_version(1);
+    a.set_entregable_puntos(ModelRc::default());
+    a.set_show_entregable_historial(false);
+    a.set_entregable_historial(ModelRc::default());
+    a.set_selected_cliente_nombre("CONSTRUCTORA DEMO DEL NORTE SA DE CV".into());
+    a.set_selected_revision_nombre("0503/CCE/2026/0220S".into());
+    a.set_selected_revision_folio("".into());
+    a.set_selected_rp_registro("A4455667788".into());
+    a.set_cedulas_view_state(0);
 }
 
 fn sin_preparar(_a: &AppData) {}
@@ -1650,6 +1744,408 @@ fn escena_cedulas_detalle(a: &AppData) {
     a.set_cedulas_view_state(2);
 }
 
+/// Encabezado de cédulas con cliente, revisión y folio de tamaño real.
+fn escena_cedulas_encabezado(a: &AppData) {
+    escena_cedulas_detalle(a);
+    a.set_selected_cliente_nombre("CONSTRUCTORA EJEMPLO DEL BAJÍO SA DE CV".into());
+    a.set_selected_revision_nombre("CORRECCION 2025 BIMESTRES 3 Y 4".into());
+    a.set_selected_revision_folio("0503/CCE/2026/0001".into());
+    a.set_selected_rp_registro("A0000000101".into());
+    a.set_cedulas_view_state(2);
+}
+
+/// Modal «Exportar Archivos para SUA (IMSS)» con obras variadas, una sin asignar y un tipo largo.
+fn escena_exportar_sua(a: &AppData) {
+    let obras = vec![
+        ReporteSuaObraItem {
+            id: "ob0".into(),
+            numero: "C1234500".into(),
+            tipo_obra: "EDIFICACIÓN".into(),
+            vigencia: "01/01/2026 – 31/12/2026".into(),
+            empleados_count: 14,
+            selected: true,
+            creado_usuario: true,
+        },
+        ReporteSuaObraItem {
+            id: "ob1".into(),
+            numero: "C1234501".into(),
+            tipo_obra: "CONSTRUCCIÓN Y REMODELACIÓN INTEGRAL DE NAVES INDUSTRIALES, BODEGAS Y PATIOS DE MANIOBRA".into(),
+            vigencia: "15/02/2026 – 30/11/2026".into(),
+            empleados_count: 23,
+            selected: true,
+            creado_usuario: true,
+        },
+        ReporteSuaObraItem {
+            id: "ob2".into(),
+            numero: "C1234502".into(),
+            tipo_obra: "URBANIZACIÓN Y PAVIMENTACIÓN".into(),
+            vigencia: "01/03/2026 – 31/10/2026".into(),
+            empleados_count: 8,
+            selected: true,
+            creado_usuario: false,
+        },
+        ReporteSuaObraItem {
+            id: "ob3".into(),
+            numero: "C1234503".into(),
+            tipo_obra: "INSTALACIONES ELÉCTRICAS".into(),
+            vigencia: "10/04/2026 – 31/12/2026".into(),
+            empleados_count: 6,
+            selected: false,
+            creado_usuario: true,
+        },
+        ReporteSuaObraItem {
+            id: "ob4".into(),
+            numero: "C1234504".into(),
+            tipo_obra: "MANTENIMIENTO DE ESTRUCTURA".into(),
+            vigencia: "01/05/2026 – 30/09/2026".into(),
+            empleados_count: 5,
+            selected: false,
+            creado_usuario: false,
+        },
+        ReporteSuaObraItem {
+            id: "__SIN_OBRA__".into(),
+            numero: "Sin Obra".into(),
+            tipo_obra: "".into(),
+            vigencia: "".into(),
+            empleados_count: 9,
+            selected: false,
+            creado_usuario: false,
+        },
+    ];
+    a.set_reporte_sua_obras(ModelRc::new(VecModel::from(obras)));
+    a.set_reporte_sua_selected_count(3);
+    a.set_reporte_sua_total_empleados_filtrados(45);
+    a.set_show_reporte_export_sua_modal(true);
+}
+
+/// Etiqueta larga ficticia (~92 caracteres) para probar ajuste de texto en los diálogos del reporte.
+const OBRA_LARGA_REP: &str =
+    "C1234501 - CONSTRUCCIÓN Y REMODELACIÓN INTEGRAL DE NAVES INDUSTRIALES, BODEGAS Y PATIOS";
+
+/// Catálogo ficticio de 6 obras (id, número, etiqueta, vigencia, días activos).
+fn obras_rep_seis() -> [(&'static str, &'static str, &'static str, &'static str, i32); 6] {
+    [
+        ("ob0", "C1234500", "C1234500 - EDIFICACIÓN", "01/01/2026 – 31/12/2026", 31),
+        ("ob1", "C1234501", OBRA_LARGA_REP, "15/02/2026 – 30/11/2026", 28),
+        ("ob2", "C1234502", "C1234502 - URBANIZACIÓN Y PAVIMENTACIÓN", "01/03/2026 – 31/10/2026", 31),
+        ("ob3", "C1234503", "C1234503 - INSTALACIONES ELÉCTRICAS", "10/04/2026 – 31/12/2026", 21),
+        ("ob4", "C1234504", "C1234504 - MANTENIMIENTO DE ESTRUCTURA", "01/05/2026 – 30/09/2026", 15),
+        ("ob5", "C1234505", "C1234505 - CIMENTACIÓN Y TERRACERÍAS", "01/02/2026 – 31/08/2026", 31),
+    ]
+}
+
+/// Modal «Modificar Asignación de Obra y Días (Multi-Obra)» con 6 obras en catálogo y 2 vinculadas.
+fn escena_rep_editar(a: &AppData) {
+    let todas: Vec<ReporteEditObraItem> = obras_rep_seis()
+        .iter()
+        .enumerate()
+        .map(|(i, (id, num, lbl, vig, dias_act))| {
+            let sel = i < 2;
+            let dias = if i == 0 { 14 } else if i == 1 { 10 } else { 0 };
+            ReporteEditObraItem {
+                id: (*id).into(),
+                numero: (*num).into(),
+                label: (*lbl).into(),
+                vigencia_str: (*vig).into(),
+                selected: sel,
+                dias_obra: dias,
+                dias_obra_str: dias.to_string().into(),
+                tope_max: *dias_act,
+                dias_activos_mes: *dias_act,
+                has_error: false,
+            }
+        })
+        .collect();
+    let vinculadas: Vec<ReporteEditObraItem> = todas.iter().filter(|o| o.selected).cloned().collect();
+    a.set_reporte_edit_row_id("row0".into());
+    a.set_reporte_edit_worker_name("CARLOS ALBERTO RAMÍREZ SÁNCHEZ".into());
+    a.set_reporte_edit_periodo("Marzo 2026".into());
+    a.set_reporte_edit_dias_cedula_val("31".into());
+    a.set_reporte_edit_lic_info("0".into());
+    a.set_reporte_edit_inc_info("2".into());
+    a.set_reporte_edit_aus_info("1".into());
+    a.set_reporte_edit_total_disponibles(28);
+    a.set_reporte_edit_dias_asignados_sum(24);
+    a.set_reporte_edit_dias_restantes(4);
+    a.set_reporte_edit_selected_count(vinculadas.len() as i32);
+    a.set_reporte_edit_has_errors(false);
+    a.set_reporte_edit_alert_show(false);
+    a.set_reporte_edit_obras_list(ModelRc::new(VecModel::from(todas)));
+    a.set_reporte_edit_selected_obras(ModelRc::new(VecModel::from(vinculadas)));
+    a.set_show_reporte_edit_modal(true);
+}
+
+/// Modal «Vincular Trabajador a Otra Obra» con lista desplegable abierta de 6 obras.
+fn escena_rep_agregar_obra(a: &AppData) {
+    let obras: Vec<ReporteObraItem> = obras_rep_seis()
+        .iter()
+        .map(|(id, num, lbl, _, _)| ReporteObraItem {
+            id: (*id).into(),
+            numero: (*num).into(),
+            label: (*lbl).into(),
+        })
+        .collect();
+    a.set_reporte_add_row_id("row0".into());
+    a.set_reporte_add_worker_name("MARÍA FERNANDA GÓMEZ RUIZ".into());
+    a.set_reporte_add_periodo("Marzo 2026".into());
+    a.set_reporte_add_dias_cedula(31);
+    a.set_reporte_add_dias_used(18);
+    a.set_reporte_add_dias_available(13);
+    a.set_reporte_add_selected_obra_id("ob1".into());
+    a.set_reporte_add_selected_obra_label(OBRA_LARGA_REP.into());
+    a.set_reporte_add_search_query("".into());
+    a.set_reporte_add_dropdown_open(true);
+    a.set_reporte_add_filtered_obras(ModelRc::new(VecModel::from(obras)));
+    a.set_reporte_add_dias_obra_val("10".into());
+    a.set_reporte_add_obra_vigencia_info(
+        "Vigencia: 15/02/2026 – 30/11/2026 • Máximo 13 días disponibles en Marzo 2026".into(),
+    );
+    a.set_reporte_add_alert_show(false);
+    a.set_show_reporte_add_obra_modal(true);
+}
+
+/// Modal «Modificar Asignación Masiva de Obra y Días» con 6 trabajadores y 6 obras.
+fn escena_rep_lote(a: &AppData) {
+    let obras = obras_rep_seis();
+    let trabajadores: Vec<ReporteBatchWorkerItem> = (0..6)
+        .map(|i| {
+            let obra_lbl = obras[i].2;
+            let dias_obra = if i == 3 { 35 } else { 20 + i as i32 };
+            ReporteBatchWorkerItem {
+                id: format!("bw{i}").into(),
+                id_parent: format!("p{i}").into(),
+                nss: format!("520178987{i:02}").into(),
+                nombre: NOMBRES_EMPLEADOS[i].to_uppercase().into(),
+                periodo: "Marzo 2026".into(),
+                obra_label: obra_lbl.into(),
+                dias_cedula: 31,
+                dias_obra,
+                dias_obra_str: dias_obra.to_string().into(),
+                tope_max: 28,
+                total_disponibles: 28,
+                has_error: i == 3,
+                lic_info: "0".into(),
+                inc_info: if i == 1 { "2" } else { "0" }.into(),
+                aus_info: if i % 2 == 0 { "1" } else { "0" }.into(),
+                incidencias_str: if i == 1 {
+                    "INC: 2, AUS: 1".into()
+                } else if i % 2 == 0 {
+                    "AUS: 1".into()
+                } else {
+                    "Sin incidencias".into()
+                },
+            }
+        })
+        .collect();
+    let multi: Vec<ReporteBatchObraItem> = obras
+        .iter()
+        .enumerate()
+        .map(|(i, (id, num, lbl, vig, tope))| ReporteBatchObraItem {
+            id: (*id).into(),
+            numero: (*num).into(),
+            label: (*lbl).into(),
+            vigencia_str: (*vig).into(),
+            dias_tope_est: *tope,
+            selected: i < 2,
+        })
+        .collect();
+    a.set_reporte_batch_edit_workers(ModelRc::new(VecModel::from(trabajadores)));
+    a.set_reporte_batch_edit_worker_count(6);
+    a.set_reporte_batch_edit_obras_multiselect(ModelRc::new(VecModel::from(multi)));
+    a.set_reporte_batch_edit_selected_obras_count(2);
+    a.set_reporte_batch_edit_multi_obra_enabled(true);
+    a.set_reporte_batch_edit_change_dias_cedula(false);
+    a.set_reporte_batch_edit_change_dias_obra(false);
+    a.set_reporte_batch_edit_dias_cedula_val("".into());
+    a.set_reporte_batch_edit_dias_obra_val("".into());
+    a.set_reporte_batch_edit_alert_show(false);
+    a.set_show_reporte_batch_edit_modal(true);
+}
+
+/// Modal «Ordenamiento Multi-Criterio» con tres criterios activos.
+fn escena_rep_orden(a: &AppData) {
+    a.set_reporte_sort_by_obra(true);
+    a.set_reporte_sort_obra_asc(true);
+    a.set_reporte_sort_by_anio(true);
+    a.set_reporte_sort_anio_asc(false);
+    a.set_reporte_sort_by_mes(true);
+    a.set_reporte_sort_mes_asc(true);
+    a.set_reporte_sort_by_rfc(false);
+    a.set_reporte_sort_rfc_asc(true);
+    a.set_reporte_active_sort_count(3);
+    a.set_show_reporte_sort_modal(true);
+}
+
+/// Modal de filtro avanzado en modo selección, con 6 empleados, 6 meses y 6 obras.
+fn escena_rep_empleados(a: &AppData) {
+    let emp_res: Vec<ReporteFiltroEmpleado> = (0..6)
+        .map(|i| ReporteFiltroEmpleado {
+            clave: format!("emp{i}").into(),
+            nombre: if i == 1 {
+                "MARÍA GUADALUPE DE LOS ÁNGELES HERNÁNDEZ DE LA CRUZ".into()
+            } else {
+                NOMBRES_EMPLEADOS[i].to_uppercase().into()
+            },
+            nss: format!("520178987{i:02}").into(),
+            rfc: format!("PRUE80010{i}AB1").into(),
+            curp: format!("PRUE80010{i}HDFRZS01").into(),
+            conteo: 4 + i as i32 * 2,
+            seleccionado: i < 2,
+        })
+        .collect();
+    let emp_sel: Vec<ReporteFiltroEmpleado> = emp_res.iter().filter(|e| e.seleccionado).cloned().collect();
+    let anios = vec![
+        ReporteFiltroOpcion { clave: "2025".into(), etiqueta: "2025".into(), grupo: "".into(), conteo: 18, seleccionado: false },
+        ReporteFiltroOpcion { clave: "2026".into(), etiqueta: "2026".into(), grupo: "".into(), conteo: 42, seleccionado: true },
+    ];
+    let meses: Vec<ReporteFiltroOpcion> = (0..6)
+        .map(|i| ReporteFiltroOpcion {
+            clave: format!("2026-{:02}", i + 1).into(),
+            etiqueta: format!("{} 2026", MESES_LARGOS[i].to_uppercase()).into(),
+            grupo: "2026".into(),
+            conteo: 7 + i as i32,
+            seleccionado: i == 2,
+        })
+        .collect();
+    let obras: Vec<ReporteFiltroOpcion> = obras_rep_seis()
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _, lbl, _, _))| ReporteFiltroOpcion {
+            clave: (*id).into(),
+            etiqueta: (*lbl).into(),
+            grupo: "".into(),
+            conteo: 5 + i as i32 * 3,
+            seleccionado: i == 1,
+        })
+        .collect();
+    a.set_reporte_filtro_modo_general(false);
+    a.set_reporte_filtro_coinciden(42);
+    a.set_reporte_filtro_aviso("".into());
+    a.set_reporte_filtro_busqueda_emp("GÓMEZ".into());
+    a.set_reporte_filtro_emp_resultados(ModelRc::new(VecModel::from(emp_res)));
+    a.set_reporte_filtro_emp_seleccionados(ModelRc::new(VecModel::from(emp_sel)));
+    a.set_reporte_filtro_anios(ModelRc::new(VecModel::from(anios)));
+    a.set_reporte_filtro_meses(ModelRc::new(VecModel::from(meses)));
+    a.set_reporte_filtro_obras(ModelRc::new(VecModel::from(obras)));
+    a.set_show_reporte_emp_modal(true);
+}
+
+/// Modal «Selección Rápida por Obra» con 6 opciones incluyendo una de nombre largo.
+fn escena_rep_elegir_obras(a: &AppData) {
+    let items: Vec<ReporteFilterOptionItem> = obras_rep_seis()
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _, lbl, _, _))| ReporteFilterOptionItem {
+            id: if i == 5 { "sin_asignar".into() } else { (*id).into() },
+            label: if i == 5 { "Sin Asignar (Pendientes)".into() } else { (*lbl).into() },
+            count: 6 + i as i32 * 4,
+            selected: i < 2,
+        })
+        .collect();
+    a.set_reporte_quick_select_obras(ModelRc::new(VecModel::from(items)));
+    a.set_show_reporte_select_obras_modal(true);
+}
+
+/// Modal «Verificación antes de generar el entregable IMSS» con 6 puntos y entregable bloqueado.
+fn escena_rep_entregable(a: &AppData) {
+    let puntos = vec![
+        EntregablePunto {
+            severidad: 0,
+            titulo: "Trabajadores sin obra asignada en Marzo 2026".into(),
+            detalle: "Hay 4 renglones sin obra vinculada; asígnalos antes de emitir la versión definitiva.".into(),
+        },
+        EntregablePunto {
+            severidad: 1,
+            titulo: format!("Días por debajo de cédula en {OBRA_LARGA_REP}").into(),
+            detalle: "Dos trabajadores presentan diferencia de 3 días respecto al total disponible del mes.".into(),
+        },
+        EntregablePunto {
+            severidad: 1,
+            titulo: "Vigencia próxima a vencer".into(),
+            detalle: "La obra C1234504 finaliza el 30/09/2026 según el registro capturado.".into(),
+        },
+        EntregablePunto {
+            severidad: 2,
+            titulo: "Catálogo de obras verificado".into(),
+            detalle: "Las 6 obras del periodo coinciden con los registros patronales vigentes.".into(),
+        },
+        EntregablePunto {
+            severidad: 2,
+            titulo: "Incapacidades y ausentismos aplicados".into(),
+            detalle: "Se descontaron 12 días de incidencias no pagadas en el cálculo de topes.".into(),
+        },
+        EntregablePunto {
+            severidad: 2,
+            titulo: "Resumen listo para borrador".into(),
+            detalle: "Puedes exportar el Excel de trabajo en cualquier momento con marca BORRADOR.".into(),
+        },
+    ];
+    a.set_entregable_resumen(
+        "Se revisaron 45 trabajadores, 6 obras y 12 meses. Hay 1 punto bloqueante, 2 advertencias y 3 notas informativas.".into(),
+    );
+    a.set_entregable_borrador_solo_filtrada(false);
+    a.set_entregable_puede_entregar(false);
+    a.set_entregable_siguiente_version(3);
+    a.set_entregable_puntos(ModelRc::new(VecModel::from(puntos)));
+    a.set_show_entregable_modal(true);
+}
+
+/// Modal «Historial de entregables» con 6 versiones emitidas.
+fn escena_rep_entregable_historial(a: &AppData) {
+    let versiones = vec![
+        EntregableVersion {
+            id: "ev6".into(),
+            version: 6,
+            tipo: "Definitivo".into(),
+            fecha: "20/12/2026 17:40".into(),
+            hash: "9f3a81c4d2e7b051".into(),
+            resumen: format!("Cierre bimestral incluyendo {OBRA_LARGA_REP}.").into(),
+        },
+        EntregableVersion {
+            id: "ev5".into(),
+            version: 5,
+            tipo: "Borrador".into(),
+            fecha: "18/12/2026 11:05".into(),
+            hash: "4c1e72b9a830f612".into(),
+            resumen: "Ajuste previo en días de obra para cuadrilla de estructura.".into(),
+        },
+        EntregableVersion {
+            id: "ev4".into(),
+            version: 4,
+            tipo: "Borrador".into(),
+            fecha: "14/12/2026 09:22".into(),
+            hash: "7a5d03e6b194c820".into(),
+            resumen: "Incorporación de incidencias de noviembre.".into(),
+        },
+        EntregableVersion {
+            id: "ev3".into(),
+            version: 3,
+            tipo: "Definitivo".into(),
+            fecha: "02/12/2026 16:10".into(),
+            hash: "2e8b49f1c507a344".into(),
+            resumen: "Versión entregada a revisión del IMSS.".into(),
+        },
+        EntregableVersion {
+            id: "ev2".into(),
+            version: 2,
+            tipo: "Borrador".into(),
+            fecha: "28/11/2026 14:33".into(),
+            hash: "b64c12d8e9305f77".into(),
+            resumen: "Corrección de asignaciones multi-obra en marzo.".into(),
+        },
+        EntregableVersion {
+            id: "ev1".into(),
+            version: 1,
+            tipo: "Borrador".into(),
+            fecha: "20/11/2026 10:15".into(),
+            hash: "0d7f55a2c841e693".into(),
+            resumen: "Primera exportación de trabajo.".into(),
+        },
+    ];
+    a.set_entregable_historial(ModelRc::new(VecModel::from(versiones)));
+    a.set_show_entregable_historial(true);
+}
+
 /// Archivos omitidos al cargar cédulas: cada renglón se lee completo desde el principio.
 fn escena_cedulas_omitidos(a: &AppData) {
     let lineas: Vec<String> = (1..=9)
@@ -2638,6 +3134,31 @@ fn fecha_se_borra_con_teclado() {
     drop(timer);
     assert_eq!(
         *vistos.borrow(),
-        ["05/12/2025", "05/12/202", "05/12/20", "05/12/2", "05/12/", "05/12", "05/1", "05/", "05", "0", ""]
+        [
+            "05/12/2025", "05/12/202", "05/12/20", "05/12/2", "05/12/", "05/12", "05/1", "05/", "05", "0", ""
+        ]
     );
+}
+
+#[test]
+fn escenas_dialogos_reporte_registradas_en_vista_7() {
+    let esperadas = [
+        "rep_editar",
+        "rep_agregar_obra",
+        "rep_lote",
+        "rep_orden",
+        "rep_empleados",
+        "rep_elegir_obras",
+        "rep_entregable",
+        "rep_entregable_historial",
+    ];
+    for nombre in esperadas {
+        let escena = ESCENAS
+            .iter()
+            .find(|e| e.nombre == nombre)
+            .unwrap_or_else(|| panic!("falta la escena {nombre}"));
+        assert_eq!(escena.vista, 7, "la escena {nombre} debe abrirse en la vista 7");
+    }
+    assert!(OBRA_LARGA_REP.chars().count() >= 80, "la obra larga debe medir alrededor de 90 caracteres");
+    assert_eq!(obras_rep_seis().len(), 6);
 }

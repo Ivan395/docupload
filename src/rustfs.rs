@@ -615,7 +615,11 @@ pub fn rollback_staging_files_in_rustfs(
     let staging =
         format!("{}{}/.staging_{}/", prefijo_revision(cliente, rp, revision), subfolder, sanitize_path_component(batch_id));
     let n = con_boveda(|c, b| descartar_staging(c, b, &staging))?;
-    log::warn!("Rollback de staging en la bóveda ({staging}): {n} archivos descartados.");
+    if n == 0 {
+        log::debug!("Rollback de staging en la bóveda ({staging}): 0 archivos descartados.");
+    } else {
+        log::warn!("Rollback de staging en la bóveda ({staging}): {n} archivos descartados.");
+    }
     Ok(n)
 }
 

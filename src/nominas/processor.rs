@@ -465,7 +465,6 @@ pub fn process_nominas(
             motivos.join(" y ")
         );
 
-        log::warn!("Nómina descartada ({}): {}", emp.nombrearchivo, motivo);
         invalid_items.push(UnprocessedNomina {
             filename: emp.nombrearchivo.clone(),
             uuid: emp.uuid.as_deref().unwrap_or("").trim().to_uppercase(),
@@ -726,6 +725,41 @@ pub fn process_nominas(
             Err(e) => {
                 log::warn!("No se pudo inicializar pool de PostgreSQL para guardar nóminas: {}", e);
                 error_guardado = Some(format!("Sin conexión con la base de datos: {}", e));
+            }
+        }
+    }
+
+    // Resumen agrupado por categoría en el log (sin RFC, CURP, NSS ni importes).
+    if !invalid_items.is_empty() {
+        let mut por_categoria: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for it in &invalid_items {
+            por_categoria
+                .entry(it.category.as_str())
+                .or_default()
+                .push(it.filename.as_str());
+        }
+        for (categoria, archivos) in por_categoria {
+            let ejemplos = archivos
+                .iter()
+                .take(3)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if categoria == "CARGA CANCELADA" {
+                log::info!(
+                    "Nóminas descartadas ({}): {}; ejemplos: {}",
+                    categoria,
+                    archivos.len(),
+                    ejemplos
+                );
+            } else {
+                log::warn!(
+                    "Nóminas descartadas ({}): {}; ejemplos: {}",
+                    categoria,
+                    archivos.len(),
+                    ejemplos
+                );
             }
         }
     }

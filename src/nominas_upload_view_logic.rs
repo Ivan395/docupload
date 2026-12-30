@@ -531,10 +531,100 @@ pub fn refresh_nominas_upload_state(ui: &MainWindow, session: &NominasUploadSess
         d.set_nominas_view_extracted_count_str("0 Nóminas Extraídas".into());
     }
 
-    if count == 0 && d.get_nominas_view_state() == 1 {
+    if count == 0 && d.get_nominas_view_state() != 2 {
         d.set_nominas_view_state(0);
         d.set_nominas_view_status_banner_text("Sin archivos en memoria temporal".into());
     }
+}
+
+/// Indica si los archivos seleccionados deben conservarse en la sesión tras la carga
+/// para permitir reintentar sin volver a elegirlos.
+fn conservar_archivos_tras_carga(
+    validas: usize,
+    fallo_guardado: bool,
+    categorias: &[&str],
+) -> bool {
+    fallo_guardado
+        || (validas == 0
+            && categorias.iter().any(|c| {
+                matches!(
+                    *c,
+                    "ERROR COMUNICACIÓN SAT" | "ERROR INTERNO" | "CARGA CANCELADA"
+                )
+            }))
+}
+
+/// Texto en español (singular o plural) para cada categoría de descarte de nóminas.
+fn texto_categoria_descarte(categoria: &str, cantidad: usize) -> String {
+    match categoria {
+        "NO ENCONTRADA SAT" => if cantidad == 1 {
+            "no encontrada en el SAT".to_string()
+        } else {
+            "no encontradas en el SAT".to_string()
+        },
+        "CANCELADA SAT" => if cantidad == 1 {
+            "cancelada en el SAT".to_string()
+        } else {
+            "canceladas en el SAT".to_string()
+        },
+        "ERROR COMUNICACIÓN SAT" => "sin respuesta del SAT".to_string(),
+        "DATOS INCOMPLETOS" => "con datos incompletos".to_string(),
+        "RFC EMISOR NO COINCIDE" => "de otro RFC".to_string(),
+        "REGISTRO PATRONAL NO COINCIDE" => "de otro registro patronal".to_string(),
+        "DUPLICADA" => if cantidad == 1 {
+            "duplicada en el lote".to_string()
+        } else {
+            "duplicadas en el lote".to_string()
+        },
+        "ERROR XML" => "con error de lectura XML".to_string(),
+        "ERROR INTERNO" => "con error interno".to_string(),
+        "CARGA CANCELADA" => if cantidad == 1 {
+            "cancelada por el usuario".to_string()
+        } else {
+            "canceladas por el usuario".to_string()
+        },
+        "OMITIDA POR EL USUARIO" => if cantidad == 1 {
+            "omitida por el usuario".to_string()
+        } else {
+            "omitidas por el usuario".to_string()
+        },
+        otra => otra.to_lowercase(),
+    }
+}
+
+/// Agrupa las nóminas descartadas por categoría, ordenadas de la más numerosa a la menos
+/// (en caso de empate, por orden alfabético de la categoría).
+fn resumen_descartes(items: &[crate::nominas::processor::UnprocessedNomina]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut conteo: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for it in items {
+        *conteo.entry(it.category.as_str()).or_insert(0) += 1;
+    }
+    let mut grupos: Vec<(&str, usize)> = conteo.into_iter().collect();
+    grupos.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    grupos
+        .into_iter()
+        .map(|(cat, n)| format!("{} {}", n, texto_categoria_descarte(cat, n)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Lista hasta `max` renglones con el motivo de descarte y, si sobran, «y N más.».
+fn detalle_descartes(items: &[crate::nominas::processor::UnprocessedNomina], max: usize) -> String {
+    if items.is_empty() || max == 0 {
+        return String::new();
+    }
+    let mut lineas: Vec<String> = items
+        .iter()
+        .take(max)
+        .map(|it| format!("• {}: {}", it.filename, it.reason))
+        .collect();
+    if items.len() > max {
+        lineas.push(format!("y {} más.", items.len() - max));
+    }
+    lineas.join("\n")
 }
 
 // Función auxiliar para ordenar meses en español
@@ -621,6 +711,10 @@ pub fn load_nominas_upload_stats(
         if hay_pendientes {
             d.set_nominas_view_status_banner_text(
                 "Archivos listos para procesar y guardar".into(),
+            );
+        } else {
+            d.set_nominas_view_status_banner_text(
+                "Sin archivos en memoria temporal".into(),
             );
         }
         d.set_nominas_view_detalle_list(ModelRc::new(VecModel::from(Vec::new())));
@@ -1723,12 +1817,25 @@ pub fn wire_nominas_upload_callbacks(
                             return;
                         }
 
-                        // Los archivos ya fueron procesados y guardados en BD;
-                        // se retiran de la sesión y se pasa al estado 2.
+                        let categorias_descarte: Vec<&str> =
+                            r.invalid_items.iter().map(|i| i.category.as_str()).collect();
+                        let fallo_guardado = r.error_guardado.is_some();
+                        let conservar = conservar_archivos_tras_carga(
+                            r.valid_count,
+                            fallo_guardado,
+                            &categorias_descarte,
+                        );
+                        let es_cancelada = r.valid_count == 0
+                            && r.invalid_items.iter().any(|i| i.category == "CARGA CANCELADA");
+                        let resumen = resumen_descartes(&r.invalid_items);
+
+                        // Solo vaciar la lista si no conviene conservarlos para reintentar.
                         {
                             let mut st = session_final.lock().unwrap_or_else(|e| e.into_inner());
-                            st.staged_paths.clear();
-                            st.saved_count = r.valid_count;
+                            if !conservar {
+                                st.staged_paths.clear();
+                            }
+                            st.saved_count = if fallo_guardado { 0 } else { r.valid_count };
                             st.current_page = 0;
                         }
                         if r.valid_count > 0 {
@@ -1763,48 +1870,86 @@ pub fn wire_nominas_upload_callbacks(
                                 log::warn!("Error cargando estadísticas de nóminas: {}", e);
                             }
                         }
-                        let mut msg = if rustfs_err > 0 {
-                            format!(
-                                "Carga terminada: {} nómina(s) leída(s), {} descartada(s). {} archivo(s) guardados; {} no se pudieron guardar.",
-                                r.valid_count, r.invalid_count, rustfs_ok, rustfs_err
-                            )
-                        } else if rustfs_ok > 0 {
-                            format!(
-                                "Carga terminada: {} nómina(s) leída(s), {} descartada(s). {} archivo(s) guardados.",
-                                r.valid_count, r.invalid_count, rustfs_ok
-                            )
+                        // Mantener la tabla sincronizada con la sesión en todos los casos.
+                        {
+                            let st = session_final.lock().unwrap_or_else(|e| e.into_inner());
+                            refresh_nominas_upload_state(&ui, &st);
+                        }
+                        let descartadas_txt = if !resumen.is_empty() {
+                            format!("{} descartada(s) ({})", r.invalid_count, resumen)
                         } else {
-                            format!(
-                                "Carga terminada: {} nómina(s) leída(s), {} descartada(s).",
-                                r.valid_count, r.invalid_count
-                            )
+                            format!("{} descartada(s)", r.invalid_count)
                         };
+                        let mut extras = String::new();
                         if r.ya_registradas > 0 {
-                            msg.push_str(&format!(
-                                " {} ya estaban cargadas y no se duplicaron.",
+                            extras.push_str(&format!(
+                                "{} ya estaban cargadas y no se duplicaron.",
                                 r.ya_registradas
                             ));
                         }
                         if let Some(ref extra) = copy_msg {
-                            msg.push(' ');
-                            msg.push_str(extra);
+                            if !extras.is_empty() {
+                                extras.push(' ');
+                            }
+                            extras.push_str(extra);
                         }
                         if let Some(ref motivo) = motivo_msg {
+                            if !extras.is_empty() {
+                                extras.push(' ');
+                            }
+                            extras.push_str(motivo);
+                        }
+                        let mut msg = if rustfs_err > 0 {
+                            format!(
+                                "Carga terminada: {} nómina(s) leída(s), {}. {} archivo(s) guardados; {} no se pudieron guardar.",
+                                r.valid_count, descartadas_txt, rustfs_ok, rustfs_err
+                            )
+                        } else if rustfs_ok > 0 {
+                            format!(
+                                "Carga terminada: {} nómina(s) leída(s), {}. {} archivo(s) guardados.",
+                                r.valid_count, descartadas_txt, rustfs_ok
+                            )
+                        } else {
+                            format!(
+                                "Carga terminada: {} nómina(s) leída(s), {}.",
+                                r.valid_count, descartadas_txt
+                            )
+                        };
+                        if !extras.is_empty() {
                             msg.push(' ');
-                            msg.push_str(motivo);
+                            msg.push_str(&extras);
                         }
                         if let Some(ref err) = r.error_guardado {
                             crate::form_errors::mostrar_error_sistema(
                                 &ui,
                                 "Las nóminas no se guardaron en la base de datos",
                                 &format!(
-                                    "Se procesaron {} nómina(s) válidas, pero no se pudieron guardar.\n\n{}",
+                                    "Se procesaron {} nómina(s) válidas, pero no se pudieron guardar.\n\n{}\n\nLos archivos siguen en la lista: puedes intentarlo de nuevo; las nóminas que ya se hayan guardado no se duplican.",
                                     r.valid_count,
                                     crate::form_errors::describir_error(err)
                                 ),
                             );
-                        } else if r.valid_count == 0 && r.invalid_items.iter().any(|i| i.category == "CARGA CANCELADA") {
+                        } else if es_cancelada {
                             show_toast_message(&ui, "Carga cancelada: no se cargó ninguna nómina.");
+                        } else if r.valid_count == 0 && !r.invalid_items.is_empty() {
+                            let detalle = detalle_descartes(&r.invalid_items, 5);
+                            let cierre = if conservar {
+                                "Los archivos siguen en la lista: puedes intentarlo de nuevo."
+                            } else {
+                                "Revisa los archivos y vuelve a agregarlos."
+                            };
+                            let mut cuerpo = format!("{}\n\n{}", resumen, detalle);
+                            if !extras.is_empty() {
+                                cuerpo.push_str("\n\n");
+                                cuerpo.push_str(&extras);
+                            }
+                            cuerpo.push_str("\n\n");
+                            cuerpo.push_str(cierre);
+                            crate::form_errors::mostrar_error_sistema(
+                                &ui,
+                                "No se cargó ninguna nómina",
+                                &cuerpo,
+                            );
                         } else {
                             show_toast_message(&ui, &msg);
                             // Errores de captura pudieron crear empleados duplicados: avisar para corregirlos
@@ -2234,5 +2379,73 @@ mod tests {
         assert_eq!(filtrar_filas_detalle(&rows, "gorm900202")[0].nombre_trabajador, "María Gómez Ruiz");
         assert_eq!(filtrar_filas_detalle(&rows, "HDfr01")[0].nombre_trabajador, "Juan Pérez López");
         assert!(filtrar_filas_detalle(&rows, "inexistente").is_empty());
+    }
+
+    fn descarte_prueba(archivo: &str, categoria: &str, motivo: &str) -> crate::nominas::processor::UnprocessedNomina {
+        crate::nominas::processor::UnprocessedNomina {
+            filename: archivo.to_string(),
+            uuid: String::new(),
+            rfc_emisor: String::new(),
+            rfc_receptor: String::new(),
+            total: 0.0,
+            category: categoria.to_string(),
+            reason: motivo.to_string(),
+            is_sat_error: false,
+        }
+    }
+
+    #[test]
+    fn conservar_archivos_tras_carga_respeta_reglas() {
+        assert!(conservar_archivos_tras_carga(0, false, &["ERROR COMUNICACIÓN SAT"]));
+        assert!(conservar_archivos_tras_carga(0, false, &["NO ENCONTRADA SAT", "ERROR INTERNO"]));
+        assert!(conservar_archivos_tras_carga(0, false, &["CARGA CANCELADA"]));
+        assert!(!conservar_archivos_tras_carga(0, false, &["NO ENCONTRADA SAT", "CANCELADA SAT"]));
+        assert!(!conservar_archivos_tras_carga(0, false, &[]));
+        assert!(!conservar_archivos_tras_carga(1, false, &["ERROR COMUNICACIÓN SAT"]));
+        assert!(!conservar_archivos_tras_carga(2, false, &["CARGA CANCELADA"]));
+        assert!(conservar_archivos_tras_carga(5, true, &[]));
+        assert!(conservar_archivos_tras_carga(0, true, &["NO ENCONTRADA SAT"]));
+        assert!(!conservar_archivos_tras_carga(5, false, &[]));
+    }
+
+    #[test]
+    fn resumen_descartes_agrupa_ordena_y_pluraliza() {
+        assert_eq!(resumen_descartes(&[]), "");
+
+        let items = vec![
+            descarte_prueba("a.xml", "CANCELADA SAT", "cancelada"),
+            descarte_prueba("b.xml", "NO ENCONTRADA SAT", "no encontrada"),
+            descarte_prueba("c.xml", "NO ENCONTRADA SAT", "no encontrada"),
+            descarte_prueba("d.xml", "DUPLICADA", "dup"),
+            descarte_prueba("e.xml", "DATOS INCOMPLETOS", "incompleto"),
+            descarte_prueba("f.xml", "ERROR COMUNICACIÓN SAT", "timeout"),
+            descarte_prueba("g.xml", "RFC EMISOR NO COINCIDE", "rfc"),
+            descarte_prueba("h.xml", "REGISTRO PATRONAL NO COINCIDE", "rp"),
+            descarte_prueba("i.xml", "ESTADO SAT: DESCONOCIDO", "otro"),
+        ];
+        // Empate en 1: orden alfabético por categoría.
+        assert_eq!(
+            resumen_descartes(&items),
+            "2 no encontradas en el SAT, 1 cancelada en el SAT, 1 con datos incompletos, 1 duplicada en el lote, 1 sin respuesta del SAT, 1 estado sat: desconocido, 1 de otro registro patronal, 1 de otro RFC"
+        );
+    }
+
+    #[test]
+    fn detalle_descartes_limita_y_agrega_restantes() {
+        assert_eq!(detalle_descartes(&[], 5), "");
+        let items = vec![
+            descarte_prueba("n1.xml", "NO ENCONTRADA SAT", "Motivo 1"),
+            descarte_prueba("n2.xml", "CANCELADA SAT", "Motivo 2"),
+            descarte_prueba("n3.xml", "DUPLICADA", "Motivo 3"),
+        ];
+        assert_eq!(
+            detalle_descartes(&items, 2),
+            "• n1.xml: Motivo 1\n• n2.xml: Motivo 2\ny 1 más."
+        );
+        assert_eq!(
+            detalle_descartes(&items, 5),
+            "• n1.xml: Motivo 1\n• n2.xml: Motivo 2\n• n3.xml: Motivo 3"
+        );
+        assert_eq!(detalle_descartes(&items, 0), "");
     }
 }

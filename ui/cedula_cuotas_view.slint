@@ -15,9 +15,10 @@ export component CedulaCuotasView inherits Rectangle {
             VerticalLayout {
                 spacing: 12px;
 
-                HorizontalLayout {
+                FlexboxLayout {
                     spacing: 12px;
                     alignment: start;
+                    cross-axis-alignment: center;
 
                     Rectangle {
                         height: 34px;
@@ -55,10 +56,13 @@ export component CedulaCuotasView inherits Rectangle {
                         font-weight: 800;
                         color: #0f172a;
                         vertical-alignment: center;
+                        wrap: word-wrap;
+                        min-width: 0px;
                     }
 
                     Rectangle {
-                        height: 24px;
+                        min-height: 24px;
+                        min-width: 0px;
                         cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: #eff6ff;
@@ -68,6 +72,8 @@ export component CedulaCuotasView inherits Rectangle {
                         HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
                             Text {
                                 text: AppData.selected_revision_nombre != ""
                                     ? "Revisión " + AppData.selected_revision_nombre + (AppData.selected_revision_folio != "" ? " · Folio " + AppData.selected_revision_folio : "") + " · RP " + AppData.selected_rp_registro
@@ -76,6 +82,9 @@ export component CedulaCuotasView inherits Rectangle {
                                 font-weight: 700;
                                 color: #1d4ed8;
                                 vertical-alignment: center;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
                             }
                         }
                     }

@@ -326,6 +326,9 @@ fn refrescar_vista_abierta(ui: &MainWindow, pool: &Arc<DbPool>) {
     let cliente = app_data.get_selected_cliente_id();
     let rp = app_data.get_selected_rp_id();
     let revision = app_data.get_selected_revision_id();
+    if !revision.is_empty() {
+        refrescar_existencias_revision(ui, Some(pool.as_ref()));
+    }
     match app_data.get_current_view() {
         1 => load_clientes_ui(ui, pool),
         2 if !cliente.is_empty() => load_registros_patronales_ui(ui, pool, &cliente),
@@ -1294,6 +1297,13 @@ fn refrescar_existencias_revision(ui: &MainWindow, pool: Option<&DbPool>) {
             app_data.set_revision_has_liquidaciones(has_liquidaciones);
             app_data.set_revision_has_obras(has_obras);
             app_data.set_revision_has_all_data(has_obras && has_cedulas && has_nominas && has_liquidaciones);
+            if has_nominas {
+                app_data.set_nominas_access_allowed(true);
+            }
+            if has_liquidaciones || has_cedulas {
+                app_data.set_cedulas_access_allowed(true);
+                app_data.set_reporte_liquidaciones_access_allowed(true);
+            }
         }
         Err(e) => log::warn!("No se pudo revisar qué datos tiene la revisión: {}", e),
     }
@@ -8036,7 +8046,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                     id_fracc_opt.as_deref(),
                                 ) {
                                     Ok(_) => {
-                                        show_toast_message(&ui, &format!("Registro Patronal '{}' registrado con éxito.", reg));
+                                        show_toast_message(&ui, &format!("Registro Patronal '{}' registrado con éxito.", reg.trim().to_uppercase()));
                                         let app_data = ui.global::<AppData>();
                                         app_data.set_rp_form_id("".into());
                                         app_data.set_rp_form_is_editing(false);
@@ -9245,9 +9255,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         .map(|f| f.get::<_, bool>(0))
                 });
                 if let Some(hay) = hay {
-                    let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                        ui.global::<AppData>().set_nominas_access_allowed(hay);
-                    });
+                    if hay {
+                        let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                            ui.global::<AppData>().set_nominas_access_allowed(true);
+                        });
+                    }
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
