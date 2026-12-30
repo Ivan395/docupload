@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -58,6 +59,15 @@ pub struct Corp02RevisionGuardada {
     pub cuotas: Vec<CuotaMes>,
     /// Solo si la analista puso otra que la del día.
     pub fecha: Option<NaiveDate>,
+    /// Multa IMSS capturada en la CORP-02 (en 0 si no hubo multa).
+    #[serde(default)]
+    pub multa_imss: Decimal,
+    /// Multa R.C.V. capturada en la CORP-02 (en 0 si no hubo multa).
+    #[serde(default)]
+    pub multa_rcv: Decimal,
+    /// Observaciones impresas en el recuadro de la CORP-02 (máximo 300 caracteres).
+    #[serde(default)]
+    pub observaciones: String,
 }
 
 impl Default for Corp02RevisionGuardada {
@@ -68,6 +78,9 @@ impl Default for Corp02RevisionGuardada {
             espontanea: true,
             cuotas: Vec::new(),
             fecha: None,
+            multa_imss: Decimal::ZERO,
+            multa_rcv: Decimal::ZERO,
+            observaciones: String::new(),
         }
     }
 }
@@ -87,6 +100,12 @@ struct Corp02RevisionDisco {
     cuotas: Vec<CuotaMes>,
     #[serde(default)]
     fecha: Option<NaiveDate>,
+    #[serde(default)]
+    multa_imss: Decimal,
+    #[serde(default)]
+    multa_rcv: Decimal,
+    #[serde(default)]
+    observaciones: String,
 }
 
 /// Lectura ligera de la llave vieja `espontanea` dentro de `corp02_revision:<id_revision>`.
@@ -125,6 +144,9 @@ pub struct Corp01RevisionGuardada {
     pub fecha: Option<NaiveDate>,
     #[serde(default)]
     pub fecha_oficio: Option<NaiveDate>,
+    /// El patrón confirmó que no hay fiscalización previa por este periodo.
+    #[serde(default)]
+    pub sin_fiscalizacion: bool,
 }
 
 /// Parámetros recordados del papel de trabajo (`papel_sdi:<id_revision>`).
@@ -592,6 +614,9 @@ fn guardar_revision_en_tx<C: GenericClient>(
         espontanea: conservar_esp,
         cuotas: datos.cuotas.clone(),
         fecha: datos.fecha,
+        multa_imss: datos.multa_imss,
+        multa_rcv: datos.multa_rcv,
+        observaciones: datos.observaciones.clone(),
     };
     guardar_json_gen(tx, &clave, &disco)?;
     Ok(cambio_escrito)
@@ -609,6 +634,9 @@ pub fn leer_revision(c: &mut Client, id_rev: Uuid) -> Result<Option<Corp02Revisi
         espontanea,
         cuotas: disco.cuotas,
         fecha: disco.fecha,
+        multa_imss: disco.multa_imss,
+        multa_rcv: disco.multa_rcv,
+        observaciones: disco.observaciones,
     }))
 }
 
@@ -717,6 +745,9 @@ fn guardar_revision_compartida_corp01_impl(
         espontanea,
         cuotas: actual.cuotas,
         fecha: actual.fecha,
+        multa_imss: actual.multa_imss,
+        multa_rcv: actual.multa_rcv,
+        observaciones: actual.observaciones,
     };
     let cambio = guardar_revision_en_tx(&mut tx, id_rev, &datos, analista)?;
     tx.commit()
@@ -756,7 +787,6 @@ mod tests {
     use super::*;
     use crate::cuotas_diferencias::Rama;
     use crate::db::local::pruebas;
-    use rust_decimal::Decimal;
     use std::str::FromStr;
 
     #[test]
@@ -814,6 +844,9 @@ mod tests {
                 ..Default::default()
             }],
             fecha: NaiveDate::from_ymd_opt(2026, 12, 7),
+            multa_imss: Decimal::from_str("1250.50").unwrap(),
+            multa_rcv: Decimal::from_str("340.25").unwrap(),
+            observaciones: "Pago complementario con multa".into(),
         };
         guardar_revision(&mut c, id_rev, &rev).unwrap();
         assert_eq!(leer_revision(&mut c, id_rev).unwrap(), Some(rev));
@@ -1013,6 +1046,9 @@ mod tests {
             espontanea: true,
             cuotas: vec![cuota.clone()],
             fecha: NaiveDate::from_ymd_opt(2026, 12, 3),
+            multa_imss: Decimal::from_str("500.00").unwrap(),
+            multa_rcv: Decimal::from_str("120.75").unwrap(),
+            observaciones: "Nota de CORP-02".into(),
         };
         assert!(!guardar_revision(&mut c, id_rev, &rev_corp02).unwrap());
 
@@ -1045,6 +1081,9 @@ mod tests {
         assert_eq!(rev_post.cuotas, vec![cuota]);
         assert_eq!(rev_post.trabajadores, 9);
         assert_eq!(rev_post.fecha, NaiveDate::from_ymd_opt(2026, 12, 3));
+        assert_eq!(rev_post.multa_imss, Decimal::from_str("500.00").unwrap());
+        assert_eq!(rev_post.multa_rcv, Decimal::from_str("120.75").unwrap());
+        assert_eq!(rev_post.observaciones, "Nota de CORP-02");
 
         let reg_c01 = Corp01RegistroGuardado {
             subdelegacion_fiscal: "MONTERREY".into(),
@@ -1061,9 +1100,16 @@ mod tests {
             trabajadores: 5,
             fecha: NaiveDate::from_ymd_opt(2026, 12, 20),
             fecha_oficio: NaiveDate::from_ymd_opt(2026, 12, 10),
+            sin_fiscalizacion: true,
         };
         guardar_corp01_revision(&mut c, id_rev, &rev_c01).unwrap();
         assert_eq!(leer_corp01_revision(&mut c, id_rev).unwrap(), Some(rev_c01));
+
+        // JSON viejo sin sin_fiscalizacion debe deserializarse con false.
+        let viejo_json = r#"{"folio":"0501/CCE/2025/0010","trabajadores":3,"fecha":null,"fecha_oficio":null}"#;
+        let rev_vieja: Corp01RevisionGuardada = serde_json::from_str(viejo_json).unwrap();
+        assert_eq!(rev_vieja.folio, "0501/CCE/2025/0010");
+        assert!(!rev_vieja.sin_fiscalizacion);
 
         guardar_registro_compartido_corp01(
             &mut c,
@@ -1212,6 +1258,7 @@ mod tests {
             espontanea: true,
             cuotas: Vec::new(),
             fecha: NaiveDate::from_ymd_opt(2026, 12, 9),
+            ..Default::default()
         };
         assert!(!guardar_revision_para_analista(&mut c, rev_b, &datos_b, Some(analista_a)).unwrap());
         let col_b: Option<bool> = c
@@ -1249,5 +1296,35 @@ mod tests {
         let desp_n: i64 = c.query_one("SELECT COUNT(*) FROM sync_salida", &[]).unwrap().get(0);
         assert_eq!(antes_n, desp_n);
         assert!(!leer_espontanea(&mut c, rev_null));
+    }
+
+    #[test]
+    fn corp02_revision_anterior_sin_multa_ni_observaciones_se_sigue_leyendo() {
+        let mut c = pruebas::conectar();
+        let id_rev = Uuid::now_v7();
+        let clave = clave_revision(id_rev);
+        let json_anterior = r#"{"centro":{"calle":"CALLE VIEJA","num_ext":"10","num_int":"","colonia":"CENTRO","municipio":"SALTILLO","localidad":"","entidad":"COAHUILA","cp":"25000"},"trabajadores":3,"espontanea":false,"cuotas":[],"fecha":"2026-12-01"}"#;
+
+        let directo: Corp02RevisionGuardada = serde_json::from_str(json_anterior).unwrap();
+        assert_eq!(directo.trabajadores, 3);
+        assert!(!directo.espontanea);
+        assert_eq!(directo.multa_imss, Decimal::ZERO);
+        assert_eq!(directo.multa_rcv, Decimal::ZERO);
+        assert_eq!(directo.observaciones, "");
+
+        c.execute(
+            "INSERT INTO sync_estado (clave, valor) VALUES ($1, $2)",
+            &[&clave, &json_anterior],
+        )
+        .unwrap();
+
+        let leido = leer_revision(&mut c, id_rev).unwrap().unwrap();
+        assert_eq!(leido.centro.calle, "CALLE VIEJA");
+        assert_eq!(leido.trabajadores, 3);
+        assert!(!leido.espontanea);
+        assert_eq!(leido.fecha, NaiveDate::from_ymd_opt(2026, 12, 1));
+        assert_eq!(leido.multa_imss, Decimal::ZERO);
+        assert_eq!(leido.multa_rcv, Decimal::ZERO);
+        assert_eq!(leido.observaciones, "");
     }
 }

@@ -56,6 +56,7 @@ pub mod rustfs;
 pub mod temporales;
 pub mod reporte_view_logic;
 pub mod asignacion_view_logic;
+mod expediente;
 mod asistente_asignacion;
 mod carga_masiva;
 mod asignacion_obra_logic;

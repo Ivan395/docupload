@@ -6,11 +6,13 @@
 //! - En una revisión de otro analista (sin permiso vigente), solo se puede ver, abrir y guardar
 //!   copia; la validación se aplica tanto en la interfaz como en cada acción del núcleo.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use uuid::Uuid;
 
 use crate::db::analistas::id_analista_actual;
@@ -20,10 +22,11 @@ use crate::documentos::{
     self, AmbitoDocumento, DocumentoInfo, ResultadoAgregar, TipoDocumento, TipoDocumentoCliente,
     TipoDocumentoRevision,
 };
+use crate::expediente::{self, EstadoControl, EtapaControl, FilaControl};
 use crate::file_dialog::{self, DialogResult, FiltroArchivo};
 use crate::operacion_ui::ejecutar_con_avance;
 use crate::temporales;
-use crate::{AppData, AppLogic, DocumentoUi, MainWindow};
+use crate::{AppData, AppLogic, DocumentoUi, ItemControlUi, MainWindow};
 
 const AVISO_COPIA_ABIERTA: &str =
     "Se abrió una copia: los cambios que hagas no se guardan aquí.";
@@ -47,8 +50,10 @@ pub struct EstadoDocumentos {
     pub tab: i32,
     pub solo_lectura: bool,
     pub dueno_nombre: String,
+    pub titulo_expediente: String,
     pub docs_revision: Vec<DocumentoInfo>,
     pub docs_cliente: Vec<DocumentoInfo>,
+    pub marcas_control: BTreeMap<String, EstadoControl>,
     pub pendientes_grandes: Option<(AmbitoDocumento, TipoDocumento, Vec<PathBuf>, Vec<String>)>,
 }
 
@@ -89,6 +94,67 @@ fn a_modelo_ui(docs: &[DocumentoInfo]) -> ModelRc<DocumentoUi> {
     ModelRc::new(VecModel::from(filas))
 }
 
+fn filas_control_ui(filas: &[FilaControl]) -> Vec<ItemControlUi> {
+    let mut salida: Vec<ItemControlUi> = Vec::with_capacity(filas.len() + 6);
+    let mut etapa_actual: Option<EtapaControl> = None;
+
+    for fila in filas {
+        if etapa_actual != Some(fila.item.etapa) {
+            etapa_actual = Some(fila.item.etapa);
+            salida.push(ItemControlUi {
+                id: "".into(),
+                encabezado: true,
+                nombre: fila.item.etapa.etiqueta().into(),
+                nota: "".into(),
+                archivo: "".into(),
+                estado: 0,
+                automatico: false,
+            });
+        }
+        let archivo = match fila.documentos.len() {
+            0 => SharedString::default(),
+            1 => fila.documentos[0].nombre.clone().into(),
+            n => format!("{} (+{} más)", fila.documentos[0].nombre, n - 1).into(),
+        };
+        salida.push(ItemControlUi {
+            id: fila.item.id.into(),
+            encabezado: false,
+            nombre: fila.item.nombre.into(),
+            nota: if fila.item.en_su_caso {
+                "En su caso".into()
+            } else {
+                "".into()
+            },
+            archivo,
+            estado: fila.estado.a_i32(),
+            automatico: fila.automatico,
+        });
+    }
+
+    salida
+}
+
+/// Publica la lista de control. Si ya está en pantalla solo cambia los renglones distintos: así no se pierde el
+/// desplazamiento ni se destruye la lista desplegable que se está usando.
+fn publicar_control(d: &AppData, filas: &[FilaControl]) {
+    let nuevas = filas_control_ui(filas);
+    let actual = d.get_doc_control_lista();
+    if actual.row_count() == nuevas.len() {
+        for (i, fila) in nuevas.into_iter().enumerate() {
+            if actual.row_data(i).as_ref() != Some(&fila) {
+                actual.set_row_data(i, fila);
+            }
+        }
+    } else {
+        d.set_doc_control_lista(ModelRc::new(VecModel::from(nuevas)));
+    }
+    d.set_doc_control_resumen(expediente::resumen(filas).into());
+}
+
+/// Turno de cada marca, para que dos guardados seguidos en segundo plano no se escriban al revés.
+static TURNO_MARCA: AtomicU64 = AtomicU64::new(0);
+static ULTIMA_MARCA: Mutex<BTreeMap<Uuid, u64>> = Mutex::new(BTreeMap::new());
+
 fn limpiar_ui_modales_internos(d: &AppData) {
     d.set_doc_confirmar_quitar_clave("".into());
     d.set_doc_confirmar_quitar_nombre("".into());
@@ -112,6 +178,8 @@ fn limpiar_ui_completa(win: &MainWindow) {
     d.set_doc_tipos_opciones(opciones_tipos(0));
     d.set_doc_tipo_seleccionado(0);
     d.set_doc_lista(ModelRc::default());
+    d.set_doc_control_lista(ModelRc::default());
+    d.set_doc_control_resumen("".into());
     d.set_doc_aviso("".into());
     d.set_doc_error("".into());
     d.set_doc_resultados(ModelRc::default());
@@ -171,10 +239,10 @@ fn verificar_edicion_revision(pool: &DbPool, id_revision: Uuid) -> Result<(), St
 }
 
 fn ambito_activo(st: &EstadoDocumentos) -> Option<AmbitoDocumento> {
-    if st.tab == 1 {
-        st.id_cliente.map(AmbitoDocumento::Cliente)
-    } else {
-        st.id_revision.map(AmbitoDocumento::Revision)
+    match st.tab {
+        0 => st.id_revision.map(AmbitoDocumento::Revision),
+        1 => st.id_cliente.map(AmbitoDocumento::Cliente),
+        _ => None,
     }
 }
 
@@ -187,23 +255,31 @@ fn buscar_doc(st: &EstadoDocumentos, clave: &str) -> Option<DocumentoInfo> {
 }
 
 fn publicar_listas(win: &MainWindow, sess: &DocumentosSession) {
-    let (tab, docs_rev, docs_cli) = {
+    let (tab, docs_rev, docs_cli, marcas) = {
         let Ok(st) = sess.lock() else { return };
-        (st.tab, st.docs_revision.clone(), st.docs_cliente.clone())
+        (
+            st.tab,
+            st.docs_revision.clone(),
+            st.docs_cliente.clone(),
+            st.marcas_control.clone(),
+        )
     };
     let d = win.global::<AppData>();
     d.set_doc_count_revision(docs_rev.len() as i32);
     d.set_doc_count_cliente(docs_cli.len() as i32);
     if tab == 1 {
         d.set_doc_lista(a_modelo_ui(&docs_cli));
-    } else {
+    } else if tab == 0 {
         d.set_doc_lista(a_modelo_ui(&docs_rev));
     }
+    let filas = expediente::evaluar(&docs_rev, &docs_cli, &marcas);
+    publicar_control(&d, &filas);
 }
 
 fn refrescar_en_hilo(
     win: &MainWindow,
     sess: &DocumentosSession,
+    pool_opt: Option<Arc<DbPool>>,
     id_revision: Uuid,
     id_cliente: Uuid,
     generacion: u64,
@@ -211,10 +287,33 @@ fn refrescar_en_hilo(
     let ui_weak = win.as_weak();
     let sess_w = sess.clone();
     thread::spawn(move || {
-        let res = (|| -> Result<(Vec<DocumentoInfo>, Vec<DocumentoInfo>), String> {
+        let res = (|| -> Result<
+            (
+                Vec<DocumentoInfo>,
+                Vec<DocumentoInfo>,
+                BTreeMap<String, EstadoControl>,
+            ),
+            String,
+        > {
             let rev = documentos::listar(AmbitoDocumento::Revision(id_revision))?;
             let cli = documentos::listar(AmbitoDocumento::Cliente(id_cliente))?;
-            Ok((rev, cli))
+            let marcas = match pool_opt.or_else(crate::db::get_global_pool) {
+                Some(pool) => match pool.get() {
+                    Ok(mut c) => match expediente::leer_marcas(&mut c, id_revision) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            log::warn!("No se pudieron leer las marcas de la lista de control: {e}");
+                            BTreeMap::new()
+                        }
+                    },
+                    Err(e) => {
+                        log::warn!("No se pudo abrir la base local para leer marcas de control: {e}");
+                        BTreeMap::new()
+                    }
+                },
+                None => BTreeMap::new(),
+            };
+            Ok((rev, cli, marcas))
         })();
 
         let _ = slint::invoke_from_event_loop(move || {
@@ -225,10 +324,11 @@ fn refrescar_en_hilo(
             let d = win.global::<AppData>();
             d.set_doc_cargando(false);
             match res {
-                Ok((rev, cli)) => {
+                Ok((rev, cli, marcas)) => {
                     if let Ok(mut st) = sess_w.lock() {
                         st.docs_revision = rev;
                         st.docs_cliente = cli;
+                        st.marcas_control = marcas;
                     }
                     publicar_listas(&win, &sess_w);
                 }
@@ -434,7 +534,7 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                 return;
             };
 
-            let (id_cliente, subtitulo, solo_lectura, dueno_nombre) = match pool.get() {
+            let (id_cliente, subtitulo, titulo_exp, solo_lectura, dueno_nombre) = match pool.get() {
                 Ok(mut c) => {
                     let fila = c.query_opt(
                         "SELECT cl.id, COALESCE(cl.nombre, ''), COALESCE(r.folio, ''), COALESCE(r.nombre, '')
@@ -457,6 +557,13 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                     } else {
                         rev_nom.trim().to_string()
                     };
+                    let titulo_exp = if !ref_rev.is_empty() {
+                        ref_rev.clone()
+                    } else if !cli_nom.trim().is_empty() {
+                        cli_nom.trim().to_string()
+                    } else {
+                        "Expediente".to_string()
+                    };
                     let sub = if ref_rev.is_empty() {
                         cli_nom
                     } else {
@@ -465,7 +572,7 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                     let est = permisos::estado_edicion(&mut c, id_revision, id_analista_actual())
                         .unwrap_or_default();
                     let dueno = est.dueno.unwrap_or_default();
-                    (cli_id, sub, !est.editable, dueno)
+                    (cli_id, sub, titulo_exp, !est.editable, dueno)
                 }
                 Err(e) => {
                     crate::show_toast_message(&win, &format!("No se pudo abrir la base local: {e}"));
@@ -481,8 +588,10 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                 st.tab = 0;
                 st.solo_lectura = solo_lectura;
                 st.dueno_nombre = dueno_nombre.clone();
+                st.titulo_expediente = titulo_exp;
                 st.docs_revision.clear();
                 st.docs_cliente.clear();
+                st.marcas_control.clear();
                 st.pendientes_grandes = None;
                 st.generacion
             };
@@ -498,13 +607,15 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
             d.set_doc_count_revision(0);
             d.set_doc_count_cliente(0);
             d.set_doc_lista(ModelRc::default());
+            d.set_doc_control_lista(ModelRc::default());
+            d.set_doc_control_resumen("".into());
             d.set_doc_aviso("".into());
             d.set_doc_error("".into());
             d.set_doc_resultados(ModelRc::default());
             d.set_doc_cargando(true);
             d.set_doc_mostrar(true);
 
-            refrescar_en_hilo(&win, &sess_open, id_revision, id_cliente, generacion);
+            refrescar_en_hilo(&win, &sess_open, Some(pool), id_revision, id_cliente, generacion);
         });
     }
 
@@ -518,8 +629,10 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                 st.generacion = st.generacion.wrapping_add(1);
                 st.id_revision = None;
                 st.id_cliente = None;
+                st.titulo_expediente.clear();
                 st.docs_revision.clear();
                 st.docs_cliente.clear();
+                st.marcas_control.clear();
                 st.pendientes_grandes = None;
             }
             limpiar_ui_completa(&win);
@@ -532,7 +645,11 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
         let sess_tab = sess.clone();
         app_logic.on_documentos_cambiar_tab(move |tab| {
             let Some(win) = ui_weak.upgrade() else { return };
-            let tab = if tab == 1 { 1 } else { 0 };
+            let tab = match tab {
+                1 => 1,
+                2 => 2,
+                _ => 0,
+            };
             if let Ok(mut st) = sess_tab.lock() {
                 st.tab = tab;
                 st.pendientes_grandes = None;
@@ -540,8 +657,10 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
             let d = win.global::<AppData>();
             limpiar_ui_modales_internos(&d);
             d.set_doc_tab(tab);
-            d.set_doc_tipos_opciones(opciones_tipos(tab));
-            d.set_doc_tipo_seleccionado(0);
+            if tab == 0 || tab == 1 {
+                d.set_doc_tipos_opciones(opciones_tipos(tab));
+                d.set_doc_tipo_seleccionado(0);
+            }
             d.set_doc_error("".into());
             d.set_doc_aviso("".into());
             d.set_doc_resultados(ModelRc::default());
@@ -708,6 +827,7 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
     // Abrir copia temporal con el programa del sistema
     {
         let ui_weak = main_window.as_weak();
+        let pool_open_file = db_pool.clone();
         let sess_open_file = sess.clone();
         app_logic.on_documentos_abrir_archivo(move |clave| {
             let Some(win) = ui_weak.upgrade() else { return };
@@ -723,6 +843,7 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
             let nombre_abrir = documentos::nombre_para_abrir(&doc.nombre);
             let local_present = doc.local_present;
             let sess_w = sess_open_file.clone();
+            let pool_ref = crate::db::get_global_pool().or_else(|| pool_open_file.clone());
 
             ejecutar_con_avance(
                 &win,
@@ -755,7 +876,14 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                             d.set_doc_aviso(AVISO_COPIA_ABIERTA.into());
                             // Si se bajó del servidor, refrescar el indicador de disponibilidad local.
                             if !local_present {
-                                refrescar_en_hilo(win, &sess_w, id_revision, id_cliente, generacion);
+                                refrescar_en_hilo(
+                                    win,
+                                    &sess_w,
+                                    pool_ref,
+                                    id_revision,
+                                    id_cliente,
+                                    generacion,
+                                );
                             }
                         }
                         Err(e) => {
@@ -770,6 +898,7 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
     // Guardar copia donde elija el usuario (sin el prefijo <8 hex>_)
     {
         let ui_weak = main_window.as_weak();
+        let pool_save = db_pool.clone();
         let sess_save = sess.clone();
         app_logic.on_documentos_guardar_copia(move |clave| {
             let Some(win) = ui_weak.upgrade() else { return };
@@ -785,6 +914,7 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
             let nombre_limpio = doc.nombre.clone();
             let local_present = doc.local_present;
             let sess_w = sess_save.clone();
+            let pool_ref = crate::db::get_global_pool().or_else(|| pool_save.clone());
 
             ejecutar_con_avance(
                 &win,
@@ -806,7 +936,14 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                     match res {
                         Ok(bytes) => {
                             if !local_present {
-                                refrescar_en_hilo(win, &sess_w, id_revision, id_cliente, generacion);
+                                refrescar_en_hilo(
+                                    win,
+                                    &sess_w,
+                                    pool_ref,
+                                    id_revision,
+                                    id_cliente,
+                                    generacion,
+                                );
                             }
                             let Some(destino) = rfd::FileDialog::new()
                                 .set_title("Guardar copia del documento")
@@ -843,7 +980,7 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
         app_logic.on_documentos_iniciar_cambiar_tipo(move |clave, nombre, tipo_idx| {
             let Some(win) = ui_weak.upgrade() else { return };
             if let Ok(st) = sess_init_tipo.lock() {
-                if st.tab == 0 && st.solo_lectura {
+                if st.tab == 2 || (st.tab == 0 && st.solo_lectura) {
                     return;
                 }
             }
@@ -936,7 +1073,7 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
         app_logic.on_documentos_pedir_quitar(move |clave, nombre| {
             let Some(win) = ui_weak.upgrade() else { return };
             if let Ok(st) = sess_init_del.lock() {
-                if st.tab == 0 && st.solo_lectura {
+                if st.tab == 2 || (st.tab == 0 && st.solo_lectura) {
                     return;
                 }
             }
@@ -1025,6 +1162,174 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
             if let Some(win) = ui_weak.upgrade() {
                 win.global::<AppData>().set_doc_resultados(ModelRc::default());
             }
+        });
+    }
+
+    // Marcar manualmente un renglón de la lista de control (guardado local en sync_estado)
+    {
+        let ui_weak = main_window.as_weak();
+        let pool_mark = db_pool.clone();
+        let sess_mark = sess.clone();
+        app_logic.on_documentos_control_marcar(move |id_str, estado_i32| {
+            let Some(win) = ui_weak.upgrade() else { return };
+            let id = id_str.to_string();
+            let nuevo_estado = EstadoControl::desde_i32(estado_i32);
+            let (generacion, id_revision, id_cliente, marcas_nuevas) = {
+                let Ok(mut st) = sess_mark.lock() else { return };
+                if st.solo_lectura {
+                    return;
+                }
+                let (Some(rev), Some(cli)) = (st.id_revision, st.id_cliente) else {
+                    return;
+                };
+                let filas = expediente::evaluar(&st.docs_revision, &st.docs_cliente, &st.marcas_control);
+                let Some(fila) = filas.iter().find(|f| f.item.id == id) else {
+                    return;
+                };
+                let tiene_archivo = !fila.documentos.is_empty();
+                let mut nuevas = st.marcas_control.clone();
+                expediente::aplicar_marca(&mut nuevas, &id, nuevo_estado, tiene_archivo);
+                if nuevas == st.marcas_control {
+                    return;
+                }
+                st.marcas_control = nuevas.clone();
+                (st.generacion, rev, cli, nuevas)
+            };
+
+            publicar_listas(&win, &sess_mark);
+
+            let pool_opt = crate::db::get_global_pool().or_else(|| pool_mark.clone());
+            let ui_weak_bg = win.as_weak();
+            let sess_bg = sess_mark.clone();
+            let turno = TURNO_MARCA.fetch_add(1, Ordering::Relaxed);
+            thread::spawn(move || {
+                let res = (|| -> Result<(), String> {
+                    let pool = pool_opt
+                        .as_ref()
+                        .ok_or_else(|| "Base de datos no disponible para guardar la marca.".to_string())?;
+                    let mut client = pool
+                        .get()
+                        .map_err(|e| format!("No se pudo abrir la base local: {e}"))?;
+                    let mut ultima = ULTIMA_MARCA.lock().unwrap_or_else(|e| e.into_inner());
+                    if ultima.get(&id_revision).is_some_and(|t| *t > turno) {
+                        return Ok(());
+                    }
+                    expediente::guardar_marcas(&mut client, id_revision, &marcas_nuevas)?;
+                    ultima.insert(id_revision, turno);
+                    Ok(())
+                })();
+                if let Err(e) = res {
+                    log::warn!("No se pudo guardar la marca de control: {e}");
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(win) = ui_weak_bg.upgrade() else { return };
+                        if !sigue_vigente(&sess_bg, &win, generacion, id_revision, id_cliente) {
+                            return;
+                        }
+                        win.global::<AppData>()
+                            .set_doc_error(format!("No se pudo guardar la marca: {e}").into());
+                    });
+                }
+            });
+        });
+    }
+
+    // Armar carpeta de expediente con anexos numerados y Relacion_de_anexos.docx (permitido en solo lectura)
+    {
+        let ui_weak = main_window.as_weak();
+        let sess_exp = sess.clone();
+        app_logic.on_documentos_armar_expediente(move || {
+            let Some(win) = ui_weak.upgrade() else { return };
+            let (generacion, id_revision, id_cliente, titulo, rev, cli, marcas) = {
+                let Ok(st) = sess_exp.lock() else { return };
+                let (Some(rev_id), Some(cli_id)) = (st.id_revision, st.id_cliente) else {
+                    return;
+                };
+                (
+                    st.generacion,
+                    rev_id,
+                    cli_id,
+                    st.titulo_expediente.clone(),
+                    st.docs_revision.clone(),
+                    st.docs_cliente.clone(),
+                    st.marcas_control.clone(),
+                )
+            };
+
+            if rev.is_empty() && cli.is_empty() {
+                win.global::<AppData>().set_doc_error(
+                    "No hay documentos en la revisión ni en el cliente para armar el expediente."
+                        .into(),
+                );
+                return;
+            }
+
+            let destino = match file_dialog::pick_folder("Elegir carpeta donde armar el expediente") {
+                DialogResult::Seleccionado(dir) => dir,
+                DialogResult::Cancelado => return,
+                DialogResult::Error(e) => {
+                    win.global::<AppData>().set_doc_error(
+                        format!("No se pudo abrir el selector de carpetas: {e}").into(),
+                    );
+                    return;
+                }
+            };
+
+            let filas = expediente::evaluar(&rev, &cli, &marcas);
+            let sess_w = sess_exp.clone();
+
+            ejecutar_con_avance(
+                &win,
+                "Armando expediente",
+                "Copiando documentos y generando relación de anexos…",
+                move || {
+                    expediente::armar_expediente(
+                        &destino,
+                        &titulo,
+                        &filas,
+                        &rev,
+                        &cli,
+                        |doc| {
+                            documentos::leer(&doc.clave)
+                                .map_err(|e| mensaje_error_lectura(&e, doc.local_present))
+                        },
+                        |_, _| {},
+                    )
+                },
+                move |win, res| {
+                    if !sigue_vigente(&sess_w, win, generacion, id_revision, id_cliente) {
+                        return;
+                    }
+                    let d = win.global::<AppData>();
+                    match res {
+                        Ok(resultado) => {
+                            let n = resultado.copiados;
+                            let aviso = if n == 1 {
+                                "Expediente armado: 1 documento".to_string()
+                            } else {
+                                format!("Expediente armado: {n} documentos")
+                            };
+                            d.set_doc_error("".into());
+                            d.set_doc_aviso(aviso.into());
+                            if resultado.fallidos.is_empty() {
+                                d.set_doc_resultados(ModelRc::default());
+                            } else {
+                                let items: Vec<SharedString> = resultado
+                                    .fallidos
+                                    .iter()
+                                    .map(|(nombre, motivo)| format!("«{nombre}»: {motivo}").into())
+                                    .collect();
+                                d.set_doc_resultados(ModelRc::new(VecModel::from(items)));
+                            }
+                            if let Err(e) = abrir_archivo_en_sistema(&resultado.carpeta) {
+                                log::warn!("No se pudo abrir la carpeta del expediente: {e}");
+                            }
+                        }
+                        Err(e) => {
+                            d.set_doc_error(e.into());
+                        }
+                    }
+                },
+            );
         });
     }
 }

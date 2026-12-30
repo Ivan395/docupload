@@ -44,6 +44,7 @@ use crate::{AppData, AppLogic, Corp02MesFila, MainWindow};
 
 /// Aviso bajo la base omitida cuando falta el SDI propuesto con el que se calcula.
 const NOTA_SIN_SDI: &str = "Captura el SDI propuesto en «Papel de trabajo» para calcularla";
+pub(crate) const MAX_OBSERVACIONES_CORP02: usize = 300;
 const FILTRO_WORD: (&str, &[&str]) = ("Documento de Word (*.docx)", &["docx"]);
 const FILTROS_PDF: [FiltroArchivo<'static>; 1] = [FiltroArchivo {
     nombre: "Archivos PDF (*.pdf)",
@@ -73,6 +74,8 @@ struct Corp02SessionState {
     trabajadores_auto: u32,
     /// «Espontánea» como estaba al abrir la ventana (o en el último guardado desde ella).
     espontanea_al_abrir: std::cell::Cell<Option<bool>>,
+    /// Últimas multas válidas (IMSS, R.C.V.): si al cerrar el texto no se puede leer, se conservan.
+    multas_guardadas: std::cell::Cell<(Decimal, Decimal)>,
     base_omitida: Option<f64>,
     sdi_nota: String,
     prefijo_folio: String,
@@ -152,6 +155,22 @@ pub(crate) fn contacto_si_difiere(
         dif(telefono, &despacho.telefono),
         dif(correo, &despacho.correo),
     )
+}
+
+pub(crate) fn parsear_multa(texto: &str) -> Result<Decimal, String> {
+    let limpio = texto.trim().trim_start_matches('$').trim();
+    if !limpio.is_empty() && limpio.chars().all(|c| matches!(c, '0' | '.')) && limpio.parse::<Decimal>().is_ok() {
+        return Ok(Decimal::ZERO);
+    }
+    crate::escritos_revision::parsear_importe_mx(texto).map(|v| v.unwrap_or(Decimal::ZERO))
+}
+
+pub(crate) fn formatear_multa_ui(valor: Decimal) -> String {
+    if valor.is_zero() {
+        String::new()
+    } else {
+        crate::escritos_revision::formatear_importe_mx(valor)
+    }
 }
 
 fn fmt_dec(v: Decimal) -> String {
@@ -342,6 +361,11 @@ fn armar_datos_iniciales(
             .filter(|l| !l.is_empty())
             .unwrap_or_else(|| lugar_por_defecto(&meta.subdelegacion, rp_entidad)),
         fecha: rev_guardado.and_then(|g| g.fecha).or(Some(hoy)),
+        multa_imss: rev_guardado.map(|g| g.multa_imss).unwrap_or(Decimal::ZERO),
+        multa_rcv: rev_guardado.map(|g| g.multa_rcv).unwrap_or(Decimal::ZERO),
+        observaciones: rev_guardado
+            .map(|g| g.observaciones.trim().to_string())
+            .unwrap_or_default(),
     }
 }
 
@@ -388,6 +412,9 @@ fn leer_datos_de_ui(win: &MainWindow, st: &Corp02SessionState) -> DatosCorp02 {
         representante: st.meta.representante_legal.trim().to_string(),
         lugar: d.get_corp02_lugar().to_string(),
         fecha: parsear_fecha_dmy(&d.get_corp02_fecha()),
+        multa_imss: parsear_multa(&d.get_corp02_multa_imss()).unwrap_or(st.multas_guardadas.get().0),
+        multa_rcv: parsear_multa(&d.get_corp02_multa_rcv()).unwrap_or(st.multas_guardadas.get().1),
+        observaciones: d.get_corp02_observaciones().to_string(),
     }
 }
 
@@ -410,7 +437,14 @@ pub(crate) fn exigir_cp(e: &mut ErroresFormulario, campo: &str, valor: &str, eti
     }
 }
 
-fn validar_campos(datos: &DatosCorp02, trabajadores_txt: &str, fecha_txt: &str, incluir_centro: bool) -> ErroresFormulario {
+fn validar_campos(
+    datos: &DatosCorp02,
+    trabajadores_txt: &str,
+    fecha_txt: &str,
+    multa_imss_txt: &str,
+    multa_rcv_txt: &str,
+    incluir_centro: bool,
+) -> ErroresFormulario {
     let mut e = ErroresFormulario::new();
     e.requerido("corp02_fiscal_calle", &datos.fiscal.calle, "La calle del domicilio fiscal");
     e.requerido("corp02_fiscal_colonia", &datos.fiscal.colonia, "La colonia del domicilio fiscal");
@@ -423,6 +457,16 @@ fn validar_campos(datos: &DatosCorp02, trabajadores_txt: &str, fecha_txt: &str, 
         e.agregar("corp02_fecha", "La fecha es obligatoria.");
     } else if datos.fecha.is_none() {
         e.agregar("corp02_fecha", "Formato de fecha inválido (usa DD/MM/AAAA).");
+    }
+
+    e.validar("corp02_multa_imss", parsear_multa(multa_imss_txt));
+    e.validar("corp02_multa_rcv", parsear_multa(multa_rcv_txt));
+    let obs_len = datos.observaciones.chars().count();
+    if obs_len > MAX_OBSERVACIONES_CORP02 {
+        e.agregar(
+            "corp02_observaciones",
+            format!("Máximo {MAX_OBSERVACIONES_CORP02} caracteres (llevas {obs_len})."),
+        );
     }
 
     if incluir_centro {
@@ -538,6 +582,9 @@ fn publicar_datos_ui(win: &MainWindow, datos: &DatosCorp02, meta: &ReporteFinalH
 
     d.set_corp02_lugar(datos.lugar.as_str().into());
     d.set_corp02_fecha(formatear_fecha_dmy(datos.fecha).into());
+    d.set_corp02_multa_imss(formatear_multa_ui(datos.multa_imss).into());
+    d.set_corp02_multa_rcv(formatear_multa_ui(datos.multa_rcv).into());
+    d.set_corp02_observaciones(datos.observaciones.as_str().into());
 }
 
 fn recordar_en(
@@ -592,7 +639,11 @@ fn recordar_en(
             espontanea,
             cuotas: st.cuotas.clone(),
             fecha: datos.fecha.filter(|f| *f != hoy),
+            multa_imss: datos.multa_imss,
+            multa_rcv: datos.multa_rcv,
+            observaciones: datos.observaciones.trim().to_string(),
         };
+        st.multas_guardadas.set((guardado.multa_imss, guardado.multa_rcv));
         match corp02_datos::guardar_revision(client, rev, &guardado) {
             Ok(escrito) => {
                 cambio_espontanea = cerrar_cambio_espontanea(
@@ -1092,6 +1143,7 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                     st.omitidos.clear();
                     st.trabajadores_auto = datos_db.trabajadores_auto;
                     st.espontanea_al_abrir.set(Some(datos_db.espontanea));
+                    st.multas_guardadas.set((datos_init.multa_imss, datos_init.multa_rcv));
                     st.base_omitida = datos_db.base_omitida;
                     st.sdi_nota = datos_db.sdi_nota;
                     st.prefijo_folio = datos_db.prefijo_folio;
@@ -1317,6 +1369,8 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 &datos,
                 &d.get_corp02_trabajadores(),
                 &d.get_corp02_fecha(),
+                &d.get_corp02_multa_imss(),
+                &d.get_corp02_multa_rcv(),
                 true,
             );
             if !errores.is_empty() {
@@ -1402,6 +1456,8 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 &datos,
                 &d.get_corp02_trabajadores(),
                 &d.get_corp02_fecha(),
+                &d.get_corp02_multa_imss(),
+                &d.get_corp02_multa_rcv(),
                 false,
             );
             if !errores.is_empty() {
@@ -1524,6 +1580,9 @@ mod tests {
         assert_eq!(d1.trabajadores, 4);
         assert!(d1.espontanea);
         assert_eq!(d1.fecha, Some(hoy));
+        assert_eq!(d1.multa_imss, Decimal::ZERO);
+        assert_eq!(d1.multa_rcv, Decimal::ZERO);
+        assert_eq!(d1.observaciones, "");
 
         let reg_g = Corp02RegistroGuardado {
             fiscal: Domicilio {
@@ -1553,6 +1612,9 @@ mod tests {
             espontanea: false,
             cuotas: Vec::new(),
             fecha: NaiveDate::from_ymd_opt(2026, 12, 5),
+            multa_imss: Decimal::from_str("850.50").unwrap(),
+            multa_rcv: Decimal::from_str("200.00").unwrap(),
+            observaciones: "Observación recordada".into(),
         };
         let d2 = armar_datos_iniciales(
             &meta,
@@ -1574,6 +1636,9 @@ mod tests {
         assert_eq!(d2.trabajadores, 7);
         assert!(!d2.espontanea);
         assert_eq!(d2.fecha, NaiveDate::from_ymd_opt(2026, 12, 5));
+        assert_eq!(d2.multa_imss, Decimal::from_str("850.50").unwrap());
+        assert_eq!(d2.multa_rcv, Decimal::from_str("200.00").unwrap());
+        assert_eq!(d2.observaciones, "Observación recordada");
 
         // Segunda computadora: sin JSON guardado, usa lo compartido (`false`).
         let d3 = armar_datos_iniciales(
@@ -1591,6 +1656,9 @@ mod tests {
             None,
         );
         assert!(!d3.espontanea);
+        assert_eq!(d3.multa_imss, Decimal::ZERO);
+        assert_eq!(d3.multa_rcv, Decimal::ZERO);
+        assert_eq!(d3.observaciones, "");
     }
 
     #[test]
@@ -1611,17 +1679,100 @@ mod tests {
     #[test]
     fn validar_detecta_faltantes_y_trabajadores_invalidos() {
         let vacio = DatosCorp02::default();
-        let e_xls = validar_campos(&vacio, "0", "", true);
+        let e_xls = validar_campos(&vacio, "0", "", "", "", true);
         assert!(e_xls.tiene("corp02_fiscal_calle"));
         assert!(e_xls.tiene("corp02_telefono"));
         assert!(e_xls.tiene("corp02_trabajadores"));
         assert!(e_xls.tiene("corp02_centro_calle"));
         assert!(e_xls.tiene("corp02_fecha"));
 
-        let e_doc = validar_campos(&vacio, "0", "mal", false);
+        let e_doc = validar_campos(&vacio, "0", "mal", "", "", false);
         assert!(e_doc.tiene("corp02_fiscal_calle"));
         assert!(e_doc.tiene("corp02_fecha"));
         assert!(!e_doc.tiene("corp02_centro_calle"));
+    }
+
+    #[test]
+    fn multa_se_parsea_y_formatea_sin_f64() {
+        assert_eq!(parsear_multa("").unwrap(), Decimal::ZERO);
+        assert_eq!(parsear_multa("   ").unwrap(), Decimal::ZERO);
+        assert_eq!(parsear_multa("$1,250.50").unwrap(), Decimal::from_str("1250.50").unwrap());
+        assert_eq!(parsear_multa("0").unwrap(), Decimal::ZERO);
+        assert_eq!(parsear_multa("$0.00").unwrap(), Decimal::ZERO);
+        assert!(parsear_multa(".").is_err());
+        assert!(parsear_multa("-10.00").is_err());
+        assert!(parsear_multa("abc").is_err());
+        assert!(parsear_multa("10.123").is_err());
+
+        assert_eq!(formatear_multa_ui(Decimal::ZERO), "");
+        assert_eq!(formatear_multa_ui(Decimal::from_str("1250.5").unwrap()), "1,250.50");
+    }
+
+    #[test]
+    fn validar_multas_y_observaciones_300_y_301() {
+        let ok_300 = DatosCorp02 {
+            observaciones: "ó".repeat(300),
+            ..Default::default()
+        };
+        let e_ok = validar_campos(&ok_300, "1", "01/12/2026", "1,250.50", "", true);
+        assert!(!e_ok.tiene("corp02_multa_imss"));
+        assert!(!e_ok.tiene("corp02_multa_rcv"));
+        assert!(!e_ok.tiene("corp02_observaciones"));
+
+        let mal_301 = DatosCorp02 {
+            observaciones: "ó".repeat(301),
+            ..Default::default()
+        };
+        let e_mal = validar_campos(&mal_301, "1", "01/12/2026", "-10.00", "abc", true);
+        assert!(e_mal.tiene("corp02_multa_imss"));
+        assert!(e_mal.tiene("corp02_multa_rcv"));
+        assert!(e_mal.tiene("corp02_observaciones"));
+        assert_eq!(mal_301.observaciones.chars().count(), 301);
+    }
+
+    #[test]
+    fn recordar_persiste_multa_y_observaciones_por_revision() {
+        let mut c = crate::db::local::pruebas::conectar();
+        let rev1 = Uuid::now_v7();
+        let rev2 = Uuid::now_v7();
+        let hoy = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let st1 = Corp02SessionState {
+            id_revision: Some(rev1),
+            ..Default::default()
+        };
+        let datos1 = DatosCorp02 {
+            multa_imss: Decimal::from_str("1200.00").unwrap(),
+            multa_rcv: Decimal::from_str("300.50").unwrap(),
+            observaciones: "  Nota revisión 1  ".into(),
+            ..Default::default()
+        };
+        recordar_en(&mut c, &st1, &datos1, hoy);
+
+        let guardada1 = corp02_datos::leer_revision(&mut c, rev1).unwrap().unwrap();
+        assert_eq!(guardada1.multa_imss, Decimal::from_str("1200.00").unwrap());
+        assert_eq!(guardada1.multa_rcv, Decimal::from_str("300.50").unwrap());
+        assert_eq!(guardada1.observaciones, "Nota revisión 1");
+
+        // Otra revisión no hereda nada de la anterior.
+        let guardada2 = corp02_datos::leer_revision(&mut c, rev2).unwrap();
+        assert!(guardada2.is_none());
+        let datos2 = armar_datos_iniciales(
+            &meta_demo(),
+            None,
+            "",
+            "",
+            "",
+            "",
+            "",
+            0,
+            hoy,
+            true,
+            None,
+            guardada2.as_ref(),
+        );
+        assert_eq!(datos2.multa_imss, Decimal::ZERO);
+        assert_eq!(datos2.multa_rcv, Decimal::ZERO);
+        assert_eq!(datos2.observaciones, "");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // Modal de «Cuotas y CORP-02»: paso 1 lee los PDF «RESUMEN DE DIFERENCIAS» del SUA
 // y compara la base por Guarderías contra el papel de trabajo; paso 2 captura los datos
 // del formato oficial CORP-02 y permite exportar el Excel y el escrito en Word.
-import { ScrollView, LineEdit, ComboBox, CheckBox } from "std-widgets.slint";
+import { ScrollView, LineEdit, ComboBox, CheckBox, TextEdit } from "std-widgets.slint";
 import { AppData, AppLogic, Corp02MesFila } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
@@ -917,6 +917,81 @@ export component Corp02Modal inherits ModalOverlay {
                                             height: 34px;
                                             text: AppData.corp02_centro_cp;
                                             edited(v) => { AppLogic.limpiar_error_campo("corp02_centro_cp"); AppData.corp02_centro_cp = v; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Multa y observaciones
+                        Rectangle {
+                            background: #f8fafc;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: #e2e8f0;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+
+                                Text {
+                                    text: "Multa y observaciones";
+                                    font-size: 12.5px;
+                                    font-weight: 800;
+                                    color: #0f172a;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    FormField {
+                                        horizontal-stretch: 1;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        cross-axis-self-alignment: start;
+                                        label: "Multa IMSS";
+                                        campo: "corp02_multa_imss";
+                                        ayuda: "Déjala vacía si no hay.";
+                                        LineEdit {
+                                            height: 34px;
+                                            placeholder-text: "Ej. 1,250.00";
+                                            text: AppData.corp02_multa_imss;
+                                            edited(v) => {
+                                                AppLogic.limpiar_error_campo("corp02_multa_imss");
+                                                AppData.corp02_multa_imss = v;
+                                            }
+                                        }
+                                    }
+                                    FormField {
+                                        horizontal-stretch: 1;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        cross-axis-self-alignment: start;
+                                        label: "Multa R.C.V.";
+                                        campo: "corp02_multa_rcv";
+                                        ayuda: "Déjala vacía si no hay.";
+                                        LineEdit {
+                                            height: 34px;
+                                            placeholder-text: "Ej. 500.00";
+                                            text: AppData.corp02_multa_rcv;
+                                            edited(v) => {
+                                                AppLogic.limpiar_error_campo("corp02_multa_rcv");
+                                                AppData.corp02_multa_rcv = v;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                FormField {
+                                    label: "Observaciones";
+                                    campo: "corp02_observaciones";
+                                    ayuda: "Opcional, máximo 300 caracteres. Se imprime en el recuadro del formato CORP-02.";
+                                    TextEdit {
+                                        height: 70px;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                        text <=> AppData.corp02_observaciones;
+                                        changed text => {
+                                            AppLogic.limpiar_error_campo("corp02_observaciones");
                                         }
                                     }
                                 }

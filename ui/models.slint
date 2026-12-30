@@ -106,6 +106,17 @@ export struct MovimientoSinPersona {
 }
 
 // Fila del modal «Documentos» (de la revisión o del cliente).
+// Renglón de la lista de control del expediente (o encabezado de etapa si `encabezado`).
+export struct ItemControlUi {
+    id: string,
+    encabezado: bool,
+    nombre: string,
+    nota: string,
+    archivo: string,   // documento encontrado, si lo hay
+    estado: int,       // 0 = Pendiente, 1 = Listo, 2 = No se tiene, 3 = No aplica
+    automatico: bool,  // Listo porque se encontró el archivo, sin marca de la persona
+}
+
 export struct DocumentoUi {
     clave: string,
     nombre: string,
@@ -2004,6 +2015,9 @@ export global AppData {
     in-out property <string> corp02_centro_cp: "";
     in-out property <string> corp02_lugar: "";
     in-out property <string> corp02_fecha: "";
+    in-out property <string> corp02_multa_imss: "";
+    in-out property <string> corp02_multa_rcv: "";
+    in-out property <string> corp02_observaciones: "";
     in-out property <bool> corp02_tiene_membrete: false;
     in-out property <bool> corp02_usar_membrete: true;
 
@@ -2012,6 +2026,7 @@ export global AppData {
     in-out property <int> corp01_paso: 0;
     in-out property <string> corp01_subtitulo: "";
     in-out property <[string]> corp01_avisos: [];
+    in-out property <bool> corp01_sin_fiscalizacion: false; // el patrón confirmó que no hay fiscalización previa
     in-out property <[string]> corp01_ajustados: [];
     in-out property <bool> corp01_preview_cargando: false;
     in-out property <string> corp01_preview_error: "";
@@ -2085,7 +2100,7 @@ export global AppData {
     // Modal «Documentos» (por revisión y por cliente)
     in-out property <bool> doc_mostrar: false;
     in-out property <string> doc_subtitulo: "";
-    in-out property <int> doc_tab: 0; // 0 = De la revisión, 1 = Del cliente
+    in-out property <int> doc_tab: 0; // 0 = De la revisión, 1 = Del cliente, 2 = Lista de control
     in-out property <bool> doc_solo_lectura: false;
     in-out property <string> doc_dueno_nombre: "";
     in-out property <bool> doc_cargando: false;
@@ -2104,6 +2119,8 @@ export global AppData {
     in-out property <int> doc_cambiar_tipo_idx: 0;
     in-out property <bool> doc_confirmar_grande_visible: false;
     in-out property <string> doc_confirmar_grande_texto: "";
+    in-out property <[ItemControlUi]> doc_control_lista: [];
+    in-out property <string> doc_control_resumen: "";
 
     // Modal «Movimientos ASC/DESC» (modificaciones de salario tipo 07)
     in-out property <bool> mov_mostrar: false;
@@ -2762,6 +2779,8 @@ callback recargar_cedulas_view();
     callback documentos_confirmar_quitar(string);
     callback documentos_cancelar_quitar();
     callback documentos_limpiar_resultados();
+    callback documentos_control_marcar(string, int); // id del documento, estado elegido
+    callback documentos_armar_expediente();
 
     // Callbacks del modal «Movimientos ASC/DESC»
     callback movimientos_abrir();

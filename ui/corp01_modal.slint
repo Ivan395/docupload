@@ -506,12 +506,16 @@ export component Corp01Modal inherits ModalOverlay {
                                             clicked => {
                                                 AppData.corp01_espontanea = true;
                                                 AppLogic.limpiar_error_campo("corp01_fecha_oficio");
+                                                AppLogic.corp01_refrescar_avisos();
                                             }
                                         }
                                         PasoBoton {
                                             texto: "Por invitación";
                                             activo: !AppData.corp01_espontanea;
-                                            clicked => { AppData.corp01_espontanea = false; }
+                                            clicked => {
+                                                AppData.corp01_espontanea = false;
+                                                AppLogic.corp01_refrescar_avisos();
+                                            }
                                         }
                                     }
                                 }
@@ -524,7 +528,10 @@ export component Corp01Modal inherits ModalOverlay {
                                     required: true;
                                     DatePickerField {
                                         date-val <=> AppData.corp01_fecha_oficio;
-                                        changed date-val => { AppLogic.limpiar_error_campo("corp01_fecha_oficio"); }
+                                        changed date-val => {
+                                            AppLogic.limpiar_error_campo("corp01_fecha_oficio");
+                                            AppLogic.corp01_refrescar_avisos();
+                                        }
                                         placeholder-text: "DD/MM/YYYY";
                                         enabled: true;
                                     }
@@ -543,6 +550,12 @@ export component Corp01Modal inherits ModalOverlay {
                                         edited(v) => { AppLogic.limpiar_error_campo("corp01_trabajadores"); AppData.corp01_trabajadores = v; }
                                     }
                                 }
+                            }
+
+                            CheckBox {
+                                text: "El patrón confirmó que no hay fiscalización previa por este periodo";
+                                checked <=> AppData.corp01_sin_fiscalizacion;
+                                toggled => { AppLogic.corp01_refrescar_avisos(); }
                             }
 
                             HorizontalLayout {
@@ -573,6 +586,7 @@ export component Corp01Modal inherits ModalOverlay {
                                         changed date-val => {
                                             AppLogic.limpiar_error_campo("corp01_fecha");
                                             AppLogic.limpiar_error_campo("corp01_fecha_oficio");
+                                            AppLogic.corp01_refrescar_avisos();
                                         }
                                         placeholder-text: "DD/MM/YYYY";
                                         enabled: true;
