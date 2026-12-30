@@ -1362,6 +1362,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 Rectangle {
                                     width: 34px;
                                     height: 34px;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 17px;
                                     background: warning_touch.has-hover ? #fde68a : #fef3c7;
                                     border-width: 1px;
@@ -1384,22 +1385,29 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 VerticalLayout {
                                     spacing: 3px;
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
 
                                     HorizontalLayout {
                                         spacing: 8px;
+                                        alignment: start;
                                         cross-axis-alignment: center;
 
                                         Text {
+                                            horizontal-stretch: 0;
+                                            min-width: 0px;
                                             text: "Inconsistencia de Cédulas vs Periodos de Obra";
                                             font-size: 13.5px;
                                             font-weight: 800;
                                             color: #92400e;
                                             vertical-alignment: center;
+                                            overflow: elide;
                                         }
 
                                         // Pill badge con contador
                                         Rectangle {
                                             height: 20px;
+                                            horizontal-stretch: 0;
+                                            cross-axis-self-alignment: center;
                                             border-radius: 10px;
                                             background: #fed7aa;
                                             border-width: 1px;
@@ -1433,6 +1441,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 // Botón / Indicador de Despliegue interactivo
                                 Rectangle {
                                     height: 30px;
+                                    horizontal-stretch: 0;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 6px;
                                     background: warning_touch.has-hover ? #fde68a : #fef3c7;
                                     border-width: 1px;

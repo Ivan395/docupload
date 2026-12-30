@@ -150,10 +150,12 @@ pub fn sincronizar_ahora() -> Result<String, String> {
             log::info!("{texto}");
             recalcular_reportes_pendientes();
             crate::analista_view_logic::refrescar_analista_del_equipo();
-            if res.base_creada {
+            let unida = crate::db::client::salio_de_modo_local();
+            let llenada = res.base_creada || unida;
+            if llenada {
                 notificar_observadores_base_llenada();
             }
-            if res.sync.bajados > 0 || res.base_creada {
+            if res.sync.bajados > 0 || llenada {
                 notificar_observadores_remotos();
             }
             Ok(texto)
@@ -200,11 +202,15 @@ pub fn sincronizar_permisos_rapido() -> Result<String, String> {
     let inicio = Instant::now();
     match sincronizar_bd_rapida_con_espera() {
         Ok(Some(res)) => {
+            let unida = crate::db::client::salio_de_modo_local();
             let texto = format!("Sincronización rápida BD: {} ({:.2} s).", res.texto(), inicio.elapsed().as_secs_f64());
             log::info!("{texto}");
-            if res.bajados > 0 {
+            if res.bajados > 0 || unida {
                 recalcular_reportes_pendientes();
                 crate::analista_view_logic::refrescar_analista_del_equipo();
+                if unida {
+                    notificar_observadores_base_llenada();
+                }
                 notificar_observadores_remotos();
             }
             Ok(texto)
