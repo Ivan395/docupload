@@ -25,8 +25,37 @@ pub struct AlertaInfo {
     pub leida: bool,
 }
 
+/// Campos internos que no aportan información al usuario.
+const CAMPOS_TECNICOS: &[&str] = &["id", "created_at", "inserted_at", "updated_at"];
+
+/// Condición SQL (alias `a`) que excluye ruido técnico: fusiones de la tabla `analistas` y
+/// conflictos donde `campos` tiene al menos un elemento y todos son técnicos. Un `detalle` nulo o
+/// inválido no se excluye. Usa `CASE` anidados porque SQLite no garantiza el orden de un `AND`.
+const FILTRO_ALERTAS_VISIBLES: &str = "CASE \
+    WHEN json_valid(a.detalle) = 1 THEN \
+        CASE \
+            WHEN a.tipo = 'FUSION_AUTOMATICA' THEN \
+                CASE WHEN json_extract(a.detalle, '$.tabla') = 'analistas' THEN 0 ELSE 1 END \
+            WHEN a.tipo = 'CONFLICTO_CAMPO' THEN \
+                CASE WHEN json_type(a.detalle, '$.campos') = 'array' THEN \
+                    CASE WHEN json_array_length(a.detalle, '$.campos') > 0 THEN \
+                        CASE WHEN NOT EXISTS ( \
+                            SELECT 1 FROM json_each(a.detalle, '$.campos') AS je \
+                             WHERE COALESCE( \
+                                 CASE WHEN je.type = 'object' THEN json_extract(je.value, '$.campo') END, \
+                                 '' \
+                             ) NOT IN ('id', 'created_at', 'inserted_at', 'updated_at') \
+                        ) THEN 0 ELSE 1 END \
+                    ELSE 1 END \
+                ELSE 1 END \
+            ELSE 1 \
+        END \
+    ELSE 1 \
+END = 1";
+
 /// Convierte el JSON de `detalle` a texto: una línea de contexto (si hay) y una línea por campo
-/// ("• campo: antes → después"). `None` si el JSON es inválido o no tiene nada útil.
+/// no técnico ("• campo: antes → después", o "• campo: tu valor X; quedó Y" en conflictos).
+/// `None` si el JSON es inválido o no tiene nada útil.
 pub fn texto_detalle(json: &str) -> Option<String> {
     let v: Value = serde_json::from_str(json).ok()?;
     let objeto = v.as_object()?;
@@ -40,6 +69,19 @@ pub fn texto_detalle(json: &str) -> Option<String> {
     if let Some(campos) = objeto.get("campos").and_then(Value::as_array) {
         for campo in campos {
             let nombre = campo.get("campo").and_then(Value::as_str).unwrap_or("campo");
+            if CAMPOS_TECNICOS.contains(&nombre) {
+                continue;
+            }
+            let tuyo = campo.get("tuyo");
+            let vigente = campo.get("vigente");
+            if tuyo.is_some() || vigente.is_some() {
+                lineas.push(format!(
+                    "• {nombre}: tu valor {}; quedó {}",
+                    texto_valor(tuyo),
+                    texto_valor(vigente)
+                ));
+                continue;
+            }
             let antes = texto_valor(campo.get("antes"));
             let despues = texto_valor(campo.get("despues"));
             let perdio = campo.get("perdio").and_then(Value::as_bool).unwrap_or(false);
@@ -75,12 +117,12 @@ pub fn listar<C: GenericClient>(
     solo_no_leidas: bool,
     id_revision: Option<Uuid>,
 ) -> Result<Vec<AlertaInfo>, String> {
-    let mut sql = String::from(
+    let mut sql = format!(
         "SELECT a.id, a.tipo, a.resumen, a.detalle, au.nombre, rev.nombre, a.id_revision, a.inserted_at, a.leida \
            FROM alertas a \
            LEFT JOIN analistas au ON au.id = a.id_analista_autor \
            LEFT JOIN revisiones rev ON rev.id = a.id_revision \
-          WHERE a.id_analista_destino = $1",
+          WHERE a.id_analista_destino = $1 AND ({FILTRO_ALERTAS_VISIBLES})"
     );
     if solo_no_leidas {
         sql.push_str(" AND a.leida = 0");
@@ -116,11 +158,12 @@ pub fn listar<C: GenericClient>(
 
 /// Número de alertas no leídas del analista.
 pub fn contar_no_leidas<C: GenericClient>(c: &mut C, analista: Uuid) -> Result<i64, String> {
+    let sql = format!(
+        "SELECT COUNT(*) FROM alertas a \
+          WHERE a.id_analista_destino = $1 AND a.leida = 0 AND ({FILTRO_ALERTAS_VISIBLES})"
+    );
     let fila = c
-        .query_one(
-            "SELECT COUNT(*) FROM alertas WHERE id_analista_destino = $1 AND leida = 0",
-            &[&analista],
-        )
+        .query_one(sql.as_str(), &[&analista])
         .map_err(|e| format!("contar alertas: {}", format_pg_error(&e)))?;
     Ok(fila.get(0))
 }
@@ -257,5 +300,121 @@ mod tests {
         assert_eq!(marcar_todas_leidas(&mut *c, a, None).unwrap(), 1);
         assert_eq!(contar_no_leidas(&mut *c, a).unwrap(), 0);
         assert_eq!(contar_no_leidas(&mut *c, b).unwrap(), 1, "las de B no cambian");
+    }
+
+    #[test]
+    fn texto_detalle_conflictos_y_campos_tecnicos() {
+        let conflicto = r#"{"tabla":"registros_obras","id":"x",
+            "campos":[{"campo":"dias","tuyo":30,"vigente":31,"perdio":true}]}"#;
+        assert_eq!(
+            texto_detalle(conflicto).as_deref(),
+            Some("• dias: tu valor 30; quedó 31")
+        );
+
+        let vigente_nulo = r#"{"tabla":"registros_obras","id":"x",
+            "campos":[{"campo":"nota","tuyo":"texto","vigente":null,"perdio":true}]}"#;
+        assert_eq!(
+            texto_detalle(vigente_nulo).as_deref(),
+            Some("• nota: tu valor texto; quedó (vacío)")
+        );
+
+        let solo_tecnicos = r#"{"tabla":"registros_obras","id":"x",
+            "campos":[{"campo":"id","tuyo":"1","vigente":"2","perdio":true},
+                      {"campo":"created_at","antes":"2025-01-01","despues":"2025-01-02"},
+                      {"campo":"inserted_at","tuyo":"2025-01-01","vigente":"2025-01-02","perdio":true},
+                      {"campo":"updated_at","antes":"2025-01-01","despues":"2025-01-02"}]}"#;
+        assert_eq!(texto_detalle(solo_tecnicos), None);
+
+        let mezcla = r#"{"tabla":"registros_obras","id":"x",
+            "campos":[{"campo":"created_at","tuyo":"2025-01-01","vigente":"2025-01-02","perdio":true},
+                      {"campo":"updated_at","tuyo":"2025-01-01","vigente":"2025-01-03","perdio":true},
+                      {"campo":"dias","tuyo":30,"vigente":31,"perdio":true}]}"#;
+        assert_eq!(
+            texto_detalle(mezcla).as_deref(),
+            Some("• dias: tu valor 30; quedó 31")
+        );
+    }
+
+    #[test]
+    fn listar_y_contar_filtran_ruido_tecnico() {
+        let mut c = conectar();
+        let a = analista(&mut c, "ANALISTA PRUEBA");
+
+        let insertar = |c: &mut crate::db::local::Client, tipo: &str, resumen: &str, detalle: &str| -> Uuid {
+            c.query_one(
+                "INSERT INTO alertas (tipo, id_analista_destino, resumen, detalle) \
+                 VALUES ($1, $2, $3, $4) RETURNING id",
+                &[&tipo, &a, &resumen, &detalle],
+            )
+            .unwrap()
+            .get(0)
+        };
+
+        let fusion_analistas = insertar(
+            &mut c,
+            "FUSION_AUTOMATICA",
+            "Fusión analistas",
+            r#"{"tabla":"analistas","campos":[{"campo":"nombre","antes":"A","despues":"B"}]}"#,
+        );
+        let fusion_clientes = insertar(
+            &mut c,
+            "FUSION_AUTOMATICA",
+            "Fusión clientes",
+            r#"{"tabla":"clientes","campos":[{"campo":"nombre","antes":"X","despues":"Y"}]}"#,
+        );
+        let conflicto_solo_tecnico = insertar(
+            &mut c,
+            "CONFLICTO_CAMPO",
+            "Conflicto solo técnico",
+            r#"{"tabla":"registros_obras","campos":[{"campo":"created_at","tuyo":"2025-01-01","vigente":"2025-01-02","perdio":true}]}"#,
+        );
+        let conflicto_mixto = insertar(
+            &mut c,
+            "CONFLICTO_CAMPO",
+            "Conflicto mixto",
+            r#"{"tabla":"registros_obras","campos":[{"campo":"created_at","tuyo":"2025-01-01","vigente":"2025-01-02","perdio":true},{"campo":"dias","tuyo":30,"vigente":31,"perdio":true}]}"#,
+        );
+        let detalle_nulo: Uuid = c
+            .query_one(
+                "INSERT INTO alertas (tipo, id_analista_destino, resumen) \
+                 VALUES ('CONFLICTO_CAMPO', $1, 'Sin detalle') RETURNING id",
+                &[&a],
+            )
+            .unwrap()
+            .get(0);
+        let detalle_raro = insertar(
+            &mut c,
+            "CONFLICTO_CAMPO",
+            "Detalle con otra forma",
+            r#"{"tabla":"registros_obras","campos":"forma inesperada"}"#,
+        );
+        let cambio_ajeno = insertar(
+            &mut c,
+            "CAMBIO_AJENO",
+            "Cambio ajeno",
+            r#"{"tabla":"analistas","campos":[{"campo":"created_at","antes":"1","despues":"2"}]}"#,
+        );
+
+        let visibles = listar(&mut *c, a, false, None).unwrap();
+        let solo_no_leidas = listar(&mut *c, a, true, None).unwrap();
+        let total_no_leidas = contar_no_leidas(&mut *c, a).unwrap();
+
+        assert_eq!(visibles.len(), 5);
+        assert_eq!(solo_no_leidas.len(), 5);
+        assert_eq!(total_no_leidas, visibles.len() as i64);
+
+        let ids: Vec<Uuid> = visibles.iter().map(|al| al.id).collect();
+        assert!(!ids.contains(&fusion_analistas), "fusión de analistas debe ocultarse");
+        assert!(!ids.contains(&conflicto_solo_tecnico), "conflicto solo created_at debe ocultarse");
+        assert!(ids.contains(&fusion_clientes), "fusión de clientes debe mostrarse");
+        assert!(ids.contains(&conflicto_mixto), "conflicto con campo real debe mostrarse");
+        assert!(ids.contains(&detalle_nulo), "detalle NULL debe mostrarse");
+        assert!(ids.contains(&detalle_raro), "detalle con otra forma debe mostrarse");
+        assert!(ids.contains(&cambio_ajeno), "CAMBIO_AJENO debe mostrarse");
+
+        let mixto = visibles.iter().find(|al| al.id == conflicto_mixto).unwrap();
+        assert_eq!(mixto.detalle.as_deref(), Some("• dias: tu valor 30; quedó 31"));
+        assert!(visibles.iter().find(|al| al.id == detalle_nulo).unwrap().detalle.is_none());
+        assert!(visibles.iter().find(|al| al.id == detalle_raro).unwrap().detalle.is_none());
     }
 }

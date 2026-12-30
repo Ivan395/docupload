@@ -308,6 +308,34 @@ fn refrescar_datos_ui(ui: &MainWindow, pool: &Arc<DbPool>) {
     }
 }
 
+/// Modelo nuevo con `nuevas`, o `None` si `actual` ya tiene esas mismas filas en el mismo orden: republicar lo mismo
+/// redibuja la lista y puede mover su desplazamiento.
+fn publicar_si_cambio<T: Clone + PartialEq + 'static>(actual: ModelRc<T>, nuevas: Vec<T>) -> Option<ModelRc<T>> {
+    if actual.row_count() == nuevas.len() && actual.iter().eq(nuevas.iter().cloned()) {
+        return None;
+    }
+    Some(ModelRc::new(VecModel::from(nuevas)))
+}
+
+/// Vuelve a leer la lista abierta cuando llegan cambios de otro equipo. No toca selecciones ni filtros, y deja fuera
+/// las vistas con edición o refresco propios (cédulas, liquidaciones, nóminas, carga y permisos).
+fn refrescar_vista_abierta(ui: &MainWindow, pool: &Arc<DbPool>) {
+    update_global_stats(ui, pool);
+    let app_data = ui.global::<AppData>();
+    let cliente = app_data.get_selected_cliente_id();
+    let rp = app_data.get_selected_rp_id();
+    let revision = app_data.get_selected_revision_id();
+    match app_data.get_current_view() {
+        1 => load_clientes_ui(ui, pool),
+        2 if !cliente.is_empty() => load_registros_patronales_ui(ui, pool, &cliente),
+        3 if !rp.is_empty() => load_revisiones_ui(ui, pool, &rp),
+        4 if !revision.is_empty() => load_obras_ui(ui, pool, &revision),
+        5 if !cliente.is_empty() => load_empleados_ui(ui, pool, &cliente),
+        8 => load_calendar_ui(ui, pool, None, None, None),
+        _ => {}
+    }
+}
+
 /// Abre la base local en un hilo de trabajo (la prepara si falta) y actualiza la interfaz al terminar.
 fn abrir_base_en_segundo_plano(ui_weak: slint::Weak<MainWindow>, inhabiles: Arc<RwLock<HashSet<chrono::NaiveDate>>>) {
     if ABRIENDO_BASE.swap(true, Ordering::SeqCst) {
@@ -852,7 +880,9 @@ fn load_clientes_ui(ui: &MainWindow, pool: &DbPool) {
         })
         .collect();
 
-    app_data.set_clientes_list(ModelRc::new(VecModel::from(filtered)));
+    if let Some(lista) = publicar_si_cambio(app_data.get_clientes_list(), filtered) {
+        app_data.set_clientes_list(lista);
+    }
 }
 
 fn load_registros_patronales_ui(ui: &MainWindow, pool: &DbPool, client_id: &str) {
@@ -917,7 +947,9 @@ fn load_registros_patronales_ui(ui: &MainWindow, pool: &DbPool, client_id: &str)
         })
         .collect();
 
-    app_data.set_registros_patronales_list(ModelRc::new(VecModel::from(models)));
+    if let Some(lista) = publicar_si_cambio(app_data.get_registros_patronales_list(), models) {
+        app_data.set_registros_patronales_list(lista);
+    }
 }
 
 fn load_empleados_ui(ui: &MainWindow, pool: &DbPool, client_id: &str) {
@@ -998,7 +1030,9 @@ fn load_empleados_ui(ui: &MainWindow, pool: &DbPool, client_id: &str) {
         })
         .collect();
 
-    app_data.set_empleados_list(ModelRc::new(VecModel::from(models)));
+    if let Some(lista) = publicar_si_cambio(app_data.get_empleados_list(), models) {
+        app_data.set_empleados_list(lista);
+    }
 }
 
 fn sort_revisiones_vec(list: &mut [RevisionData], field: &str, asc: bool) {
@@ -1234,7 +1268,9 @@ fn load_revisiones_ui(ui: &MainWindow, pool: &DbPool, rp_id: &str) {
     let sort_asc = app_data.get_revisiones_sort_asc();
     sort_revisiones_vec(&mut filtered, &sort_field, sort_asc);
 
-    app_data.set_revisiones_list(ModelRc::new(VecModel::from(filtered)));
+    if let Some(lista) = publicar_si_cambio(app_data.get_revisiones_list(), filtered) {
+        app_data.set_revisiones_list(lista);
+    }
 }
 
 /// Recalcula si la revisión seleccionada (su registro patronal) ya tiene cédulas/liquidaciones, nóminas,
@@ -1357,7 +1393,9 @@ fn load_obras_ui(ui: &MainWindow, pool: &DbPool, revision_id: &str) {
         })
         .collect();
 
-    app_data.set_obras_list(ModelRc::new(VecModel::from(filtered)));
+    if let Some(lista) = publicar_si_cambio(app_data.get_obras_list(), filtered) {
+        app_data.set_obras_list(lista);
+    }
 }
 
 const OPCION_SIN_CONCEPTO: &str = "-- Seleccionar Concepto Diferencia --";
@@ -4552,6 +4590,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let ui_weak_ui = ui_weak_base.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_weak_ui.upgrade() else { return };
+                let diag = crate::db::diagnose_postgres();
+                let app_data = ui.global::<AppData>();
+                aplicar_estado_bd(&app_data, &diag);
                 let Some(pool) = crate::db::get_global_pool() else { return };
                 let selected_cid = ui.global::<AppData>().get_selected_cliente_id().to_string();
                 let cliente_desaparecido = !selected_cid.trim().is_empty() && match Uuid::parse_str(selected_cid.trim()) {
@@ -4576,6 +4617,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 refrescar_datos_ui(&ui, &pool);
                 show_toast_message(&ui, "Los datos del servidor ya están en este equipo.");
+            });
+        }));
+    }
+    {
+        let ui_weak_remoto = main_window.as_weak();
+        crate::sync_local::registrar_observador_remoto(Box::new(move || {
+            let ui_weak = ui_weak_remoto.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let (Some(ui), Some(pool)) = (ui_weak.upgrade(), crate::db::get_global_pool()) else { return };
+                refrescar_vista_abierta(&ui, &pool);
             });
         }));
     }
@@ -9926,5 +9977,24 @@ mod tests_revision_en_termino {
         let est_sin_limite = estado_entrega_revision(None, lim_ninguno, None, hoy);
         assert!(!est_sin_limite.es_vencida());
         assert!(revision_en_termino(false, est_sin_limite.es_vencida()));
+    }
+}
+
+#[cfg(test)]
+mod tests_publicar_si_cambio {
+    use super::*;
+
+    fn modelo(filas: &[i32]) -> ModelRc<i32> {
+        ModelRc::new(VecModel::from(filas.to_vec()))
+    }
+
+    #[test]
+    fn solo_republica_cuando_las_filas_cambian() {
+        assert!(publicar_si_cambio(modelo(&[1, 2, 3]), vec![1, 2, 3]).is_none());
+        assert!(publicar_si_cambio(modelo(&[]), Vec::<i32>::new()).is_none());
+        for nuevas in [vec![1, 9, 3], vec![3, 2, 1], vec![1, 2], vec![1, 2, 3, 4], vec![]] {
+            let lista = publicar_si_cambio(modelo(&[1, 2, 3]), nuevas.clone()).expect("cambió");
+            assert_eq!(lista.iter().collect::<Vec<_>>(), nuevas);
+        }
     }
 }

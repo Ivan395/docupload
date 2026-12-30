@@ -19,6 +19,10 @@ static GLOBAL_POOL: std::sync::LazyLock<Arc<DbPool>> = std::sync::LazyLock::new(
 /// Último valor de `hidratacion == "LOCAL"` leído con éxito (lo usa [`base_en_modo_local`] si el pool está ocupado).
 static MODO_LOCAL: AtomicBool = AtomicBool::new(false);
 
+/// Recuerda si alguna lectura real vio la base en modo local (`hidratacion == "LOCAL"`), sin apagarse nunca al
+/// volver a leer; solo [`salio_de_modo_local`] la consume al detectar la transición.
+static VISTA_EN_MODO_LOCAL: AtomicBool = AtomicBool::new(false);
+
 /// Bóveda cifrada del perfil (sección 8) con la llave de datos con que se abrió la base.
 pub struct BovedaApp {
     pub boveda: docu_local::boveda::Boveda,
@@ -188,6 +192,28 @@ pub fn base_en_modo_local() -> bool {
     leer_modo_local(&mut c)
 }
 
+/// Devuelve `true` una sola vez cuando `vista` estaba encendida y ya no sigue en modo local.
+/// Si `sigue_local` es verdadero no toca `vista`.
+fn consumir_salida(vista: &AtomicBool, sigue_local: bool) -> bool {
+    if sigue_local {
+        return false;
+    }
+    vista.swap(false, Ordering::SeqCst)
+}
+
+/// ¿La base abierta salió de modo local (ya sea porque la unió esta app o porque lo hizo otro proceso)?
+///
+/// Devuelve `true` una sola vez tras haberla visto realmente en modo local. Si el pool no está abierto devuelve
+/// `false`. Si todas las conexiones están ocupadas, [`base_en_modo_local`] conserva el último valor conocido y la
+/// transición se volverá a comprobar en el siguiente ciclo.
+pub fn salio_de_modo_local() -> bool {
+    if !GLOBAL_POOL.esta_abierta() {
+        return false;
+    }
+    let sigue_local = base_en_modo_local();
+    consumir_salida(&VISTA_EN_MODO_LOCAL, sigue_local)
+}
+
 /// Lee el modo de la base con `c` y lo guarda como último valor conocido.
 fn leer_modo_local(c: &mut PooledClient) -> bool {
     let leido = c
@@ -198,9 +224,13 @@ fn leer_modo_local(c: &mut PooledClient) -> bool {
         Some(valor) => {
             let modo = valor == "LOCAL";
             MODO_LOCAL.store(modo, Ordering::SeqCst);
+            if modo {
+                VISTA_EN_MODO_LOCAL.store(true, Ordering::SeqCst);
+            }
             modo
         }
-        None => false,
+        // Una lectura fallida no dice nada del modo: vale el último conocido.
+        None => MODO_LOCAL.load(Ordering::SeqCst),
     }
 }
 
@@ -370,5 +400,33 @@ mod pruebas {
             *g = Some(Arc::new(BovedaApp { boveda, dek, rutas: r }));
         }
         Ok(pool)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consumir_salida_con_vista_apagada() {
+        let vista = AtomicBool::new(false);
+        assert!(!consumir_salida(&vista, false));
+        assert!(!consumir_salida(&vista, true));
+        assert!(!vista.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn consumir_salida_con_vista_encendida_y_aun_local() {
+        let vista = AtomicBool::new(true);
+        assert!(!consumir_salida(&vista, true));
+        assert!(vista.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn consumir_salida_con_vista_encendida_y_ya_unida() {
+        let vista = AtomicBool::new(true);
+        assert!(consumir_salida(&vista, false));
+        assert!(!vista.load(Ordering::SeqCst));
+        assert!(!consumir_salida(&vista, false));
     }
 }
