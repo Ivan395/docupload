@@ -663,14 +663,16 @@ export component CedulaCuotasView inherits Rectangle {
 
                     // Cuadro de Carga / Drag & Drop
                     Rectangle {
-                        height: 140px;
+                        height: Math.max(140px, cuadro_carga.preferred-height);
                         background: #f8fafc;
                         border-radius: 10px;
                         border-width: 1px;
                         border-color: #cbd5e1;
 
-                        VerticalLayout {
+                        cuadro_carga := VerticalLayout {
                             alignment: center;
+                            padding-top: 16px;
+                            padding-bottom: 16px;
                             spacing: 10px;
 
                             Text {

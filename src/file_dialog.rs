@@ -12,6 +12,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg_attr(not(any(target_os = "windows", test)), allow(unused_imports))]
+use std::time::{Duration, Instant};
 
 use crate::paths::strip_windows_verbatim_prefix;
 
@@ -76,6 +78,117 @@ fn formatear_patron_filtro(extensiones: &[String]) -> String {
         "*.*".to_string()
     } else {
         partes.join(";")
+    }
+}
+
+/// Tiempo máximo que se espera la comprobación de la carpeta «Red» antes de abrir el selector clásico.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+const LIMITE_ESPERA_RED: Duration = Duration::from_millis(1500);
+
+/// Estado global del vigilante que comprueba si la carpeta «Red» de Windows responde.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EstadoRed {
+    SinMedir,
+    Midiendo { inicio: Instant },
+    Respondio,
+}
+
+/// Decisión sobre qué selector abrir según el estado de la sonda de «Red».
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecisionSelector {
+    /// La carpeta «Red» respondió: usar el selector moderno (`IFileOpenDialog`).
+    Moderno,
+    /// Aún no ha terminado (o no ha iniciado): esperar hasta `Duration` antes de decidir.
+    Esperar(Duration),
+    /// Se agotó el plazo sin respuesta: usar el selector clásico de Windows.
+    Clasico,
+}
+
+/// Función pura que decide qué selector abrir a partir del estado de la sonda y el instante actual.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn decidir_selector(estado: EstadoRed, ahora: Instant, limite: Duration) -> DecisionSelector {
+    match estado {
+        EstadoRed::Respondio => DecisionSelector::Moderno,
+        EstadoRed::SinMedir => DecisionSelector::Esperar(limite),
+        EstadoRed::Midiendo { inicio } => {
+            let transcurrido = ahora.saturating_duration_since(inicio);
+            if transcurrido >= limite {
+                DecisionSelector::Clasico
+            } else {
+                DecisionSelector::Esperar(limite - transcurrido)
+            }
+        }
+    }
+}
+
+/// Construye la cadena UTF-16 de filtros para `OPENFILENAMEW::lpstrFilter`:
+/// pares `Nombre\0*.ext1;*.ext2\0` terminados por un NUL adicional.
+/// Si `filtros` está vacío, devuelve un vector vacío.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn construir_cadena_filtros_ofn(filtros: &[(String, Vec<String>)]) -> Vec<u16> {
+    if filtros.is_empty() {
+        return Vec::new();
+    }
+    let mut salida = Vec::new();
+    for (nombre, exts) in filtros {
+        let patron = formatear_patron_filtro(exts);
+        salida.extend(nombre.replace('\0', " ").encode_utf16());
+        salida.push(0);
+        salida.extend(patron.encode_utf16());
+        salida.push(0);
+    }
+    salida.push(0);
+    salida
+}
+
+/// Une carpeta y nombre de archivo respetando el separador de Windows (o `/` si aplica),
+/// evitando duplicar la barra final y quitando el prefijo verbatim `\\?\`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn unir_ruta_ofn(carpeta: &str, nombre: &str) -> PathBuf {
+    let separador = if carpeta.contains('\\') || !carpeta.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    let combinada = if carpeta.ends_with('\\') || carpeta.ends_with('/') {
+        format!("{carpeta}{nombre}")
+    } else {
+        format!("{carpeta}{separador}{nombre}")
+    };
+    strip_windows_verbatim_prefix(Path::new(&combinada))
+}
+
+/// Lee el búfer UTF-16 devuelto por `GetOpenFileNameW` / `GetSaveFileNameW`:
+/// - Una ruta completa terminada en NUL (o doble NUL) -> `vec![ruta]`.
+/// - Selección múltiple (`carpeta\0archivo1\0archivo2\0\0`) -> `vec![carpeta\archivo1, ...]`.
+/// En ambos casos quita el prefijo verbatim `\\?\`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn leer_buffer_ofn(buffer: &[u16]) -> Vec<PathBuf> {
+    let mut partes = Vec::new();
+    let mut inicio = 0usize;
+    while inicio < buffer.len() {
+        let Some(rel_fin) = buffer[inicio..].iter().position(|&c| c == 0) else {
+            break;
+        };
+        if rel_fin == 0 {
+            break;
+        }
+        partes.push(String::from_utf16_lossy(&buffer[inicio..inicio + rel_fin]));
+        inicio += rel_fin + 1;
+    }
+
+    match partes.len() {
+        0 => Vec::new(),
+        1 => vec![strip_windows_verbatim_prefix(Path::new(&partes[0]))],
+        _ => {
+            let carpeta = &partes[0];
+            partes[1..]
+                .iter()
+                .map(|nombre| unir_ruta_ofn(carpeta, nombre))
+                .collect()
+        }
     }
 }
 
@@ -636,6 +749,108 @@ pub fn pick_file(titulo: &str, filtros: &[FiltroArchivo<'_>]) -> DialogResult<Pa
     res
 }
 
+/// Reemplaza por `-` los caracteres que Windows no admite en un nombre de archivo
+/// (`\`, `/`, `:`, `*`, `?`, `"`, `<`, `>`, `|`), para evitar `FNERR_INVALIDFILENAME`
+/// en `GetSaveFileNameW`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn sanear_nombre_archivo_clasico(nombre: &str) -> String {
+    nombre
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            _ => c,
+        })
+        .collect()
+}
+
+/// Copia `nombre` en UTF-16 al inicio de `buffer` (omitiendo `\0`), dejando siempre espacio
+/// para el NUL terminador y sin partir pares subrogados.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn copiar_nombre_en_buffer(buffer: &mut [u16], nombre: &str) {
+    if buffer.is_empty() {
+        return;
+    }
+    let mut pos = 0usize;
+    let max_chars = buffer.len() - 1;
+    for c in nombre.chars() {
+        if c == '\0' {
+            continue;
+        }
+        let len = c.len_utf16();
+        if pos + len > max_chars {
+            break;
+        }
+        c.encode_utf16(&mut buffer[pos..pos + len]);
+        pos += len;
+    }
+    buffer[pos] = 0;
+}
+
+/// Devuelve la primera extensión no vacía del primer filtro (sin punto inicial ni espacios),
+/// para `OPENFILENAMEW::lpstrDefExt`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn primera_extension_filtro(filtros: &[(String, Vec<String>)]) -> Option<String> {
+    let exts = &filtros.first()?.1;
+    exts.iter()
+        .map(|e| e.trim().trim_start_matches('.'))
+        .find(|e| !e.is_empty())
+        .map(str::to_string)
+}
+
+/// Diálogo `rfd` para guardar un archivo (fuera de Windows y en Windows con «Red» sana).
+/// Si `carpeta` es `None`, no establece carpeta inicial.
+fn save_file_rfd(
+    titulo: &str,
+    nombre_sugerido: &str,
+    carpeta: Option<&Path>,
+    filtros: &[FiltroArchivo<'_>],
+) -> DialogResult<PathBuf> {
+    let mut dlg = rfd::FileDialog::new().set_title(titulo);
+    if !nombre_sugerido.is_empty() {
+        dlg = dlg.set_file_name(nombre_sugerido);
+    }
+    if let Some(dir) = carpeta {
+        dlg = dlg.set_directory(dir);
+    }
+    for f in filtros {
+        dlg = dlg.add_filter(f.nombre, f.extensiones);
+    }
+    match dlg.save_file() {
+        Some(path) => DialogResult::Seleccionado(strip_windows_verbatim_prefix(&path)),
+        None => DialogResult::Cancelado,
+    }
+}
+
+/// Abre el selector nativo para guardar un archivo. No recuerda la carpeta elegida.
+pub fn save_file(
+    titulo: &str,
+    nombre_sugerido: &str,
+    carpeta: Option<&Path>,
+    filtros: &[FiltroArchivo<'_>],
+) -> DialogResult<PathBuf> {
+    log::info!("Abriendo selector para guardar archivo: '{}'", titulo);
+    let res = platform::save_file(titulo, nombre_sugerido, carpeta, filtros);
+    match &res {
+        DialogResult::Seleccionado(path) => {
+            log::info!(
+                "Selector para guardar archivo '{}': seleccionado '{}'",
+                titulo,
+                path.display()
+            );
+        }
+        DialogResult::Cancelado => {
+            log::info!(
+                "Selector para guardar archivo '{}': cancelado por el usuario",
+                titulo
+            );
+        }
+        DialogResult::Error(msg) => {
+            log::error!("Selector para guardar archivo '{}' falló: {}", titulo, msg);
+        }
+    }
+    res
+}
+
 /// Abre el selector nativo de carpeta.
 pub fn pick_folder(titulo: &str) -> DialogResult<PathBuf> {
     log::info!("Abriendo selector de carpeta: '{}'", titulo);
@@ -659,8 +874,14 @@ pub fn pick_folder(titulo: &str) -> DialogResult<PathBuf> {
     res
 }
 
+/// Inicia en segundo plano la medición de la carpeta «Red» en Windows para evitar que los
+/// selectores de archivos y carpetas congelen la interfaz. No hace nada fuera de Windows.
+pub fn preparar() {
+    platform::preparar();
+}
+
 // ────────────────────────────────────────────────────────────────────────────
-// Implementación nativa Windows (`IFileOpenDialog` vía COM + `windows-sys`)
+// Implementación nativa Windows (`IFileOpenDialog` + respaldo clásico)
 // ────────────────────────────────────────────────────────────────────────────
 #[cfg(target_os = "windows")]
 mod platform {
@@ -671,26 +892,42 @@ mod platform {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
     use std::ptr::null_mut;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Instant;
 
     use windows_sys::core::{GUID, HRESULT, PCWSTR, PWSTR};
-    use windows_sys::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RPC_E_CHANGED_MODE, S_FALSE, S_OK, WPARAM};
     use windows_sys::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
-    use windows_sys::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows_sys::Win32::UI::Shell::{
-        FileOpenDialog, SHCreateItemFromParsingName, FDAP, FILEOPENDIALOGOPTIONS,
-        FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
-        FOS_PICKFOLDERS, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, FNERR_BUFFERTOOSMALL,
+        OFN_ALLOWMULTISELECT, OFN_ENABLEHOOK, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
+        OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        OPEN_FILENAME_FLAGS,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows_sys::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
+    use windows_sys::Win32::UI::Shell::{
+        FileOpenDialog, SHBindToObject, SHBrowseForFolderW, SHCreateItemFromParsingName,
+        SHGetDesktopFolder, SHGetKnownFolderIDList, SHGetPathFromIDListEx, SHGetPathFromIDListW,
+        SHParseDisplayName, BFFM_INITIALIZED, BFFM_SETSELECTIONW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
+        BIF_RETURNONLYFSDIRS, BROWSEINFOW, FDAP, FILEOPENDIALOGOPTIONS, FOLDERID_ComputerFolder,
+        FOLDERID_NetworkFolder, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+        FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SIGDN,
+        SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, SendMessageW,
+    };
 
     use super::{
-        directorio_inicial, formatear_patron_filtro, parece_ruta_fisica_windows, DialogResult,
-        FiltroArchivo,
+        construir_cadena_filtros_ofn, copiar_nombre_en_buffer, decidir_selector,
+        directorio_inicial, formatear_patron_filtro, leer_buffer_ofn, parece_ruta_fisica_windows,
+        primera_extension_filtro, sanear_nombre_archivo_clasico, save_file_rfd, DecisionSelector,
+        DialogResult, EstadoRed, FiltroArchivo, LIMITE_ESPERA_RED,
     };
     use crate::paths::strip_windows_verbatim_prefix;
 
@@ -699,6 +936,15 @@ mod platform {
 
     const IID_IFILE_OPEN_DIALOG: GUID = GUID::from_u128(0xd57c7288_d4ad_4768_be02_9d969532d960);
     const IID_ISHELL_ITEM: GUID = GUID::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c37bfe);
+    const IID_ISHELL_FOLDER: GUID = GUID::from_u128(0x000214e6_0000_0000_c000_000000000046);
+    const CLSID_CARPETA_RED: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
+
+    /// Búfer de 64 Ki caracteres UTF-16 para `GetOpenFileNameW` (selección simple o múltiple).
+    const TAM_BUFFER_OFN: usize = 64 * 1024;
+
+    /// Estado y señalización del hilo vigilante de «Red».
+    static ESTADO_RED: Mutex<EstadoRed> = Mutex::new(EstadoRed::SinMedir);
+    static AVISO_RED: Condvar = Condvar::new();
 
     fn str_to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -754,6 +1000,52 @@ mod platform {
                 ((*ptr.cast::<IUnknown>()).vtbl().release)(ptr);
             }
         }
+    }
+
+    struct ComPtr(*mut c_void);
+
+    impl Drop for ComPtr {
+        fn drop(&mut self) {
+            release_com(self.0);
+        }
+    }
+
+    struct PidlGuard(*mut ITEMIDLIST);
+
+    impl Drop for PidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CoTaskMemFree(self.0.cast());
+                }
+            }
+        }
+    }
+
+    #[repr(C)]
+    struct IShellFolderV {
+        base: IUnknownV,
+        ParseDisplayName: usize,
+        EnumObjects: unsafe extern "system" fn(
+            this: *mut c_void,
+            hwnd: HWND,
+            grf_flags: u32,
+            ppenum_id_list: *mut *mut c_void,
+        ) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct IEnumIDListV {
+        base: IUnknownV,
+        Next: unsafe extern "system" fn(
+            this: *mut c_void,
+            celt: u32,
+            rgelt: *mut *mut ITEMIDLIST,
+            pcelt_fetched: *mut u32,
+        ) -> HRESULT,
+        Skip: usize,
+        Reset: usize,
+        Clone: usize,
     }
 
     #[repr(C)]
@@ -1405,14 +1697,245 @@ mod platform {
         }
     }
 
-    /// Selector de archivos; `multiple` activa `FOS_ALLOWMULTISELECT`.
-    fn seleccion_archivos(
-        titulo: &str,
-        filtros: &[FiltroArchivo<'_>],
-        multiple: bool,
-    ) -> DialogResult<Vec<PathBuf>> {
-        let titulo_owned = titulo.to_string();
-        let filtros_owned: Vec<(String, Vec<String>)> = filtros
+    /// Sondea en un hilo STA la carpeta «Red» del Explorador enumerando sus elementos.
+    /// Devuelve `true` si respondió (aunque esté vacía) y `false` si falló COM o la obtención.
+    fn sondear_red_sta() -> bool {
+        let _com = match ComGuard::init_sta() {
+            ComInit::Inicializado(guard) => guard,
+            ComInit::RequiereHiloSta => {
+                log::warn!("Vigilante de «Red»: el hilo no pudo inicializarse en modo STA");
+                return false;
+            }
+            ComInit::Error(hr) => {
+                log::warn!(
+                    "Vigilante de «Red»: CoInitializeEx falló (HRESULT=0x{:08X})",
+                    hr as u32
+                );
+                return false;
+            }
+        };
+
+        let inicio = Instant::now();
+        let mut pidl_red_raw: *mut ITEMIDLIST = null_mut();
+        let hr_known = unsafe {
+            SHGetKnownFolderIDList(&FOLDERID_NetworkFolder, 0, null_mut(), &mut pidl_red_raw)
+        };
+        if hr_known < 0 || pidl_red_raw.is_null() {
+            let clsid = str_to_wide(CLSID_CARPETA_RED);
+            let hr_parse = unsafe {
+                SHParseDisplayName(clsid.as_ptr(), null_mut(), &mut pidl_red_raw, 0, null_mut())
+            };
+            if hr_parse < 0 || pidl_red_raw.is_null() {
+                log::warn!(
+                    "Vigilante de «Red»: no se pudo obtener la carpeta de red (known=0x{:08X}, parse=0x{:08X})",
+                    hr_known as u32,
+                    hr_parse as u32
+                );
+                return false;
+            }
+        }
+        let pidl_red = PidlGuard(pidl_red_raw);
+
+        let mut desktop_ptr: *mut c_void = null_mut();
+        let hr_desktop = unsafe { SHGetDesktopFolder(&mut desktop_ptr) };
+        if hr_desktop < 0 || desktop_ptr.is_null() {
+            log::warn!(
+                "Vigilante de «Red»: SHGetDesktopFolder falló (HRESULT=0x{:08X})",
+                hr_desktop as u32
+            );
+            return false;
+        }
+        let desktop = ComPtr(desktop_ptr);
+
+        let mut folder_ptr: *mut c_void = null_mut();
+        let hr_bind = unsafe {
+            SHBindToObject(
+                desktop.0,
+                pidl_red.0,
+                null_mut(),
+                &IID_ISHELL_FOLDER,
+                &mut folder_ptr,
+            )
+        };
+        if hr_bind < 0 || folder_ptr.is_null() {
+            log::warn!(
+                "Vigilante de «Red»: SHBindToObject falló (HRESULT=0x{:08X})",
+                hr_bind as u32
+            );
+            return false;
+        }
+        let carpeta = ComPtr(folder_ptr);
+
+        let mut enum_ptr: *mut c_void = null_mut();
+        let flags_enum = (SHCONTF_FOLDERS as u32) | (SHCONTF_NONFOLDERS as u32);
+        let hr_enum = unsafe {
+            ((*carpeta.0.cast::<Interface<IShellFolderV>>())
+                .vtbl()
+                .EnumObjects)(carpeta.0, null_mut(), flags_enum, &mut enum_ptr)
+        };
+        if hr_enum < 0 {
+            log::warn!(
+                "Vigilante de «Red»: IShellFolder::EnumObjects falló (HRESULT=0x{:08X})",
+                hr_enum as u32
+            );
+            return false;
+        }
+        if hr_enum == S_OK && !enum_ptr.is_null() {
+            let enumerador = ComPtr(enum_ptr);
+            loop {
+                let mut pidl_item: *mut ITEMIDLIST = null_mut();
+                let mut obtenidos: u32 = 0;
+                let hr_next = unsafe {
+                    ((*enumerador.0.cast::<Interface<IEnumIDListV>>())
+                        .vtbl()
+                        .Next)(enumerador.0, 1, &mut pidl_item, &mut obtenidos)
+                };
+                if !pidl_item.is_null() {
+                    unsafe {
+                        CoTaskMemFree(pidl_item.cast());
+                    }
+                }
+                if hr_next != S_OK || obtenidos == 0 {
+                    break;
+                }
+            }
+        }
+
+        log::info!(
+            "Vigilante de «Red»: la carpeta «Red» respondió en {} ms",
+            inicio.elapsed().as_millis()
+        );
+        true
+    }
+
+    /// Lanza el hilo nombrado que sondea «Red». Devuelve `false` si no se pudo crear el hilo.
+    fn lanzar_hilo_sonda_red() -> bool {
+        let res = std::thread::Builder::new()
+            .name("vigilante-red-win32".to_string())
+            .spawn(|| {
+                let ok = std::panic::catch_unwind(sondear_red_sta).unwrap_or_else(|_| {
+                    log::warn!("Vigilante de «Red»: el hilo terminó con un error inesperado");
+                    false
+                });
+                let nuevo_estado = if ok {
+                    EstadoRed::Respondio
+                } else {
+                    EstadoRed::SinMedir
+                };
+                let mut guard = ESTADO_RED.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = nuevo_estado;
+                AVISO_RED.notify_all();
+            });
+        match res {
+            Ok(_) => true,
+            Err(e) => {
+                log::warn!("No se pudo crear el hilo vigilante de «Red»: {}", e);
+                false
+            }
+        }
+    }
+
+    /// Inicia una medición de «Red» solo si no hay ya un hilo midiendo.
+    pub fn preparar() {
+        let mut guard = ESTADO_RED.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*guard, EstadoRed::Midiendo { .. }) {
+            return;
+        }
+        *guard = EstadoRed::Midiendo {
+            inicio: Instant::now(),
+        };
+        if !lanzar_hilo_sonda_red() {
+            *guard = EstadoRed::SinMedir;
+            AVISO_RED.notify_all();
+        }
+    }
+
+    /// Comprueba si conviene usar el selector clásico antes de abrir un diálogo.
+    /// - Si «Red» ya respondió: usa el moderno sin esperar y lanza otra medición para la próxima.
+    /// - Si sigue midiendo (o no se ha medido): espera solo lo que falte hasta 1.5 s desde el inicio.
+    /// - Si no terminó en ese plazo: registra `log::warn!` y devuelve `true` para usar el clásico.
+    fn debe_usar_selector_clasico() -> bool {
+        let mut guard = ESTADO_RED.lock().unwrap_or_else(|e| e.into_inner());
+        let primera = decidir_selector(*guard, Instant::now(), LIMITE_ESPERA_RED);
+        match primera {
+            DecisionSelector::Moderno => {
+                *guard = EstadoRed::Midiendo {
+                    inicio: Instant::now(),
+                };
+                if !lanzar_hilo_sonda_red() {
+                    *guard = EstadoRed::SinMedir;
+                    AVISO_RED.notify_all();
+                }
+                return false;
+            }
+            DecisionSelector::Clasico => {
+                drop(guard);
+                log::warn!(
+                    "La carpeta «Red» de Windows no respondió en {} ms; usando el selector clásico para no bloquear la interfaz.",
+                    LIMITE_ESPERA_RED.as_millis()
+                );
+                return true;
+            }
+            DecisionSelector::Esperar(_) => {
+                if matches!(*guard, EstadoRed::SinMedir) {
+                    *guard = EstadoRed::Midiendo {
+                        inicio: Instant::now(),
+                    };
+                    if !lanzar_hilo_sonda_red() {
+                        *guard = EstadoRed::SinMedir;
+                        AVISO_RED.notify_all();
+                        drop(guard);
+                        log::warn!(
+                            "No se pudo iniciar el vigilante de «Red»; usando el selector clásico."
+                        );
+                        return true;
+                    }
+                }
+            }
+        }
+
+        loop {
+            match decidir_selector(*guard, Instant::now(), LIMITE_ESPERA_RED) {
+                DecisionSelector::Moderno => return false,
+                DecisionSelector::Clasico => {
+                    drop(guard);
+                    log::warn!(
+                        "La carpeta «Red» de Windows no respondió en {} ms; usando el selector clásico para no bloquear la interfaz.",
+                        LIMITE_ESPERA_RED.as_millis()
+                    );
+                    return true;
+                }
+                DecisionSelector::Esperar(restante) => {
+                    if matches!(*guard, EstadoRed::SinMedir) {
+                        drop(guard);
+                        log::warn!(
+                            "El vigilante de «Red» no pudo completar la comprobación; usando el selector clásico."
+                        );
+                        return true;
+                    }
+                    let (nuevo_guard, _) = AVISO_RED
+                        .wait_timeout(guard, restante)
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = nuevo_guard;
+                }
+            }
+        }
+    }
+
+    /// Gancho mínimo de `GetOpenFileNameW`: devuelve 0 para que Windows use el selector clásico
+    /// (sin gancho, Windows Vista+ sustituye el diálogo por el moderno que espera a «Red»).
+    unsafe extern "system" fn gancho_ofn(
+        _hwnd: HWND,
+        _msg: u32,
+        _wparam: WPARAM,
+        _lparam: LPARAM,
+    ) -> usize {
+        0
+    }
+
+    /// Clona una lista de filtros prestados a una representación propia (`Send + 'static`).
+    fn clonar_filtros(filtros: &[FiltroArchivo<'_>]) -> Vec<(String, Vec<String>)> {
+        filtros
             .iter()
             .map(|f| {
                 (
@@ -1420,23 +1943,263 @@ mod platform {
                     f.extensiones.iter().map(|e| (*e).to_string()).collect(),
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    /// Arma `OPENFILENAMEW`, invoca `GetOpenFileNameW` o `GetSaveFileNameW` y lee el búfer devuelto.
+    #[allow(clippy::too_many_arguments)]
+    fn ejecutar_ofn_clasico(
+        titulo: &str,
+        filtros: &[(String, Vec<String>)],
+        carpeta_inicial: Option<&Path>,
+        nombre_sugerido: Option<&str>,
+        ext_defecto: Option<&str>,
+        flags: OPEN_FILENAME_FLAGS,
+        owner: isize,
+        nombre_api: &str,
+        msg_buffer_pequeno: &str,
+        msg_error_prefijo: &str,
+        invocar: impl FnOnce(*mut OPENFILENAMEW) -> i32,
+    ) -> DialogResult<Vec<PathBuf>> {
+        let mut buffer: Vec<u16> = vec![0u16; TAM_BUFFER_OFN];
+        if let Some(nombre) = nombre_sugerido {
+            copiar_nombre_en_buffer(&mut buffer, nombre);
+        }
+        let titulo_w = str_to_wide(titulo);
+        let filtro_w = construir_cadena_filtros_ofn(filtros);
+        let dir_w =
+            carpeta_inicial.map(|d| os_to_wide(strip_windows_verbatim_prefix(d).as_os_str()));
+        let def_ext_w = ext_defecto.map(str_to_wide);
+
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner as HWND;
+        ofn.lpstrFilter = if filtro_w.is_empty() {
+            std::ptr::null()
+        } else {
+            filtro_w.as_ptr()
+        };
+        ofn.nFilterIndex = if filtro_w.is_empty() { 0 } else { 1 };
+        ofn.lpstrFile = buffer.as_mut_ptr();
+        ofn.nMaxFile = buffer.len() as u32;
+        ofn.lpstrInitialDir = dir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+        ofn.lpstrTitle = titulo_w.as_ptr();
+        ofn.Flags = flags;
+        ofn.lpstrDefExt = def_ext_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+        ofn.lpfnHook = Some(gancho_ofn);
+
+        let ok = invocar(&mut ofn);
+        if ok == 0 {
+            let err = unsafe { CommDlgExtendedError() };
+            if err == 0 {
+                return DialogResult::Cancelado;
+            }
+            if err == FNERR_BUFFERTOOSMALL {
+                log::warn!(
+                    "{nombre_api} devolvió FNERR_BUFFERTOOSMALL (búfer de {} caracteres)",
+                    TAM_BUFFER_OFN
+                );
+                return DialogResult::Error(msg_buffer_pequeno.to_string());
+            }
+            log::error!(
+                "{nombre_api} falló con código CommDlgExtendedError=0x{:04X}",
+                err
+            );
+            return DialogResult::Error(format!("{msg_error_prefijo} (código 0x{:04X}).", err));
+        }
+
+        let rutas = leer_buffer_ofn(&buffer);
+        if rutas.is_empty() {
+            DialogResult::Cancelado
+        } else {
+            DialogResult::Seleccionado(rutas)
+        }
+    }
+
+    /// Selector clásico de archivos mediante `GetOpenFileNameW`.
+    fn pick_files_clasico(
+        titulo: &str,
+        filtros: &[(String, Vec<String>)],
+        multiple: bool,
+        owner: isize,
+    ) -> DialogResult<Vec<PathBuf>> {
+        let dir_inicial = directorio_inicial();
+        let mut flags = OFN_EXPLORER
+            | OFN_ENABLEHOOK
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | OFN_HIDEREADONLY;
+        if multiple {
+            flags |= OFN_ALLOWMULTISELECT;
+        }
+
+        ejecutar_ofn_clasico(
+            titulo,
+            filtros,
+            dir_inicial.as_deref(),
+            None,
+            None,
+            flags,
+            owner,
+            "GetOpenFileNameW",
+            "Se eligieron demasiados archivos para el selector clásico de Windows. Elige menos archivos o usa «Seleccionar carpeta».",
+            "No se pudo abrir el selector clásico de archivos de Windows",
+            |ofn| unsafe { GetOpenFileNameW(ofn) },
+        )
+    }
+
+    /// Selector clásico para guardar un archivo mediante `GetSaveFileNameW`.
+    fn save_file_clasico(
+        titulo: &str,
+        nombre_sugerido: &str,
+        carpeta: Option<&Path>,
+        filtros: &[(String, Vec<String>)],
+        owner: isize,
+    ) -> DialogResult<PathBuf> {
+        let nombre_saneado = sanear_nombre_archivo_clasico(nombre_sugerido);
+        let ext_defecto = primera_extension_filtro(filtros);
+        let flags = OFN_EXPLORER
+            | OFN_ENABLEHOOK
+            | OFN_OVERWRITEPROMPT
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | OFN_HIDEREADONLY;
+
+        match ejecutar_ofn_clasico(
+            titulo,
+            filtros,
+            carpeta,
+            Some(&nombre_saneado),
+            ext_defecto.as_deref(),
+            flags,
+            owner,
+            "GetSaveFileNameW",
+            "La ruta elegida es demasiado larga para el selector clásico de Windows. Elige una carpeta más corta.",
+            "No se pudo abrir el selector clásico para guardar archivos de Windows",
+            |ofn| unsafe { GetSaveFileNameW(ofn) },
+        ) {
+            DialogResult::Seleccionado(rutas) => match rutas.into_iter().next() {
+                Some(ruta) => DialogResult::Seleccionado(ruta),
+                None => DialogResult::Cancelado,
+            },
+            DialogResult::Cancelado => DialogResult::Cancelado,
+            DialogResult::Error(msg) => DialogResult::Error(msg),
+        }
+    }
+
+    /// Función de aviso de `SHBrowseForFolderW`: selecciona la carpeta inicial al abrirse.
+    unsafe extern "system" fn aviso_carpeta_clasica(
+        hwnd: HWND,
+        umsg: u32,
+        _lparam: LPARAM,
+        lpdata: LPARAM,
+    ) -> i32 {
+        if umsg == BFFM_INITIALIZED && lpdata != 0 {
+            unsafe {
+                SendMessageW(hwnd, BFFM_SETSELECTIONW, 1, lpdata);
+            }
+        }
+        0
+    }
+
+    /// Selector clásico de carpeta mediante `SHBrowseForFolderW` con raíz en «Este equipo»
+    /// para evitar tocar la carpeta «Red».
+    fn pick_folder_clasico(titulo: &str, owner: isize) -> DialogResult<PathBuf> {
+        let mut pidl_raiz_raw: *mut ITEMIDLIST = null_mut();
+        let hr_raiz = unsafe {
+            SHGetKnownFolderIDList(&FOLDERID_ComputerFolder, 0, null_mut(), &mut pidl_raiz_raw)
+        };
+        if hr_raiz < 0 || pidl_raiz_raw.is_null() {
+            log::warn!(
+                "SHGetKnownFolderIDList(FOLDERID_ComputerFolder) falló (HRESULT=0x{:08X}); usando raíz predeterminada",
+                hr_raiz as u32
+            );
+            pidl_raiz_raw = null_mut();
+        }
+        let pidl_raiz = if pidl_raiz_raw.is_null() {
+            None
+        } else {
+            Some(PidlGuard(pidl_raiz_raw))
+        };
+
+        let titulo_w = str_to_wide(titulo);
+        let dir_w =
+            directorio_inicial().map(|d| os_to_wide(strip_windows_verbatim_prefix(&d).as_os_str()));
+        let mut nombre_mostrar = [0u16; 260];
+
+        let mut bi: BROWSEINFOW = unsafe { std::mem::zeroed() };
+        bi.hwndOwner = owner as HWND;
+        bi.pidlRoot = pidl_raiz.as_ref().map_or(null_mut(), |g| g.0);
+        bi.pszDisplayName = nombre_mostrar.as_mut_ptr();
+        bi.lpszTitle = titulo_w.as_ptr();
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+        bi.lpfn = Some(aviso_carpeta_clasica);
+        bi.lParam = dir_w.as_ref().map_or(0, |v| v.as_ptr() as LPARAM);
+
+        let pidl_elegido = unsafe { SHBrowseForFolderW(&bi) };
+        if pidl_elegido.is_null() {
+            return DialogResult::Cancelado;
+        }
+        let pidl_elegido = PidlGuard(pidl_elegido);
+
+        let mut ruta_buf: Vec<u16> = vec![0u16; 32_768];
+        let ok_ex = unsafe {
+            SHGetPathFromIDListEx(pidl_elegido.0, ruta_buf.as_mut_ptr(), ruta_buf.len() as u32, 0)
+        };
+        let ok = if ok_ex != 0 {
+            true
+        } else {
+            ruta_buf.truncate(260);
+            ruta_buf.fill(0);
+            unsafe { SHGetPathFromIDListW(pidl_elegido.0, ruta_buf.as_mut_ptr()) != 0 }
+        };
+        if !ok {
+            return DialogResult::Error(
+                "La ubicación seleccionada no es una carpeta física en disco. Elige una carpeta real en tu equipo."
+                    .to_string(),
+            );
+        }
+
+        let len = ruta_buf.iter().position(|&c| c == 0).unwrap_or(ruta_buf.len());
+        let path =
+            strip_windows_verbatim_prefix(&PathBuf::from(OsString::from_wide(&ruta_buf[..len])));
+        if path.as_os_str().is_empty() {
+            DialogResult::Error("Windows devolvió una ruta de carpeta vacía.".to_string())
+        } else {
+            DialogResult::Seleccionado(path)
+        }
+    }
+
+    /// Selector de archivos; `multiple` activa `FOS_ALLOWMULTISELECT` / `OFN_ALLOWMULTISELECT`.
+    fn seleccion_archivos(
+        titulo: &str,
+        filtros: &[FiltroArchivo<'_>],
+        multiple: bool,
+    ) -> DialogResult<Vec<PathBuf>> {
+        let titulo_owned = titulo.to_string();
+        let filtros_owned = clonar_filtros(filtros);
 
         let mut opciones = FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
         if multiple {
             opciones |= FOS_ALLOWMULTISELECT;
         }
 
+        let usar_clasico = debe_usar_selector_clasico();
         ejecutar_en_sta(move |owner| {
-            mostrar_dialogo(
-                "archivos",
-                &titulo_owned,
-                opciones,
-                &filtros_owned,
-                owner,
-                leer_archivos,
-                || fallback_rfd_files(&titulo_owned, &filtros_owned, multiple),
-            )
+            if usar_clasico {
+                pick_files_clasico(&titulo_owned, &filtros_owned, multiple, owner)
+            } else {
+                mostrar_dialogo(
+                    "archivos",
+                    &titulo_owned,
+                    opciones,
+                    &filtros_owned,
+                    owner,
+                    leer_archivos,
+                    || fallback_rfd_files(&titulo_owned, &filtros_owned, multiple),
+                )
+            }
         })
     }
 
@@ -1455,19 +2218,49 @@ mod platform {
         }
     }
 
+    pub fn save_file(
+        titulo: &str,
+        nombre_sugerido: &str,
+        carpeta: Option<&Path>,
+        filtros: &[FiltroArchivo<'_>],
+    ) -> DialogResult<PathBuf> {
+        if debe_usar_selector_clasico() {
+            let titulo_owned = titulo.to_string();
+            let nombre_owned = nombre_sugerido.to_string();
+            let carpeta_owned = carpeta.map(Path::to_path_buf);
+            let filtros_owned = clonar_filtros(filtros);
+            ejecutar_en_sta(move |owner| {
+                save_file_clasico(
+                    &titulo_owned,
+                    &nombre_owned,
+                    carpeta_owned.as_deref(),
+                    &filtros_owned,
+                    owner,
+                )
+            })
+        } else {
+            save_file_rfd(titulo, nombre_sugerido, carpeta, filtros)
+        }
+    }
+
     pub fn pick_folder(titulo: &str) -> DialogResult<PathBuf> {
         let titulo_owned = titulo.to_string();
+        let usar_clasico = debe_usar_selector_clasico();
 
         ejecutar_en_sta(move |owner| {
-            mostrar_dialogo(
-                "carpetas",
-                &titulo_owned,
-                FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_PICKFOLDERS,
-                &[],
-                owner,
-                leer_carpeta,
-                || fallback_rfd_folder(&titulo_owned),
-            )
+            if usar_clasico {
+                pick_folder_clasico(&titulo_owned, owner)
+            } else {
+                mostrar_dialogo(
+                    "carpetas",
+                    &titulo_owned,
+                    FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_PICKFOLDERS,
+                    &[],
+                    owner,
+                    leer_carpeta,
+                    || fallback_rfd_folder(&titulo_owned),
+                )
+            }
         })
     }
 }
@@ -1477,10 +2270,12 @@ mod platform {
 // ────────────────────────────────────────────────────────────────────────────
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use super::{directorio_inicial, DialogResult, FiltroArchivo};
+    use super::{directorio_inicial, save_file_rfd, DialogResult, FiltroArchivo};
     use crate::paths::strip_windows_verbatim_prefix;
+
+    pub fn preparar() {}
 
     /// Diálogo `rfd` con título, carpeta inicial y filtros comunes.
     fn dialogo_archivos(titulo: &str, filtros: &[FiltroArchivo<'_>]) -> rfd::FileDialog {
@@ -1513,6 +2308,15 @@ mod platform {
         }
     }
 
+    pub fn save_file(
+        titulo: &str,
+        nombre_sugerido: &str,
+        carpeta: Option<&Path>,
+        filtros: &[FiltroArchivo<'_>],
+    ) -> DialogResult<PathBuf> {
+        save_file_rfd(titulo, nombre_sugerido, carpeta, filtros)
+    }
+
     pub fn pick_folder(titulo: &str) -> DialogResult<PathBuf> {
         let mut dlg = rfd::FileDialog::new().set_title(titulo);
         if let Some(dir) = directorio_inicial() {
@@ -1528,6 +2332,172 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decidir_selector_respeta_estado_y_limite_de_tiempo() {
+        let limite = Duration::from_millis(1500);
+        let base = Instant::now();
+
+        assert_eq!(
+            decidir_selector(EstadoRed::Respondio, base, limite),
+            DecisionSelector::Moderno
+        );
+        assert_eq!(
+            decidir_selector(EstadoRed::Respondio, base + Duration::from_secs(60), limite),
+            DecisionSelector::Moderno
+        );
+        assert_eq!(
+            decidir_selector(EstadoRed::SinMedir, base, limite),
+            DecisionSelector::Esperar(limite)
+        );
+        assert_eq!(
+            decidir_selector(EstadoRed::Midiendo { inicio: base }, base, limite),
+            DecisionSelector::Esperar(limite)
+        );
+        assert_eq!(
+            decidir_selector(
+                EstadoRed::Midiendo { inicio: base },
+                base + Duration::from_millis(400),
+                limite
+            ),
+            DecisionSelector::Esperar(Duration::from_millis(1100))
+        );
+        assert_eq!(
+            decidir_selector(
+                EstadoRed::Midiendo { inicio: base },
+                base + Duration::from_millis(1500),
+                limite
+            ),
+            DecisionSelector::Clasico
+        );
+        assert_eq!(
+            decidir_selector(
+                EstadoRed::Midiendo { inicio: base },
+                base + Duration::from_millis(2400),
+                limite
+            ),
+            DecisionSelector::Clasico
+        );
+        if let Some(antes) = base.checked_sub(Duration::from_millis(100)) {
+            assert_eq!(
+                decidir_selector(EstadoRed::Midiendo { inicio: base }, antes, limite),
+                DecisionSelector::Esperar(limite)
+            );
+        }
+    }
+
+    #[test]
+    fn sanear_nombre_archivo_clasico_reemplaza_caracteres_prohibidos() {
+        assert_eq!(
+            sanear_nombre_archivo_clasico(r#"a\b/c:d*e?f"g<h>i|j.xlsx"#),
+            "a-b-c-d-e-f-g-h-i-j.xlsx"
+        );
+        assert_eq!(
+            sanear_nombre_archivo_clasico("Reporte_Nominas_2026.xlsx"),
+            "Reporte_Nominas_2026.xlsx"
+        );
+        assert_eq!(sanear_nombre_archivo_clasico(""), "");
+    }
+
+    #[test]
+    fn copiar_nombre_en_buffer_respeta_limite_nul_y_subrogados() {
+        let mut vacio: [u16; 0] = [];
+        copiar_nombre_en_buffer(&mut vacio, "abc");
+
+        let mut buf = [0xFFFFu16; 5];
+        copiar_nombre_en_buffer(&mut buf, "a\0b.xlsx");
+        let len = buf.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(String::from_utf16_lossy(&buf[..len]), "ab.x");
+        assert_eq!(buf[4], 0);
+
+        // Un carácter suplementario (2 unidades UTF-16) no debe partirse a la mitad.
+        let mut buf_par = [0xFFFFu16; 3];
+        copiar_nombre_en_buffer(&mut buf_par, "a\u{1F600}");
+        let len_par = buf_par.iter().position(|&c| c == 0).unwrap();
+        assert_eq!(String::from_utf16_lossy(&buf_par[..len_par]), "a");
+    }
+
+    #[test]
+    fn primera_extension_filtro_devuelve_primera_sin_punto() {
+        assert_eq!(primera_extension_filtro(&[]), None);
+        assert_eq!(
+            primera_extension_filtro(&[("Todos".to_string(), vec![".".to_string(), "  ".to_string()])]),
+            None
+        );
+        assert_eq!(
+            primera_extension_filtro(&[
+                (
+                    "Excel".to_string(),
+                    vec![" . ".to_string(), " .xlsx ".to_string(), "xls".to_string()],
+                ),
+                ("PDF".to_string(), vec!["pdf".to_string()]),
+            ]),
+            Some("xlsx".to_string())
+        );
+    }
+
+    #[test]
+    fn construir_cadena_filtros_ofn_arma_pares_con_doble_nul() {
+        assert!(construir_cadena_filtros_ofn(&[]).is_empty());
+
+        let filtros = vec![
+            (
+                "Nóminas".to_string(),
+                vec!["xml".to_string(), ".zip".to_string(), " RAR ".to_string()],
+            ),
+            ("Todos\0archivos".to_string(), Vec::new()),
+        ];
+        let esperado: Vec<u16> = "Nóminas\0*.xml;*.zip;*.RAR\0Todos archivos\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        assert_eq!(construir_cadena_filtros_ofn(&filtros), esperado);
+    }
+
+    #[test]
+    fn leer_buffer_ofn_soporta_unico_multiple_y_verbatim() {
+        let a_utf16 = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+
+        assert!(leer_buffer_ofn(&[]).is_empty());
+        assert!(leer_buffer_ofn(&[0, 0, 0]).is_empty());
+        assert!(leer_buffer_ofn(&a_utf16(r"C:\sin_terminar")).is_empty());
+
+        // Un solo archivo con prefijo verbatim y basura tras el doble NUL.
+        let mut buf_uno = a_utf16(r"\\?\C:\Users\demo\Nominas\nomina_01.xml");
+        buf_uno.extend([0, 0]);
+        buf_uno.extend(a_utf16("basura"));
+        assert_eq!(
+            leer_buffer_ofn(&buf_uno),
+            vec![PathBuf::from(r"C:\Users\demo\Nominas\nomina_01.xml")]
+        );
+
+        // Un solo archivo con un solo NUL al final del búfer.
+        let mut buf_unico_corto = a_utf16(r"C:\Users\demo\Cedulas\cedula_01.pdf");
+        buf_unico_corto.push(0);
+        assert_eq!(
+            leer_buffer_ofn(&buf_unico_corto),
+            vec![PathBuf::from(r"C:\Users\demo\Cedulas\cedula_01.pdf")]
+        );
+
+        // Varios archivos en carpeta normal (incluyendo prefijo verbatim).
+        let buf_multi = a_utf16("\\\\?\\C:\\Users\\demo\\Nominas\0lote_a.xml\0lote_b.zip\0\0");
+        assert_eq!(
+            leer_buffer_ofn(&buf_multi),
+            vec![
+                PathBuf::from(r"C:\Users\demo\Nominas\lote_a.xml"),
+                PathBuf::from(r"C:\Users\demo\Nominas\lote_b.zip"),
+            ]
+        );
+
+        // Varios archivos en raíz de unidad (no debe duplicar la barra invertida).
+        let buf_raiz = a_utf16("D:\\\0recibo_1.xml\0recibo_2.xml\0\0");
+        assert_eq!(
+            leer_buffer_ofn(&buf_raiz),
+            vec![
+                PathBuf::from(r"D:\recibo_1.xml"),
+                PathBuf::from(r"D:\recibo_2.xml"),
+            ]
+        );
+    }
 
     #[test]
     fn formatear_patron_filtro_arma_lista_windows() {

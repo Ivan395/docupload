@@ -258,12 +258,17 @@ pub fn exigir_equipo_asignado() -> bool {
         if elegir != rfd::MessageDialogResult::Ok {
             return false;
         }
-        let Some(ruta) = rfd::FileDialog::new()
-            .set_title("Archivo de conexión")
-            .add_filter("Archivo de conexión", &["json"])
-            .pick_file()
-        else {
-            continue;
+        let filtros = [crate::file_dialog::FiltroArchivo {
+            nombre: "Archivo de conexión",
+            extensiones: &["json"],
+        }];
+        let ruta = match crate::file_dialog::pick_file("Archivo de conexión", &filtros) {
+            crate::file_dialog::DialogResult::Seleccionado(ruta) => ruta,
+            crate::file_dialog::DialogResult::Cancelado => continue,
+            crate::file_dialog::DialogResult::Error(e) => {
+                avisar(rfd::MessageLevel::Error, "Archivo de conexión", &e);
+                continue;
+            }
         };
         if importar_con_aviso(&ruta) {
             return true;

@@ -4329,20 +4329,30 @@ fn handle_descargar_cedulas_excel(
         return;
     }
 
-    let save_path = rfd::FileDialog::new()
-        .set_title("Guardar Auditoría Integral de Cédulas SUA")
-        .set_file_name("Auditoria_Cedulas_Determinacion_Cuotas_SUA.xlsx")
-        .add_filter("Libro de Excel (*.xlsx)", &["xlsx"])
-        .save_file();
-
-    if let Some(path) = save_path {
-        match export_cedulas_comprehensive_excel(&path, &audit, &businesses) {
-            Ok(_) => {
-                show_toast_message(ui, &format!("Reporte Excel guardado en: {}", path.display()));
+    let filtros = [crate::file_dialog::FiltroArchivo {
+        nombre: "Libro de Excel (*.xlsx)",
+        extensiones: &["xlsx"],
+    }];
+    match crate::file_dialog::save_file(
+        "Guardar Auditoría Integral de Cédulas SUA",
+        "Auditoria_Cedulas_Determinacion_Cuotas_SUA.xlsx",
+        None,
+        &filtros,
+    ) {
+        crate::file_dialog::DialogResult::Seleccionado(path) => {
+            match export_cedulas_comprehensive_excel(&path, &audit, &businesses) {
+                Ok(_) => {
+                    show_toast_message(ui, &format!("Reporte Excel guardado en: {}", path.display()));
+                }
+                Err(e) => {
+                    show_toast_message(ui, &format!("Error generando Excel: {}", e));
+                }
             }
-            Err(e) => {
-                show_toast_message(ui, &format!("Error generando Excel: {}", e));
-            }
+        }
+        crate::file_dialog::DialogResult::Cancelado => {}
+        crate::file_dialog::DialogResult::Error(msg) => {
+            log::warn!("Error al abrir selector para guardar auditoría de cédulas: {}", msg);
+            show_toast_message(ui, &msg);
         }
     }
 }
@@ -4547,6 +4557,7 @@ fn main() -> Result<(), slint::PlatformError> {
     crate::sync_local::iniciar_escucha_permisos_tiempo_real();
     crate::deps_check::verificar_dependencias_sistema();
     crate::ocr::preparar_lector_en_segundo_plano();
+    crate::file_dialog::preparar();
     let _ = slint::set_xdg_app_id("docu_ffacd");
     let main_window = MainWindow::new()?;
     main_window.global::<AppData>().set_update_current_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
@@ -5378,37 +5389,50 @@ fn main() -> Result<(), slint::PlatformError> {
             );
             let src_opt = last_nom_clone.lock().ok().and_then(|g| g.clone());
             if let Some(source) = src_opt {
-                if let Some(dest) = rfd::FileDialog::new()
-                    .set_title("Guardar Reporte de Nóminas Excel")
-                    .set_file_name("reporte_nominas.xlsx")
-                    .add_filter("Libro de Excel (*.xlsx)", &["xlsx"])
-                    .save_file()
-                {
-                    if let Err(e) = fs::copy(&source, &dest) {
-                        crate::app_logger::log_ui_error(
-                            "Carga Nóminas",
-                            "Guardar Archivo",
-                            "Error Copiando Archivo Excel",
-                            &e.to_string(),
-                        );
-                        if let Some(ui) = ui_weak.upgrade() {
-                            show_toast_message(&ui, &format!("Error al guardar Excel: {}", e));
-                        }
-                    } else {
-                        crate::app_logger::log_ui_event(
-                            "Carga Nóminas",
-                            "Guardar Archivo",
-                            "Excel Guardado Exitosamente",
-                            &format!("Ruta destino: {}", dest.display()),
-                        );
-                        if let Some(parent) = dest.parent() {
-                            if let Ok(mut g) = last_nom_dir_clone.lock() {
-                                *g = Some(parent.to_path_buf());
+                let filtros = [crate::file_dialog::FiltroArchivo {
+                    nombre: "Libro de Excel (*.xlsx)",
+                    extensiones: &["xlsx"],
+                }];
+                match crate::file_dialog::save_file(
+                    "Guardar Reporte de Nóminas Excel",
+                    "reporte_nominas.xlsx",
+                    None,
+                    &filtros,
+                ) {
+                    crate::file_dialog::DialogResult::Seleccionado(dest) => {
+                        if let Err(e) = fs::copy(&source, &dest) {
+                            crate::app_logger::log_ui_error(
+                                "Carga Nóminas",
+                                "Guardar Archivo",
+                                "Error Copiando Archivo Excel",
+                                &e.to_string(),
+                            );
+                            if let Some(ui) = ui_weak.upgrade() {
+                                show_toast_message(&ui, &format!("Error al guardar Excel: {}", e));
+                            }
+                        } else {
+                            crate::app_logger::log_ui_event(
+                                "Carga Nóminas",
+                                "Guardar Archivo",
+                                "Excel Guardado Exitosamente",
+                                &format!("Ruta destino: {}", dest.display()),
+                            );
+                            if let Some(parent) = dest.parent() {
+                                if let Ok(mut g) = last_nom_dir_clone.lock() {
+                                    *g = Some(parent.to_path_buf());
+                                }
+                            }
+                            if let Some(ui) = ui_weak.upgrade() {
+                                ui.global::<AppData>().set_nominas_has_downloaded(true);
+                                show_toast_message(&ui, &format!("Reporte de Nóminas guardado en: {}", dest.display()));
                             }
                         }
+                    }
+                    crate::file_dialog::DialogResult::Cancelado => {}
+                    crate::file_dialog::DialogResult::Error(msg) => {
+                        log::warn!("Error al abrir selector para guardar reporte de nóminas: {}", msg);
                         if let Some(ui) = ui_weak.upgrade() {
-                            ui.global::<AppData>().set_nominas_has_downloaded(true);
-                            show_toast_message(&ui, &format!("Reporte de Nóminas guardado en: {}", dest.display()));
+                            show_toast_message(&ui, &msg);
                         }
                     }
                 }
@@ -5438,37 +5462,50 @@ fn main() -> Result<(), slint::PlatformError> {
             );
             let src_opt = last_ced_clone.lock().ok().and_then(|g| g.clone());
             if let Some(source) = src_opt {
-                if let Some(dest) = rfd::FileDialog::new()
-                    .set_title("Guardar Reporte de Cédulas SUA Excel")
-                    .set_file_name("reporte_liquidaciones.xlsx")
-                    .add_filter("Libro de Excel (*.xlsx)", &["xlsx"])
-                    .save_file()
-                {
-                    if let Err(e) = fs::copy(&source, &dest) {
-                        crate::app_logger::log_ui_error(
-                            "Carga Cédulas",
-                            "Guardar Archivo",
-                            "Error Copiando Archivo Excel",
-                            &e.to_string(),
-                        );
-                        if let Some(ui) = ui_weak.upgrade() {
-                            show_toast_message(&ui, &format!("Error al guardar Excel: {}", e));
-                        }
-                    } else {
-                        crate::app_logger::log_ui_event(
-                            "Carga Cédulas",
-                            "Guardar Archivo",
-                            "Excel Guardado Exitosamente",
-                            &format!("Ruta destino: {}", dest.display()),
-                        );
-                        if let Some(parent) = dest.parent() {
-                            if let Ok(mut g) = last_ced_dir_clone.lock() {
-                                *g = Some(parent.to_path_buf());
+                let filtros = [crate::file_dialog::FiltroArchivo {
+                    nombre: "Libro de Excel (*.xlsx)",
+                    extensiones: &["xlsx"],
+                }];
+                match crate::file_dialog::save_file(
+                    "Guardar Reporte de Cédulas SUA Excel",
+                    "reporte_liquidaciones.xlsx",
+                    None,
+                    &filtros,
+                ) {
+                    crate::file_dialog::DialogResult::Seleccionado(dest) => {
+                        if let Err(e) = fs::copy(&source, &dest) {
+                            crate::app_logger::log_ui_error(
+                                "Carga Cédulas",
+                                "Guardar Archivo",
+                                "Error Copiando Archivo Excel",
+                                &e.to_string(),
+                            );
+                            if let Some(ui) = ui_weak.upgrade() {
+                                show_toast_message(&ui, &format!("Error al guardar Excel: {}", e));
+                            }
+                        } else {
+                            crate::app_logger::log_ui_event(
+                                "Carga Cédulas",
+                                "Guardar Archivo",
+                                "Excel Guardado Exitosamente",
+                                &format!("Ruta destino: {}", dest.display()),
+                            );
+                            if let Some(parent) = dest.parent() {
+                                if let Ok(mut g) = last_ced_dir_clone.lock() {
+                                    *g = Some(parent.to_path_buf());
+                                }
+                            }
+                            if let Some(ui) = ui_weak.upgrade() {
+                                ui.global::<AppData>().set_cedulas_has_downloaded(true);
+                                show_toast_message(&ui, &format!("Reporte de Cédulas guardado en: {}", dest.display()));
                             }
                         }
+                    }
+                    crate::file_dialog::DialogResult::Cancelado => {}
+                    crate::file_dialog::DialogResult::Error(msg) => {
+                        log::warn!("Error al abrir selector para guardar reporte de cédulas: {}", msg);
                         if let Some(ui) = ui_weak.upgrade() {
-                            ui.global::<AppData>().set_cedulas_has_downloaded(true);
-                            show_toast_message(&ui, &format!("Reporte de Cédulas guardado en: {}", dest.display()));
+                            show_toast_message(&ui, &msg);
                         }
                     }
                 }

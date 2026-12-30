@@ -6154,13 +6154,19 @@ pub fn wire_reporte_liquidaciones_callbacks(
                 }
 
                 // Selección de carpeta de destino
-                let folder_opt = rfd::FileDialog::new()
-                    .set_title("Seleccionar Carpeta para Guardar Archivos SUA")
-                    .pick_folder();
-
-                let folder = match folder_opt {
-                    Some(f) => f,
-                    None => return,
+                let folder = match crate::file_dialog::pick_folder(
+                    "Seleccionar Carpeta para Guardar Archivos SUA",
+                ) {
+                    crate::file_dialog::DialogResult::Seleccionado(f) => f,
+                    crate::file_dialog::DialogResult::Cancelado => return,
+                    crate::file_dialog::DialogResult::Error(e) => {
+                        crate::form_errors::mostrar_error_general(
+                            &ui,
+                            "No se pudo abrir el selector de carpetas",
+                            &e,
+                        );
+                        return;
+                    }
                 };
 
                 // CP del registro patronal de la revisión para 2_AFIL (vacío si no está capturado)

@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::file_dialog::{self, DialogResult, FiltroArchivo};
+
 /// Carpeta de temporales del perfil (se crea si falta).
 pub fn dir() -> PathBuf {
     let d = docu_local::perfil::RutasPerfil::predeterminada().tmp();
@@ -65,15 +67,17 @@ fn escribir_destino(destino: &Path, contenido: &[u8]) -> Result<(), String> {
 /// Flujo completo de "Guardar como..." sin diálogo gráfico, para poder probarlo en pruebas unitarias.
 fn guardar_como_con_selector<F>(origen: &Path, elegir_destino: F) -> Result<Option<PathBuf>, String>
 where
-    F: FnOnce(&str) -> Option<PathBuf>,
+    F: FnOnce(&str) -> DialogResult<PathBuf>,
 {
     let contenido = leer_origen(origen)?;
     let nombre = origen
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let Some(destino) = elegir_destino(&nombre) else {
-        return Ok(None);
+    let destino = match elegir_destino(&nombre) {
+        DialogResult::Seleccionado(ruta) => ruta,
+        DialogResult::Cancelado => return Ok(None),
+        DialogResult::Error(msg) => return Err(msg),
     };
     escribir_destino(&destino, &contenido)?;
     Ok(Some(destino))
@@ -83,12 +87,12 @@ where
 /// entregar y escribe esos bytes en el destino. Devuelve la ruta elegida, o `None` si el usuario canceló. Debe
 /// llamarse desde el hilo de la interfaz (los diálogos de macOS lo exigen).
 pub fn guardar_como(origen: &Path, titulo: &str, filtro: (&str, &[&str])) -> Result<Option<PathBuf>, String> {
+    let filtros = [FiltroArchivo {
+        nombre: filtro.0,
+        extensiones: filtro.1,
+    }];
     guardar_como_con_selector(origen, |nombre| {
-        rfd::FileDialog::new()
-            .set_title(titulo)
-            .set_file_name(nombre)
-            .add_filter(filtro.0, filtro.1)
-            .save_file()
+        file_dialog::save_file(titulo, nombre, None, &filtros)
     })
 }
 
@@ -109,7 +113,7 @@ mod tests {
         let mut nombre_sugerido = String::new();
         let res = guardar_como_con_selector(&origen, |nombre| {
             nombre_sugerido = nombre.to_string();
-            Some(destino.clone())
+            DialogResult::Seleccionado(destino.clone())
         });
 
         assert_eq!(nombre_sugerido, "v1_reporte.xlsx");
@@ -129,7 +133,7 @@ mod tests {
             // Simula que el temporal desaparece mientras el diálogo está abierto.
             std::fs::remove_file(&origen_a_borrar).unwrap();
             assert!(!origen_a_borrar.exists());
-            Some(destino.clone())
+            DialogResult::Seleccionado(destino.clone())
         });
 
         assert_eq!(res.unwrap(), Some(destino.clone()));
@@ -142,9 +146,23 @@ mod tests {
         let origen = dir.path().join("v1.xlsx");
         std::fs::write(&origen, b"datos").unwrap();
 
-        let res = guardar_como_con_selector(&origen, |_| None);
+        let res = guardar_como_con_selector(&origen, |_| DialogResult::Cancelado);
 
         assert_eq!(res.unwrap(), None);
+    }
+
+    #[test]
+    fn guardar_como_propaga_error_del_selector() {
+        let dir = tempfile::tempdir().unwrap();
+        let origen = dir.path().join("v1.xlsx");
+        std::fs::write(&origen, b"datos").unwrap();
+
+        let err = guardar_como_con_selector(&origen, |_| {
+            DialogResult::Error("falló el selector".to_string())
+        })
+        .unwrap_err();
+
+        assert_eq!(err, "falló el selector");
     }
 
     #[test]
@@ -155,7 +173,7 @@ mod tests {
 
         let err = guardar_como_con_selector(&origen, |_| {
             dialogo_abierto = true;
-            Some(dir.path().join("salida.xlsx"))
+            DialogResult::Seleccionado(dir.path().join("salida.xlsx"))
         })
         .unwrap_err();
 
@@ -171,7 +189,10 @@ mod tests {
         std::fs::write(&origen, b"datos").unwrap();
         let destino_invalido = dir.path().join("carpeta_inexistente").join("salida.xlsx");
 
-        let err = guardar_como_con_selector(&origen, |_| Some(destino_invalido.clone())).unwrap_err();
+        let err = guardar_como_con_selector(&origen, |_| {
+            DialogResult::Seleccionado(destino_invalido.clone())
+        })
+        .unwrap_err();
 
         assert!(err.contains("destino"), "error: {err}");
         assert!(err.contains(&destino_invalido.display().to_string()), "error: {err}");
