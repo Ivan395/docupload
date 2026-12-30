@@ -401,18 +401,20 @@ component ReporteEmpleadoMultiFilterWidget inherits Rectangle {
                 // Botones rápidos: Seleccionar Todos / Deseleccionar
                 HorizontalLayout {
                     spacing: 8px;
-                    alignment: space-between;
 
                     Rectangle {
                         height: 26px;
                         cross-axis-self-alignment: center;
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         border-radius: 4px;
                         background: btn_sel_all_u.has-hover ? #dbeafe : #eff6ff;
                         border-width: 1px;
                         border-color: #93c5fd;
 
                         HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
                             cross-axis-alignment: center;
                             alignment: center;
                             spacing: 4px;
@@ -437,12 +439,15 @@ component ReporteEmpleadoMultiFilterWidget inherits Rectangle {
                         height: 26px;
                         cross-axis-self-alignment: center;
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         border-radius: 4px;
                         background: btn_desel_all_u.has-hover ? #f1f5f9 : #f8fafc;
                         border-width: 1px;
                         border-color: #cbd5e1;
 
                         HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
                             cross-axis-alignment: center;
                             alignment: center;
                             spacing: 4px;

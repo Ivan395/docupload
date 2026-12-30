@@ -86,6 +86,10 @@ const ESCENAS: &[Escena] = &[
     Escena { nombre: "papel_trabajo", vista: 9, preparar: escena_papel_trabajo },
     Escena { nombre: "papel_trabajo_ioq", vista: 9, preparar: escena_papel_trabajo_ioq },
     Escena { nombre: "nominas_revision", vista: 9, preparar: escena_nominas_revision },
+    Escena { nombre: "nom_editar", vista: 9, preparar: escena_nom_editar },
+    Escena { nombre: "nom_copiar", vista: 9, preparar: escena_nom_copiar },
+    Escena { nombre: "nom_percepciones", vista: 9, preparar: escena_nom_percepciones },
+    Escena { nombre: "nom_faltantes", vista: 9, preparar: escena_nom_faltantes },
     Escena { nombre: "corp02_cuotas", vista: 9, preparar: escena_corp02_cuotas },
     Escena { nombre: "corp02_vacio", vista: 9, preparar: escena_corp02_vacio },
     Escena { nombre: "corp02_datos", vista: 9, preparar: escena_corp02_datos },
@@ -595,6 +599,40 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_asig_asistente(false);
     a.set_nominas_view_files(ModelRc::default());
     a.set_nominas_view_files_count(0);
+    a.set_nominas_show_percepciones(false);
+    a.set_nominas_percepciones_empleado("".into());
+    a.set_nominas_percepciones_periodo("".into());
+    a.set_nominas_percepciones_total_str("$0.00".into());
+    a.set_nominas_percepciones_detalle(ModelRc::default());
+    a.set_nominas_show_edit_modal(false);
+    a.set_nominas_edit_id_nomina("".into());
+    a.set_nominas_edit_empleado("".into());
+    a.set_nominas_edit_periodo("".into());
+    a.set_nominas_edit_dias_original_str("".into());
+    a.set_nominas_edit_dias_input("".into());
+    a.set_nominas_edit_conceptos(ModelRc::default());
+    a.set_nominas_edit_total_str("$0.00".into());
+    a.set_nominas_edit_is_baja(false);
+    a.set_nominas_edit_baja_warning("".into());
+    a.set_nominas_show_copy_modal(false);
+    a.set_nominas_copy_id_empleado("".into());
+    a.set_nominas_copy_empleado("".into());
+    a.set_nominas_copy_templates_list(ModelRc::default());
+    a.set_nominas_copy_template_labels(ModelRc::default());
+    a.set_nominas_copy_selected_template_idx(0);
+    a.set_nominas_copy_target_mes_idx(0);
+    a.set_nominas_copy_target_anio("2026".into());
+    a.set_nominas_copy_dias_original_str("".into());
+    a.set_nominas_copy_dias_input("".into());
+    a.set_nominas_copy_conceptos(ModelRc::default());
+    a.set_nominas_copy_total_str("$0.00".into());
+    a.set_nominas_show_faltantes_modal(false);
+    a.set_nominas_faltantes_list(ModelRc::default());
+    a.set_nominas_faltantes_count(0);
+    a.set_nominas_faltantes_selected_count(0);
+    a.set_nominas_faltantes_all_selected(false);
+    a.set_nominas_faltantes_search("".into());
+    a.set_nominas_faltantes_status_msg("".into());
     a.set_permiso_noti_visible(false);
     a.set_reporte_tab_idx(0);
     a.set_reporte_liquidaciones_access_allowed(false);
@@ -838,6 +876,219 @@ fn preparar_corp02_base(a: &AppData) {
 /// Con una revisión abierta salen todos los botones del encabezado: deben caber sin encimarse.
 fn escena_nominas_revision(a: &AppData) {
     a.set_selected_revision_id("r0".into());
+}
+
+const CONCEPTO_LARGO_NOM_PRUEBA: &str =
+    "PREMIO POR ASISTENCIA Y PUNTUALIDAD DEL PERIODO DE PRUEBA";
+
+fn conceptos_editables_nom_prueba() -> Vec<NominaEditableConceptoItem> {
+    vec![
+        NominaEditableConceptoItem {
+            id_detalle: "det-demo-1".into(),
+            id_concepto: "con-demo-1".into(),
+            clave: "001".into(),
+            concepto: "SUELDOS Y SALARIOS".into(),
+            importe_original: 8500.0,
+            importe_original_str: "$8,500.00".into(),
+            importe_actual_str: "$8,500.00".into(),
+        },
+        NominaEditableConceptoItem {
+            id_detalle: "det-demo-2".into(),
+            id_concepto: "con-demo-2".into(),
+            clave: "038".into(),
+            concepto: CONCEPTO_LARGO_NOM_PRUEBA.into(),
+            importe_original: 1250.5,
+            importe_original_str: "$1,250.50".into(),
+            importe_actual_str: "$1,250.50".into(),
+        },
+        NominaEditableConceptoItem {
+            id_detalle: "det-demo-3".into(),
+            id_concepto: "con-demo-3".into(),
+            clave: "049".into(),
+            concepto: "VALES DE DESPENSA MENSUAL".into(),
+            importe_original: 900.0,
+            importe_original_str: "$900.00".into(),
+            importe_actual_str: "$900.00".into(),
+        },
+    ]
+}
+
+fn faltantes_nom_prueba() -> Vec<NominaFaltanteItem> {
+    vec![
+        NominaFaltanteItem {
+            id_empleado: "emp-f-1".into(),
+            nombre_trabajador: "RAMIREZ SOTO FERNANDO DE JESUS".into(),
+            nss: "12000010011".into(),
+            rfc: "RASF900101AA1".into(),
+            mes_periodo: "JUNIO".into(),
+            anio_periodo: 2026,
+            periodo_str: "JUNIO / 2026".into(),
+            dias_cedula_str: "30".into(),
+            dias_nomina_str: "15".into(),
+            dias_faltantes: 15.0,
+            dias_faltantes_str: "15".into(),
+            clave: "ALTA".into(),
+            is_baja: false,
+            tiene_plantilla: true,
+            template_label: "MAYO / 2026 (15 días - $10,650.50) · PLANTILLA QUINCENAL OBRA ETAPA DOS".into(),
+            id_template: "nom-t-1".into(),
+            template_dias_str: "15".into(),
+            selected: true,
+        },
+        NominaFaltanteItem {
+            id_empleado: "emp-f-2".into(),
+            nombre_trabajador: "TORRES VALDEZ MARIA ELENA".into(),
+            nss: "12000020022".into(),
+            rfc: "TOVM880202BB2".into(),
+            mes_periodo: "JULIO".into(),
+            anio_periodo: 2026,
+            periodo_str: "JULIO / 2026".into(),
+            dias_cedula_str: "31".into(),
+            dias_nomina_str: "0".into(),
+            dias_faltantes: 31.0,
+            dias_faltantes_str: "31".into(),
+            clave: "REING".into(),
+            is_baja: false,
+            tiene_plantilla: true,
+            template_label: "JUNIO / 2026 (15 días - $9,420.00) · PLANTILLA BASE GENERAL DE PRUEBA".into(),
+            id_template: "nom-t-2".into(),
+            template_dias_str: "15".into(),
+            selected: false,
+        },
+        NominaFaltanteItem {
+            id_empleado: "emp-f-3".into(),
+            nombre_trabajador: "GONZALEZ RIOS HECTOR MANUEL".into(),
+            nss: "12000030033".into(),
+            rfc: "GORH850303CC3".into(),
+            mes_periodo: "JULIO".into(),
+            anio_periodo: 2026,
+            periodo_str: "JULIO / 2026".into(),
+            dias_cedula_str: "10".into(),
+            dias_nomina_str: "0".into(),
+            dias_faltantes: 10.0,
+            dias_faltantes_str: "10".into(),
+            clave: "BAJA".into(),
+            is_baja: true,
+            tiene_plantilla: true,
+            template_label: "JUNIO / 2026 (15 días - $8,150.00)".into(),
+            id_template: "nom-t-3".into(),
+            template_dias_str: "15".into(),
+            selected: false,
+        },
+        NominaFaltanteItem {
+            id_empleado: "emp-f-4".into(),
+            nombre_trabajador: "MENDEZ CRUZ PATRICIA GUADALUPE".into(),
+            nss: "12000040044".into(),
+            rfc: "MECP920404DD4".into(),
+            mes_periodo: "AGOSTO".into(),
+            anio_periodo: 2026,
+            periodo_str: "AGOSTO / 2026".into(),
+            dias_cedula_str: "31".into(),
+            dias_nomina_str: "16".into(),
+            dias_faltantes: 15.0,
+            dias_faltantes_str: "15".into(),
+            clave: "ALTA".into(),
+            is_baja: false,
+            tiene_plantilla: false,
+            template_label: "Sin plantilla previa disponible".into(),
+            id_template: "".into(),
+            template_dias_str: "".into(),
+            selected: false,
+        },
+    ]
+}
+
+fn escena_nom_editar(a: &AppData) {
+    a.set_selected_revision_id("r0".into());
+    a.set_nominas_edit_id_nomina("nom-demo-01".into());
+    a.set_nominas_edit_empleado("PEREZ MENDOZA CARLOS ALBERTO (PRUEBA)".into());
+    a.set_nominas_edit_periodo("ABRIL / 2026".into());
+    a.set_nominas_edit_dias_original_str("15".into());
+    a.set_nominas_edit_dias_input("15".into());
+    a.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(conceptos_editables_nom_prueba())));
+    a.set_nominas_edit_total_str("$10,650.50".into());
+    a.set_nominas_edit_is_baja(false);
+    a.set_nominas_edit_baja_warning("".into());
+    a.set_nominas_show_edit_modal(true);
+}
+
+fn escena_nom_copiar(a: &AppData) {
+    a.set_selected_revision_id("r0".into());
+    let templates = vec![
+        NominaTemplateOptionItem {
+            id_nomina: "nom-demo-01".into(),
+            label: "ABRIL / 2026 (15 días - $10,650.50) · QUINCENAL OBRA NORTE".into(),
+            dias: 15.0,
+            dias_str: "15".into(),
+        },
+        NominaTemplateOptionItem {
+            id_nomina: "nom-demo-02".into(),
+            label: "MARZO / 2026 (15 días - $10,650.50)".into(),
+            dias: 15.0,
+            dias_str: "15".into(),
+        },
+    ];
+    let labels: Vec<SharedString> = templates.iter().map(|t| t.label.clone()).collect();
+    a.set_nominas_copy_id_empleado("emp-demo-01".into());
+    a.set_nominas_copy_empleado("PEREZ MENDOZA CARLOS ALBERTO (PRUEBA)".into());
+    a.set_nominas_copy_templates_list(ModelRc::new(VecModel::from(templates)));
+    a.set_nominas_copy_template_labels(ModelRc::new(VecModel::from(labels)));
+    a.set_nominas_copy_selected_template_idx(0);
+    a.set_nominas_copy_target_mes_idx(3);
+    a.set_nominas_copy_target_anio("2026".into());
+    a.set_nominas_copy_dias_original_str("15".into());
+    a.set_nominas_copy_dias_input("15".into());
+    a.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(conceptos_editables_nom_prueba())));
+    a.set_nominas_copy_total_str("$10,650.50".into());
+    a.set_nominas_show_copy_modal(true);
+}
+
+fn escena_nom_percepciones(a: &AppData) {
+    a.set_selected_revision_id("r0".into());
+    let detalle = vec![
+        NominaPercepcionItem {
+            clave: "001".into(),
+            concepto: "SUELDOS Y SALARIOS".into(),
+            tipo_sat: "001".into(),
+            importe_str: "$8,500.00".into(),
+            gravado_str: "$8,500.00".into(),
+            exento_str: "$0.00".into(),
+        },
+        NominaPercepcionItem {
+            clave: "038".into(),
+            concepto: CONCEPTO_LARGO_NOM_PRUEBA.into(),
+            tipo_sat: "038".into(),
+            importe_str: "$1,250.50".into(),
+            gravado_str: "$1,250.50".into(),
+            exento_str: "$0.00".into(),
+        },
+        NominaPercepcionItem {
+            clave: "049".into(),
+            concepto: "VALES DE DESPENSA MENSUAL".into(),
+            tipo_sat: "029".into(),
+            importe_str: "$900.00".into(),
+            gravado_str: "$0.00".into(),
+            exento_str: "$900.00".into(),
+        },
+    ];
+    a.set_nominas_percepciones_empleado("PEREZ MENDOZA CARLOS ALBERTO (PRUEBA)".into());
+    a.set_nominas_percepciones_periodo("ABRIL / 2026".into());
+    a.set_nominas_percepciones_detalle(ModelRc::new(VecModel::from(detalle)));
+    a.set_nominas_percepciones_total_str("$10,650.50".into());
+    a.set_nominas_show_percepciones(true);
+}
+
+fn escena_nom_faltantes(a: &AppData) {
+    a.set_selected_revision_id("r0".into());
+    let lista_faltantes = faltantes_nom_prueba();
+    let total = lista_faltantes.len() as i32;
+    let seleccionadas = lista_faltantes.iter().filter(|f| f.selected).count() as i32;
+    a.set_nominas_faltantes_list(ModelRc::new(VecModel::from(lista_faltantes)));
+    a.set_nominas_faltantes_count(total);
+    a.set_nominas_faltantes_selected_count(seleccionadas);
+    a.set_nominas_faltantes_all_selected(false);
+    a.set_nominas_faltantes_status_msg("4 trabajador-mes con días de obra sin nómina.".into());
+    a.set_nominas_show_faltantes_modal(true);
 }
 
 fn escena_corp02_cuotas(a: &AppData) {
@@ -3700,4 +3951,28 @@ fn escena_asig_obra_tiene_dos_obras_y_revision_larga() {
         ASIG_OBRA_REV_NOMBRE,
         "REVISION FICTICIA JUNIO JULIO 2025 EDIFICIO CORPORATIVO"
     );
+}
+
+#[test]
+fn escenas_modales_nominas_registradas_con_datos_largos() {
+    for nombre in ["nom_editar", "nom_copiar", "nom_percepciones", "nom_faltantes"] {
+        let escena = ESCENAS
+            .iter()
+            .find(|e| e.nombre == nombre)
+            .unwrap_or_else(|| panic!("falta la escena {nombre}"));
+        assert_eq!(escena.vista, 9, "la escena {nombre} debe abrirse en la vista 9");
+    }
+
+    let conceptos = conceptos_editables_nom_prueba();
+    assert!(conceptos.len() >= 3);
+    assert!(conceptos
+        .iter()
+        .any(|c| c.concepto.as_str() == CONCEPTO_LARGO_NOM_PRUEBA));
+
+    let faltantes = faltantes_nom_prueba();
+    assert_eq!(faltantes.len(), 4);
+    assert_eq!(faltantes.iter().filter(|f| f.selected).count(), 1);
+    assert!(faltantes
+        .iter()
+        .any(|f| f.template_label.chars().count() >= 50));
 }
