@@ -11,6 +11,9 @@ component ObraBoton inherits Rectangle {
 
     property <bool> activo: root.habilitado && !AppData.asig_procesando && (root.solo_consulta || !AppData.revision_solo_lectura);
 
+    min-width: lay.min-width;
+    preferred-width: lay.preferred-width;
+    horizontal-stretch: 0;
     height: 30px;
     border-radius: 6px;
     background: root.primario
@@ -20,7 +23,7 @@ component ObraBoton inherits Rectangle {
     border-color: root.primario ? #1d4ed8 : #cbd5e1;
     opacity: root.activo ? 1.0 : 0.45;
 
-    HorizontalLayout {
+    lay := HorizontalLayout {
         alignment: center;
         padding-left: 10px;
         padding-right: 10px;
@@ -31,7 +34,6 @@ component ObraBoton inherits Rectangle {
             font-weight: 700;
             color: root.primario ? #ffffff : #475569;
             vertical-alignment: center;
-            overflow: elide;
         }
     }
 
@@ -79,14 +81,15 @@ component TarjetaObraItem inherits Rectangle {
     in property <bool> activa: false;
     callback clicked();
 
-    height: 138px;
+    // El alto sale del contenido para que la descripción pueda bajar de línea sin recortarse.
+    min-height: contenido.min-height;
+    preferred-height: contenido.preferred-height;
     border-radius: 8px;
     border-width: root.activa ? 2px : 1px;
     border-color: root.activa ? #1d4ed8 : #cbd5e1;
     background: root.activa ? #eff6ff : (tarjeta_touch.has-hover ? #f8fafc : #ffffff);
-    clip: true;
 
-    VerticalLayout {
+    contenido := VerticalLayout {
         padding: 10px;
         spacing: 3px;
 
@@ -98,6 +101,7 @@ component TarjetaObraItem inherits Rectangle {
                 font-weight: 800;
                 color: #0f172a;
                 vertical-alignment: center;
+                horizontal-stretch: 0;
             }
             if root.t.label != root.t.numero : Text {
                 text: root.t.label;
@@ -105,8 +109,9 @@ component TarjetaObraItem inherits Rectangle {
                 font-weight: 600;
                 color: #334155;
                 vertical-alignment: center;
-                overflow: elide;
+                wrap: word-wrap;
                 horizontal-stretch: 1;
+                min-width: 0px;
             }
         }
 
@@ -378,6 +383,7 @@ export component AsignacionObraView inherits FocusScope {
                     content-width: self.width;
 
                     VerticalLayout {
+                        alignment: start;
                         spacing: 8px;
                         padding-right: 6px;
 
@@ -426,6 +432,7 @@ export component AsignacionObraView inherits FocusScope {
 
                 HorizontalLayout {
                     spacing: 10px;
+                    cross-axis-alignment: center;
 
                     Text {
                         text: AppData.asig_obra_sel_titulo;
@@ -433,16 +440,19 @@ export component AsignacionObraView inherits FocusScope {
                         font-weight: 800;
                         color: #0f172a;
                         vertical-alignment: center;
-                        overflow: elide;
+                        wrap: word-wrap;
                         horizontal-stretch: 1;
+                        min-width: 0px;
                     }
 
                     ObraBoton {
+                        cross-axis-self-alignment: center;
                         texto: "Quitar seleccionados";
                         clicked => { AppLogic.asig_obra_quitar_seleccionados(); }
                     }
 
                     ObraBoton {
+                        cross-axis-self-alignment: center;
                         texto: "Agregar empleados…";
                         primario: true;
                         clicked => { AppLogic.asig_obra_abrir_agregar(); }

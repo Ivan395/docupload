@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::{Datelike, NaiveDate};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use uuid::Uuid;
 
 use crate::db::nominas_reporte::{
@@ -581,6 +581,24 @@ fn map_conceptos_to_slint(conceptos: &[NominaConceptoEditableDb]) -> Vec<NominaE
         .collect()
 }
 
+/// Actualiza en su lugar las filas cambiadas de un modelo de conceptos editables
+/// para no destruir el campo de texto con foco. Devuelve `false` si la cantidad
+/// de filas no coincide, para que el llamador reemplace el modelo completo.
+pub fn actualizar_conceptos_en_modelo(
+    modelo: &ModelRc<NominaEditableConceptoItem>,
+    nuevas: &[NominaEditableConceptoItem],
+) -> bool {
+    if modelo.row_count() != nuevas.len() {
+        return false;
+    }
+    for (i, despues) in nuevas.iter().enumerate() {
+        if modelo.row_data(i).as_ref() != Some(despues) {
+            modelo.set_row_data(i, despues.clone());
+        }
+    }
+    true
+}
+
 fn render_faltantes_ui(d: &AppData, state: &NominasSessionState) {
     let q = state.faltantes_search.trim().to_lowercase();
     let items: Vec<NominaFaltanteItem> = state
@@ -1075,7 +1093,10 @@ pub fn wire_nominas_callbacks(
                 let total = total_conceptos(&st.edit_conceptos);
                 let slint_conceptos = map_conceptos_to_slint(&st.edit_conceptos);
                 let d = win.global::<AppData>();
-                d.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                let modelo = d.get_nominas_edit_conceptos();
+                if !actualizar_conceptos_en_modelo(&modelo, &slint_conceptos) {
+                    d.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                }
                 d.set_nominas_edit_total_str(fmt_money(total).into());
             }
         }
@@ -1098,7 +1119,10 @@ pub fn wire_nominas_callbacks(
                 let total = total_conceptos(&st.edit_conceptos);
                 let slint_conceptos = map_conceptos_to_slint(&st.edit_conceptos);
                 let d = win.global::<AppData>();
-                d.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                let modelo = d.get_nominas_edit_conceptos();
+                if !actualizar_conceptos_en_modelo(&modelo, &slint_conceptos) {
+                    d.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                }
                 d.set_nominas_edit_total_str(fmt_money(total).into());
             }
         }
@@ -1339,7 +1363,10 @@ pub fn wire_nominas_callbacks(
                 let total = total_conceptos(&st.copy_conceptos);
                 let slint_conceptos = map_conceptos_to_slint(&st.copy_conceptos);
                 let d = win.global::<AppData>();
-                d.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                let modelo = d.get_nominas_copy_conceptos();
+                if !actualizar_conceptos_en_modelo(&modelo, &slint_conceptos) {
+                    d.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                }
                 d.set_nominas_copy_total_str(fmt_money(total).into());
             }
         }
@@ -1362,7 +1389,10 @@ pub fn wire_nominas_callbacks(
                 let total = total_conceptos(&st.copy_conceptos);
                 let slint_conceptos = map_conceptos_to_slint(&st.copy_conceptos);
                 let d = win.global::<AppData>();
-                d.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                let modelo = d.get_nominas_copy_conceptos();
+                if !actualizar_conceptos_en_modelo(&modelo, &slint_conceptos) {
+                    d.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                }
                 d.set_nominas_copy_total_str(fmt_money(total).into());
             }
         }
@@ -1988,6 +2018,93 @@ st.all_rows = filas;
         // Bono: 350 / 7 * 6 = 300.00
         assert_eq!(conceptos[1].importe, 300.0);
         assert_eq!(total_conceptos(&conceptos), 1500.0);
+    }
+
+    struct ModeloConceptosConRegistro {
+        filas: std::cell::RefCell<Vec<NominaEditableConceptoItem>>,
+        avisos: std::cell::RefCell<Vec<usize>>,
+        notify: slint::ModelNotify,
+    }
+
+    impl ModeloConceptosConRegistro {
+        fn crear(
+            filas: Vec<NominaEditableConceptoItem>,
+        ) -> (std::rc::Rc<Self>, ModelRc<NominaEditableConceptoItem>) {
+            let rc = std::rc::Rc::new(Self {
+                filas: std::cell::RefCell::new(filas),
+                avisos: std::cell::RefCell::new(Vec::new()),
+                notify: slint::ModelNotify::default(),
+            });
+            let modelo = ModelRc::from(rc.clone());
+            (rc, modelo)
+        }
+    }
+
+    impl Model for ModeloConceptosConRegistro {
+        type Data = NominaEditableConceptoItem;
+
+        fn row_count(&self) -> usize {
+            self.filas.borrow().len()
+        }
+
+        fn row_data(&self, row: usize) -> Option<Self::Data> {
+            self.filas.borrow().get(row).cloned()
+        }
+
+        fn set_row_data(&self, row: usize, data: Self::Data) {
+            self.filas.borrow_mut()[row] = data;
+            self.avisos.borrow_mut().push(row);
+            self.notify.row_changed(row);
+        }
+
+        fn model_tracker(&self) -> &dyn slint::ModelTracker {
+            &self.notify
+        }
+    }
+
+    fn concepto_prueba(clave: &str, nombre: &str, original: f64, actual: f64) -> NominaConceptoEditableDb {
+        NominaConceptoEditableDb {
+            id_detalle: Uuid::now_v7(),
+            id_concepto: Uuid::now_v7(),
+            clave: clave.into(),
+            concepto: nombre.into(),
+            importe_original: original,
+            importe: actual,
+        }
+    }
+
+    #[test]
+    fn test_actualizar_conceptos_en_modelo_solo_filas_cambiadas() {
+        let mut conceptos = vec![
+            concepto_prueba("001", "Sueldos de Prueba", 1000.0, 1000.0),
+            concepto_prueba("002", "Bono de Prueba", 500.0, 500.0),
+        ];
+        let (rc, modelo) = ModeloConceptosConRegistro::crear(map_conceptos_to_slint(&conceptos));
+        let ptr_inicial = std::rc::Rc::as_ptr(&rc);
+
+        // Sin cambios: no notifica ninguna fila.
+        assert!(actualizar_conceptos_en_modelo(&modelo, &map_conceptos_to_slint(&conceptos)));
+        assert!(rc.avisos.borrow().is_empty());
+
+        // Secuencia de escritura "1", "15", "150", "1500" sobre la fila 0.
+        for (entrada, esperado) in [("1", 1.0), ("15", 15.0), ("150", 150.0), ("1500", 1500.0)] {
+            conceptos[0].importe = entrada.parse::<f64>().unwrap();
+            let nuevas = map_conceptos_to_slint(&conceptos);
+            assert!(actualizar_conceptos_en_modelo(&modelo, &nuevas));
+            assert_eq!(std::rc::Rc::as_ptr(&rc), ptr_inicial);
+            assert_eq!(modelo.row_data(0).unwrap().importe_actual_str.as_str(), fmt_money(esperado));
+            assert_eq!(total_conceptos(&conceptos), esperado + 500.0);
+        }
+
+        assert_eq!(*rc.avisos.borrow(), vec![0, 0, 0, 0]);
+        assert_eq!(modelo.row_data(0).unwrap().importe_actual_str.as_str(), "$1,500.00");
+        assert_eq!(modelo.row_data(1).unwrap().importe_actual_str.as_str(), "$500.00");
+        assert_eq!(total_conceptos(&conceptos), 2000.0);
+
+        // Longitud distinta: devuelve false sin modificar filas.
+        rc.avisos.borrow_mut().clear();
+        assert!(!actualizar_conceptos_en_modelo(&modelo, &[]));
+        assert!(rc.avisos.borrow().is_empty());
     }
 }
 

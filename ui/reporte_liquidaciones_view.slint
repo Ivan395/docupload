@@ -255,6 +255,17 @@ component ReporteEmpleadoMultiFilterWidget inherits Rectangle {
     border-width: AppData.reporte_unique_empleados_filter_active ? 1.5px : 1px;
     border-color: AppData.reporte_unique_empleados_filter_active ? #2563eb : (emp_filter_touch.has-hover ? #93c5fd : #cbd5e1);
 
+    emp_filter_touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if emp_pop.is-open {
+                emp_pop.close();
+            } else {
+                emp_pop.show();
+            }
+        }
+    }
+
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -313,17 +324,6 @@ component ReporteEmpleadoMultiFilterWidget inherits Rectangle {
                 colorize: AppData.reporte_unique_empleados_filter_active ? #2563eb : #94a3b8;
                 width: 14px;
                 height: 14px;
-            }
-        }
-    }
-
-    emp_filter_touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            if emp_pop.is-open {
-                emp_pop.close();
-            } else {
-                emp_pop.show();
             }
         }
     }
@@ -1051,25 +1051,22 @@ export component ReporteLiquidacionesView inherits FocusScope {
             spacing: 12px;
             vertical-stretch: 0;
 
-            // 1. Encabezado Superior: título y botones de acción en un FlexboxLayout.
-            // Si el título y los botones no caben en una fila, la envoltura pasa los botones a otra línea sin desbordar.
-            FlexboxLayout {
+            // 1. Encabezado Superior: icono + título en su propia fila encima de los botones,
+            // para que el alto salga del texto envuelto sin encimarse con los botones ni la barra superior.
+            VerticalLayout {
                 spacing: 10px;
-                alignment: space-between;
-                cross-axis-alignment: center;
 
                 HorizontalLayout {
                     cross-axis-alignment: center;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
                     spacing: 10px;
-                    alignment: start;
 
                     Image {
                         source: @image-url("assets/icons/chart-bar.svg");
                         colorize: #1e3a8a;
                         width: 24px;
                         height: 24px;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: center;
                     }
 
                     Text {
@@ -1081,80 +1078,87 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-weight: 800;
                         color: #0f172a;
                         vertical-alignment: center;
-                        overflow: elide;
+                        wrap: word-wrap;
                         horizontal-stretch: 1;
                         min-width: 0px;
                     }
                 }
 
-                // Acceso al historial de entregables IMSS emitidos para esta revisión
-                BotonAccion {
-                    icono: @image-url("assets/icons/archive.svg");
-                    texto: "Historial de entregables";
-                    fondo: #ffffff;
-                    fondo-hover: #e2e8f0;
-                    color-texto: #334155;
-                    borde: #94a3b8;
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.entregable_abrir_historial(); }
-                }
-                // Exportar a Excel
-                BotonAccion {
-                    icono: @image-url("assets/icons/download.svg");
-                    texto: "Exportar a Excel (.xlsx)";
-                    fondo: #16a34a;
-                    fondo-hover: #15803d;
-                    color-texto: #ffffff;
+                // Botones de acción con alineación al inicio y separación fija, sin huecos grandes entre ellos.
+                FlexboxLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    cross-axis-alignment: center;
 
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.exportar_reporte_liquidaciones_excel(); }
-                }
-                // Exportar SUA
-                BotonAccion {
-                    icono: @image-url("assets/icons/file-text.svg");
-                    texto: "Exportar SUA";
-                    fondo: #d97706;
-                    fondo-hover: #b45309;
-                    color-texto: #ffffff;
+                    // Acceso al historial de entregables IMSS emitidos para esta revisión
+                    BotonAccion {
+                        icono: @image-url("assets/icons/archive.svg");
+                        texto: "Historial de entregables";
+                        fondo: #ffffff;
+                        fondo-hover: #e2e8f0;
+                        color-texto: #334155;
+                        borde: #94a3b8;
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.entregable_abrir_historial(); }
+                    }
+                    // Exportar a Excel
+                    BotonAccion {
+                        icono: @image-url("assets/icons/download.svg");
+                        texto: "Exportar a Excel (.xlsx)";
+                        fondo: #16a34a;
+                        fondo-hover: #15803d;
+                        color-texto: #ffffff;
 
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.reporte_abrir_modal_exportar_sua(); }
-                }
-                // Sincronizar con cédulas (recarga conservando ediciones)
-                BotonAccion {
-                    icono: @image-url("assets/icons/refresh.svg");
-                    texto: "Sincronizar con cédulas";
-                    fondo: #1d4ed8;
-                    fondo-hover: #1e40af;
-                    color-texto: #ffffff;
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.exportar_reporte_liquidaciones_excel(); }
+                    }
+                    // Exportar SUA
+                    BotonAccion {
+                        icono: @image-url("assets/icons/file-text.svg");
+                        texto: "Exportar SUA";
+                        fondo: #d97706;
+                        fondo-hover: #b45309;
+                        color-texto: #ffffff;
 
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.reload_reporte_liquidaciones(); }
-                }
-                // Asistente de asignación masiva
-                BotonAccion {
-                    icono: @image-url("assets/icons/wand.svg");
-                    texto: "Asistente de asignación";
-                    fondo: #7c3aed;
-                    fondo-hover: #6d28d9;
-                    color-texto: #ffffff;
-                    habilitado: !AppData.revision_solo_lectura;
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.reporte_abrir_modal_exportar_sua(); }
+                    }
+                    // Sincronizar con cédulas (recarga conservando ediciones)
+                    BotonAccion {
+                        icono: @image-url("assets/icons/refresh.svg");
+                        texto: "Sincronizar con cédulas";
+                        fondo: #1d4ed8;
+                        fondo-hover: #1e40af;
+                        color-texto: #ffffff;
 
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppData.reporte_tab_idx = 1;
-                        AppLogic.asig_asistente_abrir(); }
-                }
-                // Revertir Cambios
-                BotonAccion {
-                    icono: @image-url("assets/icons/undo.svg");
-                    texto: "Revertir Cambios";
-                    fondo: #ffffff;
-                    fondo-hover: #e2e8f0;
-                    color-texto: #475569;
-                    borde: #cbd5e1;
-                    habilitado: !AppData.revision_solo_lectura;
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.revertir_reporte_liquidaciones(); }
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.reload_reporte_liquidaciones(); }
+                    }
+                    // Asistente de asignación masiva
+                    BotonAccion {
+                        icono: @image-url("assets/icons/wand.svg");
+                        texto: "Asistente de asignación";
+                        fondo: #7c3aed;
+                        fondo-hover: #6d28d9;
+                        color-texto: #ffffff;
+                        habilitado: !AppData.revision_solo_lectura;
+
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppData.reporte_tab_idx = 1;
+                            AppLogic.asig_asistente_abrir(); }
+                    }
+                    // Revertir Cambios
+                    BotonAccion {
+                        icono: @image-url("assets/icons/undo.svg");
+                        texto: "Revertir Cambios";
+                        fondo: #ffffff;
+                        fondo-hover: #e2e8f0;
+                        color-texto: #475569;
+                        borde: #cbd5e1;
+                        habilitado: !AppData.revision_solo_lectura;
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.revertir_reporte_liquidaciones(); }
+                    }
                 }
             }
 
@@ -5663,6 +5667,14 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                                     // Días Obra (Editable Inline)
                                     Rectangle {
+                                        // Mantiene el texto al día cuando otro renglón cambia este por reparto.
+                                        property <string> dias_sync: worker.dias_obra_str;
+                                        changed dias_sync => {
+                                            if (!dias_batch_input.has-focus) {
+                                                dias_batch_input.text = self.dias_sync;
+                                            }
+                                        }
+
                                         width: 88px;
                                         height: 25px;
                                         horizontal-stretch: 0;
@@ -5684,6 +5696,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             width: parent.width - 8px;
                                             height: parent.height;
                                             single-line: true;
+                                            input-type: number;
                                             font-size: 11.5px;
                                             color: worker.has_error ? #991b1b : #0f172a;
                                             selection-background-color: #bfdbfe;
@@ -5693,6 +5706,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             text: worker.dias_obra_str;
                                             edited => {
                                                 AppLogic.reporte_batch_worker_dias_changed(worker.id, self.text);
+                                                if (self.text.is-float() && self.text.to-float() > worker.dias_obra) {
+                                                    self.text = worker.dias_obra_str;
+                                                }
+                                            }
+                                            accepted => {
+                                                self.text = worker.dias_obra_str;
+                                            }
+                                            changed has-focus => {
+                                                if (!self.has-focus) {
+                                                    self.text = worker.dias_obra_str;
+                                                }
                                             }
                                         }
                                     }

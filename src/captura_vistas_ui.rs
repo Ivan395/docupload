@@ -104,6 +104,7 @@ const ESCENAS: &[Escena] = &[
     Escena { nombre: "plazos_tramite", vista: 3, preparar: escena_plazos_tramite },
     Escena { nombre: "seguimiento_vacio", vista: 8, preparar: escena_seguimiento_vacio },
     Escena { nombre: "seguimiento_resumen", vista: 8, preparar: escena_seguimiento_resumen },
+    Escena { nombre: "cal_festivos", vista: 8, preparar: escena_cal_festivos },
     Escena { nombre: "movimientos", vista: 9, preparar: escena_movimientos },
     Escena { nombre: "movimientos_pocos", vista: 9, preparar: escena_movimientos_pocos },
     Escena { nombre: "movimientos_editar", vista: 9, preparar: escena_movimientos_editar },
@@ -552,6 +553,12 @@ fn limpiar_escena(a: &AppData) {
     a.set_corp01_mostrar(false);
     a.set_corp03_mostrar(false);
     a.set_seguimiento_mostrar(false);
+    a.set_cal_active_tab(0);
+    a.set_cal_holiday_catalog_year(2026);
+    a.set_cal_holiday_catalog_count(0);
+    a.set_cal_holiday_search_text("".into());
+    a.set_cal_holidays_list(ModelRc::default());
+    a.set_cal_total_holidays_count(0);
     a.set_plazos_mostrar(false);
     a.set_show_edit_cliente_modal(false);
     a.set_edit_cliente_membrete_tiene(false);
@@ -1289,6 +1296,42 @@ fn escena_seguimiento_resumen(a: &AppData) {
     a.set_seguimiento_mostrar(true);
 }
 
+/// Días festivos falsos (oficiales y uno personalizado) para la escena del catálogo.
+fn festivos_ejemplo_cal() -> Vec<CalendarHolidayItem> {
+    let filas = [
+        ("hol-ofi-1", "01/01/2026", "2026-01-01", "Jueves", "Año Nuevo", true),
+        ("hol-ofi-2", "02/02/2026", "2026-02-02", "Lunes", "Día de la Constitución (primer lunes de febrero)", true),
+        ("hol-ofi-3", "16/03/2026", "2026-03-16", "Lunes", "Natalicio de Benito Juárez (tercer lunes de marzo)", true),
+        ("hol-ofi-4", "01/05/2026", "2026-05-01", "Viernes", "Día del Trabajo", true),
+        ("hol-usr-1", "20/07/2026", "2026-07-20", "Lunes", "Suspensión administrativa de prueba", false),
+        ("hol-ofi-5", "16/09/2026", "2026-09-16", "Miércoles", "Día de la Independencia", true),
+        ("hol-ofi-6", "16/11/2026", "2026-11-16", "Lunes", "Revolución Mexicana (tercer lunes de noviembre)", true),
+        ("hol-ofi-7", "25/12/2026", "2026-12-25", "Viernes", "Navidad", true),
+    ];
+    filas
+        .into_iter()
+        .map(|(id, fecha_str, fecha_iso, dia_semana, motivo, es_sistema)| CalendarHolidayItem {
+            id: id.into(),
+            fecha_str: fecha_str.into(),
+            fecha_iso: fecha_iso.into(),
+            dia_semana: dia_semana.into(),
+            motivo: motivo.into(),
+            es_sistema,
+        })
+        .collect()
+}
+
+fn escena_cal_festivos(a: &AppData) {
+    let festivos = festivos_ejemplo_cal();
+    let total = festivos.len() as i32;
+    a.set_cal_active_tab(1);
+    a.set_cal_holiday_catalog_year(2026);
+    a.set_cal_holiday_catalog_count(total);
+    a.set_cal_total_holidays_count(total);
+    a.set_cal_holiday_search_text("".into());
+    a.set_cal_holidays_list(ModelRc::new(VecModel::from(festivos)));
+}
+
 fn preparar_documentos_base(a: &AppData) {
     a.set_doc_subtitulo("CONSTRUCTORA DEMO DEL NORTE SA DE CV · 0503/CCE/2026/0220S".into());
     a.set_doc_tab(0);
@@ -1665,28 +1708,62 @@ fn escena_movimientos_editar(a: &AppData) {
     a.set_mov_mostrar(true);
 }
 
-/// Pestaña "Asignación por obra" con una obra elegida: las columnas deben quedar bajo su encabezado.
+const ASIG_OBRA_LARGA_NUM: &str = "C0000101";
+const ASIG_OBRA_LARGA_DESC: &str =
+    "EDIFICACION COMERCIAL Y ESTACIONAMIENTO SUBTERRANEO DE PRUEBA ETAPA DOS";
+const ASIG_OBRA_REV_FOLIO: &str = "0503/CCE/2025/0002";
+const ASIG_OBRA_REV_NOMBRE: &str =
+    "REVISION FICTICIA JUNIO JULIO 2025 EDIFICIO CORPORATIVO";
+
+fn obras_escena_asig_obra() -> Vec<AsigObraTarjeta> {
+    vec![
+        AsigObraTarjeta {
+            id_obra: "1".into(),
+            numero: "C1229500".into(),
+            label: "C1229500".into(),
+            vigencia: "13/04/2026 – 09/09/2026".into(),
+            monto: "$1,598,220.00".into(),
+            empleados: 2,
+            empleado_mes: 12,
+            dias: 300,
+            gps: "$991.72".into(),
+            valor_guarderia: "$99,172.00".into(),
+            limite_18: "$287,679.60".into(),
+            supera_18: false,
+            sin_monto: false,
+            color_idx: 0,
+        },
+        AsigObraTarjeta {
+            id_obra: "2".into(),
+            numero: ASIG_OBRA_LARGA_NUM.into(),
+            label: ASIG_OBRA_LARGA_DESC.into(),
+            vigencia: "01/06/2025 – 31/07/2025".into(),
+            monto: "$2,450,000.00".into(),
+            empleados: 6,
+            empleado_mes: 12,
+            dias: 240,
+            gps: "$1,120.50".into(),
+            valor_guarderia: "$112,050.00".into(),
+            limite_18: "$441,000.00".into(),
+            supera_18: false,
+            sin_monto: false,
+            color_idx: 1,
+        },
+    ]
+}
+
+/// Pestaña "Asignación por obra" con dos obras (la segunda con descripción larga seleccionada)
+/// y una revisión con folio y nombre largo para comprobar que los títulos bajan de renglón.
 fn escena_asig_obra(a: &AppData) {
     a.set_reporte_liquidaciones_access_allowed(true);
     a.set_reporte_tab_idx(2);
-    a.set_asig_obra_tarjetas(ModelRc::new(VecModel::from(vec![AsigObraTarjeta {
-        id_obra: "1".into(),
-        numero: "C1229500".into(),
-        label: "C1229500".into(),
-        vigencia: "13/04/2026 – 09/09/2026".into(),
-        monto: "$1,598,220.00".into(),
-        empleados: 2,
-        empleado_mes: 12,
-        dias: 300,
-        gps: "$991.72".into(),
-        valor_guarderia: "$99,172.00".into(),
-        limite_18: "$287,679.60".into(),
-        supera_18: false,
-        sin_monto: false,
-        color_idx: 0,
-    }])));
-    a.set_asig_obra_sel_id("1".into());
-    a.set_asig_obra_sel_titulo("C1229500".into());
+    a.set_selected_revision_folio(ASIG_OBRA_REV_FOLIO.into());
+    a.set_selected_revision_nombre(ASIG_OBRA_REV_NOMBRE.into());
+    let tarjetas = obras_escena_asig_obra();
+    let sel = &tarjetas[1];
+    a.set_asig_obra_sel_id(sel.id_obra.clone());
+    a.set_asig_obra_sel_titulo(format!("{} · {}", sel.numero, sel.label).into());
+    a.set_asig_obra_tarjetas(ModelRc::new(VecModel::from(tarjetas)));
     let filas: Vec<AsigObraRenglon> = (0..8)
         .map(|i| AsigObraRenglon {
             id_reporte: format!("{i}").into(),
@@ -3140,6 +3217,418 @@ fn fecha_se_borra_con_teclado() {
     );
 }
 
+/// Borra y escribe en el primer campo «D. Obra (Edit.)» del diálogo por lote sin perder el foco.
+#[test]
+#[ignore]
+fn dias_batch_lote_se_edita_con_teclado() {
+    use slint::platform::Key;
+    const MAX_TABULADORES: usize = 80;
+
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
+    llenar_datos(&win);
+    let a = win.global::<AppData>();
+    escena_rep_lote(&a);
+    let mut trabajadores: Vec<ReporteBatchWorkerItem> =
+        slint::Model::iter(&a.get_reporte_batch_edit_workers()).collect();
+    assert_eq!(trabajadores.len(), 6, "la escena rep_lote debe cargar 6 trabajadores");
+    trabajadores[0].dias_obra = 30;
+    trabajadores[0].dias_obra_str = "30".into();
+    trabajadores[0].tope_max = 30;
+    trabajadores[0].total_disponibles = 30;
+    let iniciales = trabajadores.clone();
+    a.set_reporte_batch_edit_workers(ModelRc::new(VecModel::from(trabajadores)));
+    a.set_current_view(7);
+
+    let eventos = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+    {
+        let w = win.as_weak();
+        let ev = eventos.clone();
+        win.global::<AppLogic>().on_reporte_batch_worker_dias_changed(move |id, texto| {
+            ev.borrow_mut().push((id.to_string(), texto.to_string()));
+            if let Some(win) = w.upgrade() {
+                let modelo = win.global::<AppData>().get_reporte_batch_edit_workers();
+                crate::reporte_view_logic::aplicar_dias_lote(&modelo, &id, &texto);
+            }
+        });
+    }
+    win.show().expect("no se pudo mostrar la ventana");
+
+    let timer = slint::Timer::default();
+    let (w, ev) = (win.as_weak(), eventos.clone());
+    let paso = Cell::new(0usize);
+    let fase = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(150), move || {
+        let Some(win) = w.upgrade() else { return };
+        match fase.get() {
+            0 => {
+                paso.set(paso.get() + 1);
+                // Se avanza con el tabulador hasta que el borrado llega al primer campo «D. Obra (Edit.)».
+                pulsar(&win, Key::Tab, false);
+                pulsar(&win, Key::Backspace, false);
+                if !ev.borrow().is_empty() {
+                    fase.set(1);
+                } else if paso.get() >= MAX_TABULADORES {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+            1 => {
+                pulsar(&win, Key::Backspace, false);
+                fase.set(2);
+            }
+            2 => {
+                pulsar(&win, "2", false);
+                fase.set(3);
+            }
+            3 => {
+                pulsar(&win, "0", false);
+                fase.set(4);
+            }
+            _ => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+
+    assert_eq!(
+        eventos.borrow().first().map(|(id, _)| id.as_str()),
+        Some("bw0"),
+        "el tabulador debe llegar al primer campo «D. Obra (Edit.)» (bw0)"
+    );
+    assert_eq!(
+        eventos.borrow().last().map(|(id, t)| (id.as_str(), t.as_str())),
+        Some(("bw0", "20")),
+        "el campo debe seguir recibiendo teclas hasta escribir 20"
+    );
+
+    let modelo_final = win.global::<AppData>().get_reporte_batch_edit_workers();
+    let finales: Vec<ReporteBatchWorkerItem> = slint::Model::iter(&modelo_final).collect();
+    assert_eq!(finales.len(), iniciales.len());
+    assert_eq!(finales[0].dias_obra, 20, "el primer trabajador debe quedar en 20 días");
+    assert_eq!(finales[0].dias_obra_str.as_str(), "20");
+    assert_eq!(&finales[1..], &iniciales[1..], "las demás filas deben seguir iguales");
+}
+
+/// Abre el diálogo «editar nómina», escribe 1500 en el primer concepto y verifica que llega completo.
+#[test]
+#[ignore]
+fn edit_nomina_importe_se_edita_con_teclado() {
+    use crate::db::nominas_reporte::NominaConceptoEditableDb;
+    use crate::nominas_view_logic::{actualizar_conceptos_en_modelo, fmt_money, total_conceptos};
+    use slint::platform::Key;
+    const MAX_TABULADORES: usize = 80;
+
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
+    llenar_datos(&win);
+    let a = win.global::<AppData>();
+    a.set_is_sidebar_open(false);
+    a.set_window_width(1536.0);
+    a.set_current_view(9);
+
+    let iniciales = vec![
+        NominaEditableConceptoItem {
+            id_detalle: "det-1".into(),
+            id_concepto: "con-1".into(),
+            clave: "001".into(),
+            concepto: "Sueldos de Prueba".into(),
+            importe_original: 1000.0,
+            importe_original_str: "$1,000.00".into(),
+            importe_actual_str: "$1,000.00".into(),
+        },
+        NominaEditableConceptoItem {
+            id_detalle: "det-2".into(),
+            id_concepto: "con-2".into(),
+            clave: "002".into(),
+            concepto: "Bono de Prueba".into(),
+            importe_original: 500.0,
+            importe_original_str: "$500.00".into(),
+            importe_actual_str: "$500.00".into(),
+        },
+    ];
+    let estado = Rc::new(RefCell::new(vec![
+        NominaConceptoEditableDb {
+            id_detalle: uuid::Uuid::from_u128(1),
+            id_concepto: uuid::Uuid::from_u128(11),
+            clave: "001".into(),
+            concepto: "Sueldos de Prueba".into(),
+            importe_original: 1000.0,
+            importe: 1000.0,
+        },
+        NominaConceptoEditableDb {
+            id_detalle: uuid::Uuid::from_u128(2),
+            id_concepto: uuid::Uuid::from_u128(12),
+            clave: "002".into(),
+            concepto: "Bono de Prueba".into(),
+            importe_original: 500.0,
+            importe: 500.0,
+        },
+    ]));
+    a.set_nominas_edit_empleado("PEREZ LOPEZ PRUEBA".into());
+    a.set_nominas_edit_periodo("ABRIL / 2026".into());
+    a.set_nominas_edit_dias_original_str("15".into());
+    a.set_nominas_edit_dias_input("15".into());
+    a.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(iniciales.clone())));
+    a.set_nominas_edit_total_str("$1,500.00".into());
+    a.set_nominas_edit_is_baja(false);
+    a.set_nominas_show_edit_modal(true);
+
+    let eventos = Rc::new(RefCell::new(Vec::<(i32, String)>::new()));
+    {
+        let w = win.as_weak();
+        let ev = eventos.clone();
+        let st = estado.clone();
+        win.global::<AppLogic>().on_nominas_edit_update_concepto(move |idx, texto| {
+            ev.borrow_mut().push((idx, texto.to_string()));
+            let clean = texto.replace('$', "").replace(',', "").trim().to_string();
+            if let Ok(monto) = clean.parse::<f64>() {
+                let mut conceptos = st.borrow_mut();
+                let i = idx as usize;
+                if i < conceptos.len() {
+                    conceptos[i].importe = monto;
+                    let total = total_conceptos(&conceptos);
+                    let nuevas: Vec<NominaEditableConceptoItem> = conceptos
+                        .iter()
+                        .map(|c| NominaEditableConceptoItem {
+                            id_detalle: if c.clave == "001" { "det-1" } else { "det-2" }.into(),
+                            id_concepto: if c.clave == "001" { "con-1" } else { "con-2" }.into(),
+                            clave: c.clave.clone().into(),
+                            concepto: c.concepto.clone().into(),
+                            importe_original: c.importe_original as f32,
+                            importe_original_str: fmt_money(c.importe_original).into(),
+                            importe_actual_str: fmt_money(c.importe).into(),
+                        })
+                        .collect();
+                    if let Some(win) = w.upgrade() {
+                        let d = win.global::<AppData>();
+                        let modelo = d.get_nominas_edit_conceptos();
+                        if !actualizar_conceptos_en_modelo(&modelo, &nuevas) {
+                            d.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(nuevas)));
+                        }
+                        d.set_nominas_edit_total_str(fmt_money(total).into());
+                    }
+                }
+            }
+        });
+    }
+    win.show().expect("no se pudo mostrar la ventana");
+
+    let timer = slint::Timer::default();
+    let (w, ev) = (win.as_weak(), eventos.clone());
+    let paso = Cell::new(0usize);
+    let fase = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(150), move || {
+        let Some(win) = w.upgrade() else { return };
+        match fase.get() {
+            0 => {
+                paso.set(paso.get() + 1);
+                pulsar(&win, Key::Tab, false);
+                pulsar(&win, Key::Backspace, false);
+                if !ev.borrow().is_empty() {
+                    fase.set(1);
+                } else if paso.get() >= MAX_TABULADORES {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+            1 => {
+                pulsar(&win, "a", true);
+                pulsar(&win, Key::Backspace, false);
+                fase.set(2);
+            }
+            2 => {
+                pulsar(&win, "1", false);
+                fase.set(3);
+            }
+            3 => {
+                pulsar(&win, "5", false);
+                fase.set(4);
+            }
+            4 => {
+                pulsar(&win, "0", false);
+                fase.set(5);
+            }
+            5 => {
+                pulsar(&win, "0", false);
+                fase.set(6);
+            }
+            _ => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+
+    assert_eq!(
+        eventos.borrow().first().map(|(i, _)| *i),
+        Some(0),
+        "el tabulador debe llegar al primer importe editable"
+    );
+    assert_eq!(
+        eventos.borrow().last().map(|(i, t)| (*i, t.as_str())),
+        Some((0, "1500")),
+        "el campo debe seguir recibiendo teclas hasta escribir 1500"
+    );
+    let modelo_final = win.global::<AppData>().get_nominas_edit_conceptos();
+    let finales: Vec<NominaEditableConceptoItem> = slint::Model::iter(&modelo_final).collect();
+    assert_eq!(finales.len(), iniciales.len());
+    assert_eq!(finales[0].importe_actual_str.as_str(), "$1,500.00");
+    assert_eq!(finales[1], iniciales[1], "las demás filas deben seguir iguales");
+    assert_eq!(win.global::<AppData>().get_nominas_edit_total_str().as_str(), "$2,000.00");
+}
+
+/// Simula mover el puntero, pulsar y soltar el botón izquierdo en una coordenada lógica.
+fn clic(win: &MainWindow, x: f32, y: f32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = slint::LogicalPosition::new(x, y);
+    win.window().dispatch_event(WindowEvent::PointerMoved { position });
+    win.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    win.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+}
+
+/// Recorre la franja de botones de las filas de nóminas y comprueba que responden a clic.
+#[test]
+#[ignore]
+fn botones_nominas_responden_a_clic() {
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(2200.0, 900.0));
+    llenar_datos(&win);
+    let a = win.global::<AppData>();
+    a.set_is_sidebar_open(false);
+    a.set_window_width(2200.0);
+    a.set_nominas_table_min_width(2010.0);
+
+    let filas: Vec<NominaRow> = (0..10)
+        .map(|i| NominaRow {
+            idx: i + 1,
+            id_nomina: format!("nom-{i}").into(),
+            id_empleado: format!("emp-{i}").into(),
+            nombre_trabajador: format!("TRABAJADOR PRUEBA {i}").into(),
+            nss: format!("0019990000{i}").into(),
+            periodo_str: "ABRIL / 2026".into(),
+            num_dias_pagados_str: "15".into(),
+            dias_obra_str: "15".into(),
+            dias_cedula_str: "15".into(),
+            dias_delta_str: "0".into(),
+            dias_coinciden: true,
+            total_percepciones_str: "$5,000.00".into(),
+            row_bg_color: slint::Color::from_rgb_u8(255, 255, 255),
+            row_hover_color: slint::Color::from_rgb_u8(248, 250, 252),
+            ..Default::default()
+        })
+        .collect();
+    a.set_nominas_list(ModelRc::new(VecModel::from(filas)));
+    a.set_current_view(9);
+
+    let ediciones = Rc::new(RefCell::new(Vec::<String>::new()));
+    let copias = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+    {
+        let ed = ediciones.clone();
+        win.global::<AppLogic>().on_nominas_open_edit(move |id| {
+            ed.borrow_mut().push(id.to_string());
+        });
+        let cp = copias.clone();
+        win.global::<AppLogic>().on_nominas_open_copy_modal(move |id_emp, id_nom| {
+            cp.borrow_mut().push((id_emp.to_string(), id_nom.to_string()));
+        });
+    }
+    win.show().expect("no se pudo mostrar la ventana");
+
+    let timer = slint::Timer::default();
+    let w = win.as_weak();
+    let paso = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+        let Some(win) = w.upgrade() else { return };
+        if paso.get() == 1 {
+            for ix in (1690..=1840).step_by(15) {
+                for iy in (300..=820).step_by(18) {
+                    clic(&win, ix as f32, iy as f32);
+                }
+            }
+            let _ = slint::quit_event_loop();
+        }
+        paso.set(paso.get() + 1);
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+
+    assert!(
+        !ediciones.borrow().is_empty() && ediciones.borrow().iter().all(|id| id.starts_with("nom-")),
+        "el botón «Días» de nóminas no respondió a clic"
+    );
+    assert!(
+        !copias.borrow().is_empty()
+            && copias.borrow().iter().all(|(e, n)| e.starts_with("emp-") && n.starts_with("nom-")),
+        "el botón «Copiar» de nóminas no respondió a clic"
+    );
+}
+
+/// Recorre la franja de botones «Eliminar» de días festivos y comprueba que responden a clic.
+#[test]
+#[ignore]
+fn boton_eliminar_festivo_responde_a_clic() {
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(1536.0, 900.0));
+    llenar_datos(&win);
+    let a = win.global::<AppData>();
+    a.set_is_sidebar_open(false);
+    a.set_window_width(1536.0);
+    a.set_cal_active_tab(1);
+
+    let festivos: Vec<CalendarHolidayItem> = (0..10)
+        .map(|i| CalendarHolidayItem {
+            id: format!("hol-{i}").into(),
+            fecha_str: format!("{:02}/05/2026", i + 1).into(),
+            fecha_iso: format!("2026-05-{:02}", i + 1).into(),
+            dia_semana: "Lunes".into(),
+            motivo: format!("Festivo de prueba {i}").into(),
+            es_sistema: false,
+        })
+        .collect();
+    a.set_cal_holidays_list(ModelRc::new(VecModel::from(festivos)));
+    a.set_current_view(8);
+
+    let eliminados = Rc::new(RefCell::new(Vec::<String>::new()));
+    {
+        let el = eliminados.clone();
+        win.global::<AppLogic>().on_cal_prompt_delete_holiday(move |id, _, _| {
+            el.borrow_mut().push(id.to_string());
+        });
+    }
+    win.show().expect("no se pudo mostrar la ventana");
+
+    let timer = slint::Timer::default();
+    let w = win.as_weak();
+    let paso = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+        let Some(win) = w.upgrade() else { return };
+        if paso.get() == 1 {
+            for ix in (1340..=1500).step_by(20) {
+                for iy in (240..=780).step_by(18) {
+                    clic(&win, ix as f32, iy as f32);
+                }
+            }
+            let _ = slint::quit_event_loop();
+        }
+        paso.set(paso.get() + 1);
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+
+    assert!(
+        !eliminados.borrow().is_empty() && eliminados.borrow().iter().all(|id| id.starts_with("hol-")),
+        "el botón «Eliminar» de días festivos no respondió a clic"
+    );
+}
+
 #[test]
 fn escenas_dialogos_reporte_registradas_en_vista_7() {
     let esperadas = [
@@ -3161,4 +3650,54 @@ fn escenas_dialogos_reporte_registradas_en_vista_7() {
     }
     assert!(OBRA_LARGA_REP.chars().count() >= 80, "la obra larga debe medir alrededor de 90 caracteres");
     assert_eq!(obras_rep_seis().len(), 6);
+}
+
+#[test]
+fn escena_cal_festivos_registrada_con_oficiales_y_personalizado() {
+    let escena = ESCENAS
+        .iter()
+        .find(|e| e.nombre == "cal_festivos")
+        .expect("falta la escena cal_festivos");
+    assert_eq!(escena.vista, 8, "cal_festivos debe abrirse en la vista 8");
+
+    let festivos = festivos_ejemplo_cal();
+    let oficiales = festivos.iter().filter(|h| h.es_sistema).count();
+    let personalizados = festivos.iter().filter(|h| !h.es_sistema).count();
+    assert!(oficiales >= 1, "debe incluir festivos oficiales");
+    assert_eq!(personalizados, 1, "debe incluir un festivo personalizado");
+    assert!(festivos.iter().all(|h| {
+        !h.id.is_empty()
+            && !h.fecha_str.is_empty()
+            && h.fecha_iso.starts_with("2026-")
+            && !h.dia_semana.is_empty()
+            && !h.motivo.is_empty()
+    }));
+}
+
+#[test]
+fn escena_asig_obra_tiene_dos_obras_y_revision_larga() {
+    let escena = ESCENAS
+        .iter()
+        .find(|e| e.nombre == "asig_obra")
+        .expect("falta la escena asig_obra");
+    assert_eq!(escena.vista, 7, "asig_obra debe abrirse en la vista 7");
+
+    let tarjetas = obras_escena_asig_obra();
+    assert_eq!(tarjetas.len(), 2, "debe mostrar dos obras");
+    let segunda = &tarjetas[1];
+    assert_eq!(segunda.numero.as_str(), "C0000101");
+    assert_eq!(
+        segunda.label.as_str(),
+        "EDIFICACION COMERCIAL Y ESTACIONAMIENTO SUBTERRANEO DE PRUEBA ETAPA DOS"
+    );
+    assert_ne!(segunda.label, segunda.numero, "la etiqueta debe ser distinta del número");
+    assert_eq!(
+        format!("{} · {}", segunda.numero, segunda.label),
+        "C0000101 · EDIFICACION COMERCIAL Y ESTACIONAMIENTO SUBTERRANEO DE PRUEBA ETAPA DOS"
+    );
+    assert!(!ASIG_OBRA_REV_FOLIO.is_empty());
+    assert_eq!(
+        ASIG_OBRA_REV_NOMBRE,
+        "REVISION FICTICIA JUNIO JULIO 2025 EDIFICIO CORPORATIVO"
+    );
 }

@@ -703,7 +703,11 @@ export component NominasView inherits Rectangle {
 
                         for item in AppData.nominas_list : Rectangle {
                             height: 44px;
-                            background: row_area.has-hover ? item.row_hover_color : item.row_bg_color;
+                            background: (row_area.has-hover || btn_dias.has-hover || btn_perc.has-hover || btn_act_ed.has-hover || btn_act_cp.has-hover) ? item.row_hover_color : item.row_bg_color;
+
+                            row_area := TouchArea {
+                                horizontal-stretch: 1;
+                            }
 
                             HorizontalLayout {
                                 padding-left: 10px;
@@ -910,10 +914,6 @@ export component NominasView inherits Rectangle {
 
                                     for m in item.meses : MesDiaChip { mes: m; }
                                 }
-                            }
-
-                            row_area := TouchArea {
-                                horizontal-stretch: 1;
                             }
                         }
                     }
@@ -1379,6 +1379,14 @@ export component NominasView inherits Rectangle {
                         spacing: 4px;
 
                         for cp[idx] in AppData.nominas_edit_conceptos : Rectangle {
+                            // Mantiene el texto al día cuando el modelo cambia este importe sin foco.
+                            property <string> importe_sync: cp.importe_actual_str;
+                            changed importe_sync => {
+                                if (!edit_importe_input.has-focus) {
+                                    edit_importe_input.text = self.importe_sync;
+                                }
+                            }
+
                             height: 36px;
                             background: #ffffff;
                             border-radius: 5px;
@@ -1392,13 +1400,18 @@ export component NominasView inherits Rectangle {
                                 Text { width: 70px; text: cp.clave; font-size: 11px; font-family: "Noto Sans Mono"; color: #475569; vertical-alignment: center; }
                                 Text { horizontal-stretch: 1; text: cp.concepto; font-size: 11px; font-weight: 600; color: #0f172a; vertical-alignment: center; overflow: elide; }
                                 Text { width: 110px; text: cp.importe_original_str; font-size: 11px; color: #64748b; horizontal-alignment: right; vertical-alignment: center; }
-                                LineEdit {
+                                edit_importe_input := LineEdit {
                                     width: 130px;
                                     height: 28px;
                                     cross-axis-self-alignment: center;
                                     text: cp.importe_actual_str;
                                     enabled: !AppData.nominas_edit_is_baja;
                                     edited(val) => { AppLogic.nominas_edit_update_concepto(idx, val); }
+                                    changed has-focus => {
+                                        if (!self.has-focus) {
+                                            self.text = cp.importe_actual_str;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1674,6 +1687,14 @@ export component NominasView inherits Rectangle {
                         spacing: 4px;
 
                         for cp[idx] in AppData.nominas_copy_conceptos : Rectangle {
+                            // Mantiene el texto al día cuando el modelo cambia este importe sin foco.
+                            property <string> importe_sync: cp.importe_actual_str;
+                            changed importe_sync => {
+                                if (!copy_importe_input.has-focus) {
+                                    copy_importe_input.text = self.importe_sync;
+                                }
+                            }
+
                             height: 36px;
                             background: #ffffff;
                             border-radius: 5px;
@@ -1687,12 +1708,17 @@ export component NominasView inherits Rectangle {
                                 Text { width: 70px; text: cp.clave; font-size: 11px; font-family: "Noto Sans Mono"; color: #475569; vertical-alignment: center; }
                                 Text { horizontal-stretch: 1; text: cp.concepto; font-size: 11px; font-weight: 600; color: #0f172a; vertical-alignment: center; overflow: elide; }
                                 Text { width: 110px; text: cp.importe_original_str; font-size: 11px; color: #64748b; horizontal-alignment: right; vertical-alignment: center; }
-                                LineEdit {
+                                copy_importe_input := LineEdit {
                                     width: 130px;
                                     height: 28px;
                                     cross-axis-self-alignment: center;
                                     text: cp.importe_actual_str;
                                     edited(val) => { AppLogic.nominas_copy_update_concepto(idx, val); }
+                                    changed has-focus => {
+                                        if (!self.has-focus) {
+                                            self.text = cp.importe_actual_str;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1967,10 +1993,12 @@ export component NominasView inherits Rectangle {
 
                         for f[idx] in AppData.nominas_faltantes_list : Rectangle {
                             height: 40px;
-                            background: f_row.has-hover ? #f8fafc : (f.selected ? #eff6ff : #ffffff);
+                            background: (f_row.has-hover || btn_f_cr.has-hover) ? #f8fafc : (f.selected ? #eff6ff : #ffffff);
                             border-radius: 4px;
                             border-width: 1px;
                             border-color: f.selected ? #bfdbfe : #f1f5f9;
+
+                            f_row := TouchArea { horizontal-stretch: 1; }
 
                             HorizontalLayout {
                                 padding-left: 10px;
@@ -2069,8 +2097,6 @@ export component NominasView inherits Rectangle {
                                     }
                                 }
                             }
-
-                            f_row := TouchArea { horizontal-stretch: 1; }
                         }
                     }
                 }
