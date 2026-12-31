@@ -15,13 +15,16 @@ export component TopBar inherits Rectangle {
         cross-axis-alignment: center;
         padding-left: 24px;
         padding-right: 24px;
+        spacing: 12px;
         alignment: space-between;
 
         // Izquierda: Breadcrumbs y Contexto
         HorizontalLayout {
             cross-axis-alignment: center;
             spacing: 12px;
-            alignment: center;
+            alignment: start;
+            horizontal-stretch: 1;
+            min-width: 0px;
 
             // Botón Hamburguesa ☰ para mostrar el Sidebar cuando está oculto
             if !AppData.is_sidebar_open : Rectangle {
@@ -49,6 +52,7 @@ export component TopBar inherits Rectangle {
 
             if AppData.current_view != 0 && AppData.current_view != 1 && AppData.current_view != 11 : Rectangle {
                 height: 34px;
+                horizontal-stretch: 0;
                 border-radius: 6px;
                 background: back_touch.has-hover ? #eff6ff : #f8fafc;
                 border-width: 1px;
@@ -115,7 +119,9 @@ export component TopBar inherits Rectangle {
             if AppData.current_view >= 2 && AppData.current_view != 11 && AppData.current_view != 12 : HorizontalLayout {
                 cross-axis-alignment: center;
                 spacing: 10px;
-                alignment: center;
+                alignment: start;
+                horizontal-stretch: 1;
+                min-width: 0px;
 
                 Rectangle {
                     width: 2px;
@@ -123,20 +129,41 @@ export component TopBar inherits Rectangle {
                     background: #cbd5e1;
                 }
 
-                // Nombre del cliente: se recorta con elipsis y cede espacio antes que los demás elementos
-                Text {
-                    text: AppData.selected_cliente_nombre != "" ? AppData.selected_cliente_nombre : "Cliente Seleccionado";
-                    font-size: 15px;
-                    font-weight: 800;
-                    color: #0f172a;
-                    vertical-alignment: center;
-                    overflow: elide;
+                // Nombre del cliente: baja a dos renglones con letra menor si no cabe en uno,
+                // sin agrandar la barra ni empujar los controles de la derecha.
+                cliente_nombre_caja := Rectangle {
                     horizontal-stretch: 1;
                     min-width: 0px;
+                    preferred-width: medidor_cliente.preferred-width + 1px;
+                    max-width: medidor_cliente.preferred-width + 1px;
+                    height: 54px;
+                    clip: true;
+
+                    // Medidor oculto a 15 px para decidir sin ciclos si el nombre cabe en un renglón
+                    medidor_cliente := Text {
+                        visible: false;
+                        text: AppData.selected_cliente_nombre != "" ? AppData.selected_cliente_nombre : "Cliente Seleccionado";
+                        font-size: 15px;
+                        font-weight: 800;
+                    }
+
+                    Text {
+                        property <bool> dos_renglones: medidor_cliente.preferred-width > cliente_nombre_caja.width + 1px;
+                        x: 0px;
+                        width: cliente_nombre_caja.width;
+                        height: parent.height;
+                        text: AppData.selected_cliente_nombre != "" ? AppData.selected_cliente_nombre : "Cliente Seleccionado";
+                        font-size: self.dos_renglones ? 12px : 15px;
+                        font-weight: 800;
+                        color: #0f172a;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
                 }
 
                 if AppData.selected_cliente_rfc != "" : Rectangle {
                     height: 24px;
+                    horizontal-stretch: 0;
                     border-radius: 4px;
                     background: #eff6ff;
                     border-width: 1px;
@@ -196,6 +223,7 @@ export component TopBar inherits Rectangle {
             cross-axis-alignment: center;
             spacing: 12px;
             alignment: center;
+            horizontal-stretch: 0;
 
             // Botón / Indicador de Actualización Disponible
             if AppData.update_available : Rectangle {

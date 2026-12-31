@@ -2,6 +2,7 @@
 import { ScrollView, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic, DocumentoUi, ItemControlUi } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 
 component PestanaDoc inherits Rectangle {
     in property <string> texto;
@@ -149,7 +150,7 @@ export component DocumentosModal inherits ModalOverlay {
                         font-size: 12px;
                         font-weight: 600;
                         color: #64748b;
-                        overflow: elide;
+                        wrap: word-wrap;
                     }
                 }
 
@@ -185,6 +186,7 @@ export component DocumentosModal inherits ModalOverlay {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
+                    cross-axis-self-alignment: start;
 
                     PestanaDoc {
                         texto: "De la revisión (" + AppData.doc_count_revision + ")";
@@ -206,26 +208,31 @@ export component DocumentosModal inherits ModalOverlay {
                 if root.puede_editar : HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
+                    cross-axis-self-alignment: start;
 
                     Text {
                         text: "Tipo:";
                         font-size: 12px;
                         font-weight: 700;
                         color: #334155;
+                        height: 34px;
                         vertical-alignment: center;
+                        cross-axis-self-alignment: start;
                     }
 
-                    ComboBox {
+                    SelectorAjustable {
                         width: 170px;
-                        height: 34px;
-                        cross-axis-self-alignment: center;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: start;
+                        limite-superior: root.absolute-position.y + 8px;
+                        limite-inferior: root.absolute-position.y + root.height - 8px;
                         model: AppData.doc_tipos_opciones;
                         current-index <=> AppData.doc_tipo_seleccionado;
                     }
 
                     Rectangle {
                         height: 34px;
-                        cross-axis-self-alignment: center;
+                        cross-axis-self-alignment: start;
                         border-radius: 6px;
                         background: btn_add_doc.has-hover ? #1d4ed8 : #1e3a8a;
 
@@ -406,26 +413,32 @@ export component DocumentosModal inherits ModalOverlay {
                     Text {
                         horizontal-stretch: 1;
                         min-width: 0px;
+                        preferred-width: 0px;
+                        min-height: 34px;
                         text: "Cambiar tipo de «" + AppData.doc_cambiar_nombre + "» a:";
                         font-size: 12px;
                         font-weight: 700;
                         color: #1e3a8a;
                         vertical-alignment: center;
-                        overflow: elide;
+                        cross-axis-self-alignment: start;
+                        wrap: char-wrap;
                     }
 
                     HorizontalLayout {
                         spacing: 8px;
-                        cross-axis-self-alignment: center;
+                        cross-axis-self-alignment: start;
 
-                        ComboBox {
+                        SelectorAjustable {
                             width: 170px;
-                            height: 28px;
-                            cross-axis-self-alignment: center;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: start;
+                            limite-superior: root.absolute-position.y + 8px;
+                            limite-inferior: root.absolute-position.y + root.height - 8px;
                             model: AppData.doc_tipos_opciones;
                             current-index <=> AppData.doc_cambiar_tipo_idx;
                         }
                         BotonAccionFila {
+                            cross-axis-self-alignment: start;
                             texto: "Guardar tipo";
                             bg: #1e3a8a;
                             bg-hover: #1d4ed8;
@@ -439,6 +452,7 @@ export component DocumentosModal inherits ModalOverlay {
                             }
                         }
                         BotonAccionFila {
+                            cross-axis-self-alignment: start;
                             texto: "Cancelar";
                             bg: #ffffff;
                             bg-hover: #f1f5f9;
@@ -621,11 +635,12 @@ export component DocumentosModal inherits ModalOverlay {
                         spacing: 0px;
 
                         for item[idx] in AppData.doc_control_lista : Rectangle {
+                            min-height: control_fila.min-height;
                             background: item.encabezado
                                 ? #f1f5f9
                                 : (Math.mod(idx, 2) == 0 ? #ffffff : #f8fafc);
 
-                            VerticalLayout {
+                            control_fila := VerticalLayout {
                                 if item.encabezado : HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
@@ -654,6 +669,7 @@ export component DocumentosModal inherits ModalOverlay {
                                     VerticalLayout {
                                         horizontal-stretch: 1;
                                         min-width: 0px;
+                                        preferred-width: 0px;
                                         alignment: center;
                                         spacing: 2px;
 
@@ -695,10 +711,11 @@ export component DocumentosModal inherits ModalOverlay {
 
                                         if item.archivo != "" : Text {
                                             min-width: 0px;
+                                            preferred-width: 0px;
                                             text: item.archivo;
                                             font-size: 11px;
                                             color: #64748b;
-                                            overflow: elide;
+                                            wrap: char-wrap;
                                         }
                                     }
 
@@ -822,11 +839,11 @@ export component DocumentosModal inherits ModalOverlay {
                         spacing: 0px;
 
                         for doc[idx] in AppData.doc_lista : Rectangle {
-                            min-height: 44px;
+                            min-height: max(44px, doc_fila.min-height);
                             background: Math.mod(idx, 2) == 0 ? #ffffff : #f8fafc;
                             border-width: 0px;
 
-                            VerticalLayout {
+                            doc_fila := VerticalLayout {
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
@@ -834,7 +851,7 @@ export component DocumentosModal inherits ModalOverlay {
                                     padding-bottom: 8px;
                                     spacing: 10px;
 
-                                    // Nombre con elipsis (y marca si aún no está en este equipo)
+                                    // Nombre con ajuste en varios renglones (y marca si aún no está en este equipo)
                                     HorizontalLayout {
                                         horizontal-stretch: 1;
                                         min-width: 120px;
@@ -844,11 +861,12 @@ export component DocumentosModal inherits ModalOverlay {
                                         Text {
                                             horizontal-stretch: 1;
                                             min-width: 0px;
+                                            preferred-width: 0px;
                                             text: doc.nombre;
                                             font-size: 12px;
                                             font-weight: 600;
                                             color: #0f172a;
-                                            overflow: elide;
+                                            wrap: char-wrap;
                                             vertical-alignment: center;
                                         }
                                         if !doc.local_present : Rectangle {
@@ -877,7 +895,7 @@ export component DocumentosModal inherits ModalOverlay {
                                     // Tipo
                                     Rectangle {
                                         width: 120px;
-                                        height: 24px;
+                                        min-height: 24px;
                                         cross-axis-self-alignment: center;
                                         border-radius: 4px;
                                         background: #eff6ff;
@@ -887,13 +905,17 @@ export component DocumentosModal inherits ModalOverlay {
                                         HorizontalLayout {
                                             padding-left: 6px;
                                             padding-right: 6px;
+                                            padding-top: 3px;
+                                            padding-bottom: 3px;
                                             alignment: start;
                                             Text {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
                                                 text: doc.tipo_etiqueta;
                                                 font-size: 11px;
                                                 font-weight: 700;
                                                 color: #1e3a8a;
-                                                overflow: elide;
+                                                wrap: word-wrap;
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -920,6 +942,7 @@ export component DocumentosModal inherits ModalOverlay {
                                     // Acciones
                                     HorizontalLayout {
                                         width: root.puede_editar ? 330px : 168px;
+                                        cross-axis-self-alignment: center;
                                         spacing: 5px;
                                         alignment: end;
                                         cross-axis-alignment: center;

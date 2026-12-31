@@ -13,15 +13,18 @@ export component CedulaCuotasView inherits Rectangle {
             // 1. Barra de Navegación y Acciones Superiores: en dos filas para que hasta cinco botones quepan en
             // ventanas de 1280 px (Windows al 150 %) sin salirse por la derecha.
             VerticalLayout {
+                vertical-stretch: 0;
                 spacing: 12px;
 
                 HorizontalLayout {
                     spacing: 12px;
                     alignment: start;
+                    cross-axis-alignment: center;
 
                     Rectangle {
                         height: 34px;
                         cross-axis-self-alignment: center;
+                        horizontal-stretch: 0;
                         border-radius: 6px;
                         background: back_rev_touch.has-hover ? #eff6ff : #ffffff;
                         border-width: 1px;
@@ -55,28 +58,42 @@ export component CedulaCuotasView inherits Rectangle {
                         font-weight: 800;
                         color: #0f172a;
                         vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 0;
+                        min-width: 0px;
                     }
+                }
 
-                    Rectangle {
-                        height: 24px;
-                        cross-axis-self-alignment: center;
+                // Etiqueta de la revisión en su propio renglón: sin layout interno y con ancho/alto
+                // explícitos para que Slint no estime el alto usando el ancho mínimo.
+                fila_etiqueta_rev := Rectangle {
+                    vertical-stretch: 0;
+                    min-width: 0px;
+                    height: etiqueta_rev.height;
+
+                    etiqueta_rev := Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: etiqueta_rev_texto.width + 16px;
+                        height: etiqueta_rev_texto.preferred-height + 8px;
                         border-radius: 4px;
                         background: #eff6ff;
                         border-width: 1px;
                         border-color: #bfdbfe;
 
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            Text {
-                                text: AppData.selected_revision_nombre != ""
-                                    ? "Revisión " + AppData.selected_revision_nombre + (AppData.selected_revision_folio != "" ? " · Folio " + AppData.selected_revision_folio : "") + " · RP " + AppData.selected_rp_registro
-                                    : "Sin revisión seleccionada";
-                                font-size: 11px;
-                                font-weight: 700;
-                                color: #1d4ed8;
-                                vertical-alignment: center;
-                            }
+                        etiqueta_rev_texto := Text {
+                            x: 8px;
+                            y: 4px;
+                            width: Math.min(self.preferred-width + 1px, Math.max(0px, fila_etiqueta_rev.width - 16px));
+                            height: self.preferred-height;
+                            text: AppData.selected_revision_nombre != ""
+                                ? "Revisión " + AppData.selected_revision_nombre + (AppData.selected_revision_folio != "" ? " · Folio " + AppData.selected_revision_folio : "") + " · RP " + AppData.selected_rp_registro
+                                : "Sin revisión seleccionada";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: #1d4ed8;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
                         }
                     }
                 }
@@ -646,14 +663,16 @@ export component CedulaCuotasView inherits Rectangle {
 
                     // Cuadro de Carga / Drag & Drop
                     Rectangle {
-                        height: 140px;
+                        height: Math.max(140px, cuadro_carga.preferred-height);
                         background: #f8fafc;
                         border-radius: 10px;
                         border-width: 1px;
                         border-color: #cbd5e1;
 
-                        VerticalLayout {
+                        cuadro_carga := VerticalLayout {
                             alignment: center;
+                            padding-top: 16px;
+                            padding-bottom: 16px;
                             spacing: 10px;
 
                             Text {
@@ -1959,12 +1978,16 @@ export component CedulaCuotasView inherits Rectangle {
         }
 
         Rectangle {
-            width: 500px;
-            height: 280px;
+            width: Math.min(parent.width - 32px, 500px);
+            height: Math.min(
+                parent.height - 32px,
+                delete_all_header.preferred-height + delete_all_body.preferred-height + delete_all_footer.preferred-height + 80px
+            );
             border-radius: 12px;
             background: #ffffff;
             border-width: 1px;
             border-color: #fecaca;
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
 
@@ -1972,9 +1995,9 @@ export component CedulaCuotasView inherits Rectangle {
                 padding: 24px;
                 spacing: 16px;
 
-                HorizontalLayout {
+                delete_all_header := HorizontalLayout {
+                    vertical-stretch: 0;
                     spacing: 14px;
-                    alignment: start;
 
                     Rectangle {
                         width: 44px;
@@ -1995,12 +2018,14 @@ export component CedulaCuotasView inherits Rectangle {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         min-width: 0px;
+                        preferred-width: 0px;
                         spacing: 4px;
                         Text {
                             text: "¿Borrar Todas las Cédulas?";
                             font-size: 16px;
                             font-weight: 800;
                             color: #991b1b;
+                            wrap: word-wrap;
                         }
                         Text {
                             text: "Esta acción eliminará todas las cédulas, liquidaciones, detalles y archivos locales de este registro patronal. También se borran del servidor, en segundo plano.";
@@ -2011,33 +2036,45 @@ export component CedulaCuotasView inherits Rectangle {
                     }
                 }
 
-                // Card resumen
-                Rectangle {
-                    border-radius: 6px;
-                    background: #f8fafc;
-                    border-width: 1px;
-                    border-color: #e2e8f0;
+                ScrollView {
+                    content-width: self.width;
+                    vertical-stretch: 1;
+                    min-height: 0px;
 
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 4px;
-                        Text {
-                            text: "CÉDULAS Y LIQUIDACIONES SUA:";
-                            font-size: 10px;
-                            font-weight: 800;
-                            color: #065f46;
-                        }
-                        Text {
-                            text: "Se borran de este equipo y del servidor.";
-                            font-size: 12.5px;
-                            font-weight: 700;
-                            color: #0f172a;
-                            wrap: word-wrap;
+                    delete_all_body := VerticalLayout {
+                        padding-right: 10px;
+                        alignment: start;
+
+                        // Card resumen
+                        Rectangle {
+                            border-radius: 6px;
+                            background: #f8fafc;
+                            border-width: 1px;
+                            border-color: #e2e8f0;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 4px;
+                                Text {
+                                    text: "CÉDULAS Y LIQUIDACIONES SUA:";
+                                    font-size: 10px;
+                                    font-weight: 800;
+                                    color: #065f46;
+                                }
+                                Text {
+                                    text: "Se borran de este equipo y del servidor.";
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    color: #0f172a;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
                     }
                 }
 
-                HorizontalLayout {
+                delete_all_footer := HorizontalLayout {
+                    vertical-stretch: 0;
                     alignment: end;
                     spacing: 10px;
 
@@ -2112,12 +2149,16 @@ export component CedulaCuotasView inherits Rectangle {
         }
 
         Rectangle {
-            width: 720px;
-            max-height: 580px;
+            width: Math.min(parent.width - 32px, 720px);
+            height: Math.min(
+                parent.height - 32px,
+                mismatch_header.preferred-height + mismatch_body.preferred-height + mismatch_footer.preferred-height + 80px
+            );
             border-radius: 12px;
             background: #ffffff;
             border-width: 1px;
             border-color: #fecaca;
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             drop-shadow-blur: 24px;
@@ -2128,9 +2169,9 @@ export component CedulaCuotasView inherits Rectangle {
                 spacing: 16px;
 
                 // Cabecera del modal
-                HorizontalLayout {
+                mismatch_header := HorizontalLayout {
+                    vertical-stretch: 0;
                     spacing: 14px;
-                    alignment: start;
 
                     Rectangle {
                         width: 46px;
@@ -2149,12 +2190,16 @@ export component CedulaCuotasView inherits Rectangle {
                     }
 
                     VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
                         spacing: 4px;
                         Text {
                             text: AppData.cedulas_mismatch_title != "" ? AppData.cedulas_mismatch_title : "Discrepancia en Cédulas de Cuotas";
                             font-size: 16px;
                             font-weight: 800;
                             color: #991b1b;
+                            wrap: word-wrap;
                         }
                         Text {
                             text: AppData.cedulas_mismatch_mensaje != "" ? AppData.cedulas_mismatch_mensaje : "Los archivos seleccionados contienen información que no coincide con la empresa o registro patronal de esta revisión.";
@@ -2166,175 +2211,188 @@ export component CedulaCuotasView inherits Rectangle {
                     }
                 }
 
-                // Card resumen: Datos esperados registrados en la app
-                Rectangle {
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    border-width: 1px;
-                    border-color: #e2e8f0;
+                ScrollView {
+                    content-width: self.width;
+                    vertical-stretch: 1;
+                    min-height: 0px;
 
-                    VerticalLayout {
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        padding-top: 10px;
-                        padding-bottom: 10px;
-                        spacing: 6px;
+                    mismatch_body := VerticalLayout {
+                        padding-right: 10px;
+                        spacing: 14px;
+                        alignment: start;
 
-                        Text {
-                            text: "DATOS REGISTRADOS DE LA REVISIÓN ACTIVA EN LA APLICACIÓN:";
-                            font-size: 10.5px;
-                            font-weight: 800;
-                            color: #1e3a8a;
-                        }
-                        HorizontalLayout {
-                            spacing: 18px;
-                            HorizontalLayout {
-                                spacing: 4px;
-                                Text { vertical-alignment: center; text: "Empresa:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
-                                Text { vertical-alignment: center; text: AppData.cedulas_mismatch_expected_cliente != "" ? AppData.cedulas_mismatch_expected_cliente : AppData.selected_cliente_nombre; font-size: 11.5px; font-weight: 800; color: #0f172a; }
-                            }
-                            HorizontalLayout {
-                                spacing: 4px;
-                                Text { vertical-alignment: center; text: "RFC:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
-                                Text { vertical-alignment: center; text: AppData.cedulas_mismatch_expected_rfc != "" ? AppData.cedulas_mismatch_expected_rfc : AppData.selected_cliente_rfc; font-size: 11.5px; font-weight: 800; color: #047857; }
-                            }
-                            HorizontalLayout {
-                                spacing: 4px;
-                                Text { vertical-alignment: center; text: "Reg. Patronal:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
-                                Text { vertical-alignment: center; text: AppData.cedulas_mismatch_expected_rp != "" ? AppData.cedulas_mismatch_expected_rp : AppData.selected_rp_registro; font-size: 11.5px; font-weight: 800; color: #0369a1; }
-                            }
-                        }
-                    }
-                }
+                        // Card resumen: Datos esperados registrados en la app
+                        Rectangle {
+                            border-radius: 8px;
+                            background: #f8fafc;
+                            border-width: 1px;
+                            border-color: #e2e8f0;
 
-                // Lista detallada de archivos con discrepancias
-                if AppData.cedulas_mismatch_items.length > 0 : VerticalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "DETALLE DE DISCREPANCIAS POR ARCHIVO (" + AppData.cedulas_mismatch_items.length + "):";
-                        font-size: 11px;
-                        font-weight: 800;
-                        color: #b91c1c;
-                    }
-
-                    Rectangle {
-                        max-height: 220px;
-                        border-radius: 6px;
-                        background: #ffffff;
-                        border-width: 1px;
-                        border-color: #f1f5f9;
-
-                        ScrollView {
-                            content-width: self.width;
                             VerticalLayout {
-                                padding: 6px;
-                                spacing: 8px;
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                spacing: 6px;
 
-                                for item in AppData.cedulas_mismatch_items : Rectangle {
-                                    border-radius: 6px;
-                                    background: #fef2f2;
-                                    border-width: 1px;
-                                    border-color: #fecaca;
-
-                                    VerticalLayout {
-                                        padding-left: 12px;
-                                        padding-right: 12px;
-                                        padding-top: 8px;
-                                        padding-bottom: 8px;
+                                Text {
+                                    text: "DATOS REGISTRADOS DE LA REVISIÓN ACTIVA EN LA APLICACIÓN:";
+                                    font-size: 10.5px;
+                                    font-weight: 800;
+                                    color: #1e3a8a;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 18px;
+                                    HorizontalLayout {
                                         spacing: 4px;
+                                        Text { vertical-alignment: center; text: "Empresa:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
+                                        Text { vertical-alignment: center; text: AppData.cedulas_mismatch_expected_cliente != "" ? AppData.cedulas_mismatch_expected_cliente : AppData.selected_cliente_nombre; font-size: 11.5px; font-weight: 800; color: #0f172a; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        Text { vertical-alignment: center; text: "RFC:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
+                                        Text { vertical-alignment: center; text: AppData.cedulas_mismatch_expected_rfc != "" ? AppData.cedulas_mismatch_expected_rfc : AppData.selected_cliente_rfc; font-size: 11.5px; font-weight: 800; color: #047857; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        Text { vertical-alignment: center; text: "Reg. Patronal:"; font-size: 11.5px; font-weight: 700; color: #64748b; }
+                                        Text { vertical-alignment: center; text: AppData.cedulas_mismatch_expected_rp != "" ? AppData.cedulas_mismatch_expected_rp : AppData.selected_rp_registro; font-size: 11.5px; font-weight: 800; color: #0369a1; }
+                                    }
+                                }
+                            }
+                        }
 
-                                        HorizontalLayout {
-                                            alignment: space-between;
+                        // Lista detallada de archivos con discrepancias
+                        if AppData.cedulas_mismatch_items.length > 0 : VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "DETALLE DE DISCREPANCIAS POR ARCHIVO (" + AppData.cedulas_mismatch_items.length + "):";
+                                font-size: 11px;
+                                font-weight: 800;
+                                color: #b91c1c;
+                            }
+
+                            Rectangle {
+                                border-radius: 6px;
+                                background: #ffffff;
+                                border-width: 1px;
+                                border-color: #f1f5f9;
+
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 8px;
+
+                                    for item in AppData.cedulas_mismatch_items : Rectangle {
+                                        border-radius: 6px;
+                                        background: #fef2f2;
+                                        border-width: 1px;
+                                        border-color: #fecaca;
+
+                                        VerticalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            padding-top: 8px;
+                                            padding-bottom: 8px;
+                                            spacing: 4px;
+
                                             HorizontalLayout {
-                                                spacing: 6px;
-                                                Text { text: "📄"; color: #0f172a; font-size: 12px; vertical-alignment: center; }
-                                                Text {
-                                                    text: item.filename;
-                                                    font-size: 12px;
-                                                    font-weight: 800;
-                                                    color: #0f172a;
-                                                    vertical-alignment: center;
-                                                }
-                                            }
-                                            Rectangle {
-                                                height: 20px;
-                                                cross-axis-self-alignment: center;
-                                                border-radius: 4px;
-                                                background: #fee2e2;
-                                                border-width: 1px;
-                                                border-color: #fca5a5;
+                                                alignment: space-between;
                                                 HorizontalLayout {
-                                                    padding-left: 6px;
-                                                    padding-right: 6px;
+                                                    spacing: 6px;
+                                                    Text { text: "📄"; color: #0f172a; font-size: 12px; vertical-alignment: center; }
                                                     Text {
-                                                        text: item.tipo_error;
-                                                        font-size: 10px;
+                                                        text: item.filename;
+                                                        font-size: 12px;
                                                         font-weight: 800;
-                                                        color: #991b1b;
+                                                        color: #0f172a;
                                                         vertical-alignment: center;
                                                     }
                                                 }
+                                                Rectangle {
+                                                    height: 20px;
+                                                    cross-axis-self-alignment: center;
+                                                    border-radius: 4px;
+                                                    background: #fee2e2;
+                                                    border-width: 1px;
+                                                    border-color: #fca5a5;
+                                                    HorizontalLayout {
+                                                        padding-left: 6px;
+                                                        padding-right: 6px;
+                                                        Text {
+                                                            text: item.tipo_error;
+                                                            font-size: 10px;
+                                                            font-weight: 800;
+                                                            color: #991b1b;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
                                             }
-                                        }
 
-                                        HorizontalLayout {
-                                            spacing: 16px;
-                                            Text {
-                                                vertical-alignment: center;
-                                                text: "Esperado: " + item.valor_esperado;
-                                                font-size: 11px;
-                                                font-weight: 700;
-                                                color: #065f46;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text {
+                                                    wrap: word-wrap;
+                                                    text: "Esperado: " + item.valor_esperado;
+                                                    font-size: 11px;
+                                                    font-weight: 700;
+                                                    color: #065f46;
+                                                }
+                                                Text {
+                                                    wrap: word-wrap;
+                                                    text: "Encontrado en cédula: " + item.valor_encontrado;
+                                                    font-size: 11px;
+                                                    font-weight: 800;
+                                                    color: #dc2626;
+                                                }
                                             }
-                                            Text {
-                                                vertical-alignment: center;
-                                                text: "Encontrado en cédula: " + item.valor_encontrado;
-                                                font-size: 11px;
-                                                font-weight: 800;
-                                                color: #dc2626;
-                                            }
-                                        }
 
-                                        if item.descripcion != "" : Text {
-                                            text: item.descripcion;
-                                            font-size: 10.5px;
-                                            color: #475569;
-                                            wrap: word-wrap;
+                                            if item.descripcion != "" : Text {
+                                                text: item.descripcion;
+                                                font-size: 10.5px;
+                                                color: #475569;
+                                                wrap: word-wrap;
+                                            }
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        // Sugerencia para corregir
+                        Rectangle {
+                            border-radius: 6px;
+                            background: #f0fdf4;
+                            border-width: 1px;
+                            border-color: #bbf7d0;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 8px;
+                                Text { text: "💡"; color: #166534; font-size: 12px; width: 20px; horizontal-alignment: center; vertical-alignment: top; }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    text: "Sugerencia: Verifique los archivos entregados por el cliente. Si el RFC o Registro Patronal fue capturado con un error en el sistema, puede actualizarlo desde el Catálogo de Clientes (F2) o Registros Patronales (F3).";
+                                    font-size: 10.5px;
+                                    font-weight: 500;
+                                    color: #166534;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
                                 }
                             }
                         }
                     }
                 }
 
-                // Sugerencia para corregir
-                Rectangle {
-                    border-radius: 6px;
-                    background: #f0fdf4;
-                    border-width: 1px;
-                    border-color: #bbf7d0;
-
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 8px;
-                        padding-bottom: 8px;
-                        spacing: 8px;
-                        Text { text: "💡"; color: #166534; font-size: 12px; vertical-alignment: center; }
-                        Text {
-                            text: "Sugerencia: Verifique los archivos entregados por el cliente. Si el RFC o Registro Patronal fue capturado con un error en el sistema, puede actualizarlo desde el Catálogo de Clientes (F2) o Registros Patronales (F3).";
-                            font-size: 10.5px;
-                            font-weight: 500;
-                            color: #166534;
-                            wrap: word-wrap;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
                 // Botón Entendido
-                HorizontalLayout {
+                mismatch_footer := HorizontalLayout {
+                    vertical-stretch: 0;
                     alignment: end;
                     Rectangle {
                         height: 36px;
@@ -2373,10 +2431,14 @@ export component CedulaCuotasView inherits Rectangle {
         }
 
         Rectangle {
-            width: 580px;
-            height: 380px;
+            width: Math.min(parent.width - 32px, 580px);
+            height: Math.min(
+                parent.height - 32px,
+                dup_header.preferred-height + dup_body.preferred-height + dup_footer.preferred-height + 80px
+            );
             border-radius: 12px;
             background: #ffffff;
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             drop-shadow-blur: 24px;
@@ -2385,11 +2447,10 @@ export component CedulaCuotasView inherits Rectangle {
             VerticalLayout {
                 padding: 24px;
                 spacing: 16px;
-                alignment: space-between;
 
-                HorizontalLayout {
+                dup_header := HorizontalLayout {
+                    vertical-stretch: 0;
                     spacing: 14px;
-                    alignment: start;
 
                     Rectangle {
                         width: 44px;
@@ -2408,13 +2469,16 @@ export component CedulaCuotasView inherits Rectangle {
                     }
 
                     VerticalLayout {
-                        spacing: 6px;
+                        spacing: 4px;
                         horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
                         Text {
                             text: "Archivos que no se cargaron";
                             font-size: 15px;
                             font-weight: 800;
                             color: #92400e;
+                            wrap: word-wrap;
                         }
                         Text {
                             text: "Estos archivos se omitieron porque ya estaban cargados o porque no son cédulas mensuales. Lo que ya tenías guardado no cambió:";
@@ -2423,36 +2487,40 @@ export component CedulaCuotasView inherits Rectangle {
                             color: #475569;
                             wrap: word-wrap;
                         }
+                    }
+                }
+
+                ScrollView {
+                    content-width: self.width;
+                    vertical-stretch: 1;
+                    min-height: 0px;
+
+                    dup_body := VerticalLayout {
+                        padding-right: 10px;
+                        alignment: start;
+
                         Rectangle {
-                            height: 190px;
                             background: #f8fafc;
                             border-radius: 6px;
                             border-width: 1px;
                             border-color: #e2e8f0;
-                            clip: true;
                             VerticalLayout {
-                                padding: 8px;
-                                ScrollView {
-                                    content-width: self.width;
-                                    // El layout le da ancho al texto: sin él se centraba y se cortaba por los dos lados
-                                    VerticalLayout {
-                                        padding-right: 12px;
-                                        alignment: start;
-                                        Text {
-                                            text: AppData.cedulas_duplicate_files_msg;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            color: #334155;
-                                            wrap: word-wrap;
-                                        }
-                                    }
+                                padding: 10px;
+                                Text {
+                                    text: AppData.cedulas_duplicate_files_msg;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: #334155;
+                                    wrap: word-wrap;
+                                    min-width: 0px;
                                 }
                             }
                         }
                     }
                 }
 
-                HorizontalLayout {
+                dup_footer := HorizontalLayout {
+                    vertical-stretch: 0;
                     alignment: end;
 
                     Rectangle {
@@ -2492,10 +2560,14 @@ export component CedulaCuotasView inherits Rectangle {
         }
 
         Rectangle {
-            width: 580px;
-            height: 430px;
+            width: Math.min(parent.width - 32px, 580px);
+            height: Math.min(
+                parent.height - 32px,
+                overwrite_header.preferred-height + overwrite_body.preferred-height + overwrite_footer.preferred-height + 80px
+            );
             border-radius: 12px;
             background: #ffffff;
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             drop-shadow-blur: 24px;
@@ -2504,11 +2576,10 @@ export component CedulaCuotasView inherits Rectangle {
             VerticalLayout {
                 padding: 24px;
                 spacing: 16px;
-                alignment: space-between;
 
-                HorizontalLayout {
+                overwrite_header := HorizontalLayout {
+                    vertical-stretch: 0;
                     spacing: 14px;
-                    alignment: start;
 
                     Rectangle {
                         width: 44px;
@@ -2527,14 +2598,30 @@ export component CedulaCuotasView inherits Rectangle {
                     }
 
                     VerticalLayout {
-                        spacing: 6px;
+                        spacing: 4px;
                         horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
                         Text {
                             text: "Meses ya cargados";
                             font-size: 15px;
                             font-weight: 800;
                             color: #991b1b;
+                            wrap: word-wrap;
                         }
+                    }
+                }
+
+                ScrollView {
+                    content-width: self.width;
+                    vertical-stretch: 1;
+                    min-height: 0px;
+
+                    overwrite_body := VerticalLayout {
+                        padding-right: 10px;
+                        spacing: 10px;
+                        alignment: start;
+
                         Text {
                             text: "Los archivos nuevos contienen meses que ya tienen datos. Elige cómo cargarlos:\n• Fusionar (recomendado): actualiza cada trabajador con los datos nuevos y conserva las asignaciones de obra hechas en el reporte.\n• Reemplazar: borra por completo esos meses (liquidaciones y filas del Reporte de Liquidaciones, incluidas asignaciones manuales) y los vuelve a cargar.";
                             font-size: 12px;
@@ -2543,31 +2630,28 @@ export component CedulaCuotasView inherits Rectangle {
                             wrap: word-wrap;
                         }
                         Rectangle {
-                            height: 110px;
                             background: #f8fafc;
                             border-radius: 6px;
                             border-width: 1px;
                             border-color: #e2e8f0;
-                            clip: true;
                             VerticalLayout {
-                                padding: 8px;
-                                ScrollView {
-                                    content-width: self.width;
-                                    Text {
-                                        text: AppData.cedulas_overwrite_confirm_msg;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        font-family: "Noto Sans Mono";
-                                        color: #334155;
-                                        wrap: word-wrap;
-                                    }
+                                padding: 10px;
+                                Text {
+                                    text: AppData.cedulas_overwrite_confirm_msg;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    font-family: "Noto Sans Mono";
+                                    color: #334155;
+                                    wrap: word-wrap;
+                                    min-width: 0px;
                                 }
                             }
                         }
                     }
                 }
 
-                HorizontalLayout {
+                overwrite_footer := HorizontalLayout {
+                    vertical-stretch: 0;
                     alignment: end;
                     spacing: 10px;
 
@@ -2614,7 +2698,7 @@ export component CedulaCuotasView inherits Rectangle {
                     Rectangle {
                         height: 36px;
                         cross-axis-self-alignment: center;
-                        width: 210px;
+                        width: 236px;
                         border-radius: 6px;
                         background: btn_merge_overwrite.has-hover ? #1e40af : #1d4ed8;
                         Text {
@@ -2646,11 +2730,16 @@ export component CedulaCuotasView inherits Rectangle {
         }
 
         Rectangle {
-            width: 620px;
+            width: Math.min(parent.width - 32px, 620px);
+            height: Math.min(
+                parent.height - 32px,
+                success_header.preferred-height + success_body.preferred-height + success_footer.preferred-height + 80px
+            );
             border-radius: 14px;
             background: #ffffff;
             border-width: 1px;
             border-color: #cbd5e1;
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             drop-shadow-blur: 24px;
@@ -2660,10 +2749,10 @@ export component CedulaCuotasView inherits Rectangle {
                 padding: 24px;
                 spacing: 16px;
 
-                // Cabecera del modal
-                HorizontalLayout {
+                // Cabecera del modal (fija arriba)
+                success_header := HorizontalLayout {
+                    vertical-stretch: 0;
                     spacing: 14px;
-                    alignment: start;
 
                     Rectangle {
                         width: 44px;
@@ -2684,12 +2773,16 @@ export component CedulaCuotasView inherits Rectangle {
                     }
 
                     VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
                         spacing: 4px;
                         Text {
                             text: "Cédulas Guardadas y Resumen de Actualizaciones";
                             font-size: 16px;
                             font-weight: 800;
                             color: #0f172a;
+                            wrap: word-wrap;
                         }
                         Text {
                             text: "Los datos de cuotas se subieron a las tablas correspondientes, respetando estrictamente las obras y revisiones creadas por el usuario.";
@@ -2700,122 +2793,142 @@ export component CedulaCuotasView inherits Rectangle {
                     }
                 }
 
-                // Lista de actualizaciones detalladas por vista
-                Rectangle {
-                    border-radius: 8px;
-                    background: #f8fafc;
-                    border-width: 1px;
-                    border-color: #e2e8f0;
+                // Lista de actualizaciones y avisos dentro de un ScrollView que cede en ventanas bajas
+                ScrollView {
+                    content-width: self.width;
+                    vertical-stretch: 1;
+                    min-height: 0px;
 
-                    VerticalLayout {
-                        padding: 14px;
+                    success_body := VerticalLayout {
+                        padding-right: 10px;
                         spacing: 12px;
+                        alignment: start;
 
-                        // 1. Vista Cédulas / Liquidaciones
-                        HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Text { text: "📊"; font-size: 14px; vertical-alignment: top; }
+                        // Lista de actualizaciones detalladas por vista
+                        Rectangle {
+                            border-radius: 8px;
+                            background: #f8fafc;
+                            border-width: 1px;
+                            border-color: #e2e8f0;
+
                             VerticalLayout {
-                                spacing: 2px;
-                                Text { text: "Vista Cédulas y Liquidaciones:"; font-size: 11px; font-weight: 800; color: #1e3a8a; }
-                                Text { text: AppData.cedulas_success_liquidaciones_msg; font-size: 11px; color: #334155; wrap: word-wrap; }
+                                padding: 14px;
+                                spacing: 12px;
+
+                                // 1. Vista Cédulas / Liquidaciones
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text { text: "📊"; font-size: 14px; width: 22px; horizontal-alignment: center; vertical-alignment: top; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        preferred-width: 0px;
+                                        spacing: 2px;
+                                        Text { text: "Vista Cédulas y Liquidaciones:"; font-size: 11px; font-weight: 800; color: #1e3a8a; wrap: word-wrap; }
+                                        Text { text: AppData.cedulas_success_liquidaciones_msg; font-size: 11px; color: #334155; wrap: word-wrap; }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: #e2e8f0; }
+
+                                // 2. Vista Registros de Obra
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text { text: "🏗️"; font-size: 14px; width: 22px; horizontal-alignment: center; vertical-alignment: top; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        preferred-width: 0px;
+                                        spacing: 2px;
+                                        Text { text: "Vista Registros de Obra:"; font-size: 11px; font-weight: 800; color: #065f46; wrap: word-wrap; }
+                                        Text { text: AppData.cedulas_success_obras_msg; font-size: 11px; color: #334155; wrap: word-wrap; }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: #e2e8f0; }
+
+                                // 3. Vista Revisiones Patronales
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text { text: "📋"; font-size: 14px; width: 22px; horizontal-alignment: center; vertical-alignment: top; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        preferred-width: 0px;
+                                        spacing: 2px;
+                                        Text { text: "Vista Revisiones Patronales:"; font-size: 11px; font-weight: 800; color: #1e40af; wrap: word-wrap; }
+                                        Text { text: AppData.cedulas_success_revision_msg; font-size: 11px; color: #334155; wrap: word-wrap; }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: #e2e8f0; }
+
+                                // 4. Vista Empleados
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text { text: "👥"; font-size: 14px; width: 22px; horizontal-alignment: center; vertical-alignment: top; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        preferred-width: 0px;
+                                        spacing: 2px;
+                                        Text { text: "Vista Empleados:"; font-size: 11px; font-weight: 800; color: #4338ca; wrap: word-wrap; }
+                                        Text { text: AppData.cedulas_success_empleados_msg; font-size: 11px; color: #334155; wrap: word-wrap; }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: #e2e8f0; }
+
+                                // 5. Vista Clientes y Registros Patronales
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text { text: "🏢"; font-size: 14px; width: 22px; horizontal-alignment: center; vertical-alignment: top; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        preferred-width: 0px;
+                                        spacing: 2px;
+                                        Text { text: "Vista Clientes y Registros Patronales:"; font-size: 11px; font-weight: 800; color: #334155; wrap: word-wrap; }
+                                        Text { text: AppData.cedulas_success_patronal_msg; font-size: 11px; color: #475569; wrap: word-wrap; }
+                                    }
+                                }
                             }
                         }
 
-                        Rectangle { height: 1px; background: #e2e8f0; }
-
-                        // 2. Vista Registros de Obra
-                        HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Text { text: "🏗️"; font-size: 14px; vertical-alignment: top; }
+                        // Avisos: trabajadores omitidos o con aviso al cargar la cédula (solo si existen)
+                        if AppData.cedulas_success_omitidos_count > 0 : Rectangle {
+                            background: #fffbeb;
+                            border-color: #fde68a;
+                            border-width: 1px;
+                            border-radius: 8px;
                             VerticalLayout {
-                                spacing: 2px;
-                                Text { text: "Vista Registros de Obra:"; font-size: 11px; font-weight: 800; color: #065f46; }
-                                Text { text: AppData.cedulas_success_obras_msg; font-size: 11px; color: #334155; wrap: word-wrap; }
-                            }
-                        }
+                                padding: 10px;
+                                spacing: 6px;
 
-                        Rectangle { height: 1px; background: #e2e8f0; }
+                                Text {
+                                    text: "⚠️ " + AppData.cedulas_success_omitidos_count + " archivo(s) o trabajador(es) no cargado(s) o con aviso — revisa la lista";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #92400e;
+                                    wrap: word-wrap;
+                                }
 
-                        // 3. Vista Revisiones Patronales
-                        HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Text { text: "📋"; font-size: 14px; vertical-alignment: top; }
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text { text: "Vista Revisiones Patronales:"; font-size: 11px; font-weight: 800; color: #1e40af; }
-                                Text { text: AppData.cedulas_success_revision_msg; font-size: 11px; color: #334155; wrap: word-wrap; }
-                            }
-                        }
-
-                        Rectangle { height: 1px; background: #e2e8f0; }
-
-                        // 4. Vista Empleados
-                        HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Text { text: "👥"; font-size: 14px; vertical-alignment: top; }
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text { text: "Vista Empleados:"; font-size: 11px; font-weight: 800; color: #4338ca; }
-                                Text { text: AppData.cedulas_success_empleados_msg; font-size: 11px; color: #334155; wrap: word-wrap; }
-                            }
-                        }
-
-                        Rectangle { height: 1px; background: #e2e8f0; }
-
-                        // 5. Vista Clientes y Registros Patronales
-                        HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Text { text: "🏢"; font-size: 14px; vertical-alignment: top; }
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text { text: "Vista Clientes y Registros Patronales:"; font-size: 11px; font-weight: 800; color: #334155; }
-                                Text { text: AppData.cedulas_success_patronal_msg; font-size: 11px; color: #475569; wrap: word-wrap; }
+                                Text {
+                                    text: AppData.cedulas_success_omitidos_msg;
+                                    font-family: "Noto Sans Mono";
+                                    font-size: 11px;
+                                    color: #78350f;
+                                    wrap: word-wrap;
+                                    min-width: 0px;
+                                }
                             }
                         }
                     }
                 }
 
-                // Avisos: trabajadores omitidos o con aviso al cargar la cédula (solo si existen)
-                if AppData.cedulas_success_omitidos_count > 0 : Rectangle {
-                    background: #fffbeb;
-                    border-color: #fde68a;
-                    border-width: 1px;
-                    border-radius: 8px;
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 6px;
-
-                        Text {
-                            text: "⚠️ " + AppData.cedulas_success_omitidos_count + " archivo(s) o trabajador(es) no cargado(s) o con aviso — revisa la lista";
-                            font-size: 12px;
-                            font-weight: 700;
-                            color: #92400e;
-                            wrap: word-wrap;
-                        }
-
-                        ScrollView {
-                            max-height: 110px;
-
-                            Text {
-                                text: AppData.cedulas_success_omitidos_msg;
-                                font-family: "Noto Sans Mono";
-                                font-size: 11px;
-                                color: #78350f;
-                                wrap: word-wrap;
-                                width: parent.width;
-                            }
-                        }
-                    }
-                }
-
-                // Botón de Cierre
-                HorizontalLayout {
+                // Botón de Cierre (fijo abajo)
+                success_footer := HorizontalLayout {
+                    vertical-stretch: 0;
                     alignment: end;
 
                     Rectangle {
@@ -2856,29 +2969,31 @@ export component CedulaCuotasView inherits Rectangle {
         }
 
         Rectangle {
-            width: 540px;
-            height: AppData.cedulas_view_ocr_activo ? 280px : 245px;
+            width: Math.min(parent.width - 32px, 540px);
+            height: Math.min(parent.height - 32px, proceso_cuerpo.preferred-height);
             border-radius: 16px;
             background: #ffffff;
             border-width: 1px;
             border-color: #cbd5e1;
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             drop-shadow-blur: 28px;
             drop-shadow-color: #00000075;
             drop-shadow-offset-y: 8px;
 
-            VerticalLayout {
+            proceso_cuerpo := VerticalLayout {
                 padding: 28px;
                 alignment: center;
                 spacing: 16px;
 
                 HorizontalLayout {
-                    alignment: space-between;
                     spacing: 12px;
                     cross-axis-alignment: center;
 
                     HorizontalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         spacing: 12px;
                         cross-axis-alignment: center;
 
@@ -2899,6 +3014,8 @@ export component CedulaCuotasView inherits Rectangle {
                         }
 
                         VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                             spacing: 2px;
                             alignment: center;
 
@@ -2912,8 +3029,8 @@ export component CedulaCuotasView inherits Rectangle {
                             }
 
                             Text {
-                                text: AppData.cedulas_view_ocr_activo && AppData.cedulas_view_progress_text != ""
-                                    ? AppData.cedulas_view_progress_text
+                                text: AppData.cedulas_ocr_descargando
+                                    ? "Solo se descarga la primera vez."
                                     : (AppData.total_files_count > 0
                                         ? "Procesando " + AppData.processed_count + " de " + AppData.total_files_count + " archivos..."
                                         : "Preparando lote de archivos para extracción...");
@@ -2964,30 +3081,25 @@ export component CedulaCuotasView inherits Rectangle {
                     }
 
                     Rectangle {
-                        height: 36px;
+                        min-height: max(36px, proceso_detalle.preferred-height + 16px);
                         border-radius: 8px;
                         background: #f8fafc;
                         border-width: 1px;
                         border-color: #e2e8f0;
 
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            alignment: start;
-                            cross-axis-alignment: center;
-
-                            Text {
-                                text: AppData.cedulas_view_ocr_activo && AppData.cedulas_view_progress_text != ""
-                                    ? AppData.cedulas_view_progress_text
-                                    : (AppData.current_file_name != ""
-                                        ? "Extrayendo y guardando: " + AppData.current_file_name
-                                        : (AppData.cedulas_view_progress_text != "" ? AppData.cedulas_view_progress_text : "Iniciando motor documental..."));
-                                font-size: 11.5px;
-                                font-weight: 600;
-                                color: #475569;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
+                        proceso_detalle := Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            text: AppData.cedulas_view_ocr_activo && AppData.cedulas_view_progress_text != ""
+                                ? AppData.cedulas_view_progress_text
+                                : (AppData.current_file_name != ""
+                                    ? "Extrayendo y guardando: " + AppData.current_file_name
+                                    : (AppData.cedulas_view_progress_text != "" ? AppData.cedulas_view_progress_text : "Iniciando motor documental..."));
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: #475569;
+                            vertical-alignment: center;
+                            wrap: char-wrap;
                         }
                     }
                 }

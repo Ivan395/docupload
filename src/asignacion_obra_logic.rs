@@ -216,6 +216,47 @@ pub fn candidatos_para_obra(
     candidatos
 }
 
+/// Quita el número de obra al inicio de `label` cuando va seguido de un separador
+/// (« - », « · », «:» o espacio). Devuelve `None` si no queda descripción.
+fn descripcion_obra<'a>(numero: &str, label: &'a str) -> Option<&'a str> {
+    let num = numero.trim();
+    let lbl = label.trim();
+    if lbl.is_empty() || lbl == num {
+        return None;
+    }
+    let resto = if !num.is_empty() {
+        match lbl.strip_prefix(num) {
+            Some(r) => {
+                if let Some(d) = r
+                    .strip_prefix(" - ")
+                    .or_else(|| r.strip_prefix(" · "))
+                    .or_else(|| r.strip_prefix(':'))
+                {
+                    d.trim()
+                } else if r.starts_with(char::is_whitespace) {
+                    let sin_esp = r.trim_start();
+                    sin_esp
+                        .strip_prefix('-')
+                        .or_else(|| sin_esp.strip_prefix('·'))
+                        .or_else(|| sin_esp.strip_prefix(':'))
+                        .map(str::trim)
+                        .unwrap_or(sin_esp)
+                } else {
+                    lbl
+                }
+            }
+            None => lbl,
+        }
+    } else {
+        lbl
+    };
+    if resto.is_empty() || resto == num {
+        None
+    } else {
+        Some(resto)
+    }
+}
+
 fn tarjeta_slint(t: &TarjetaObra) -> AsigObraTarjeta {
     let (gps, valor, limite, supera) = match &t.kpi {
         Some(k) => (
@@ -229,7 +270,9 @@ fn tarjeta_slint(t: &TarjetaObra) -> AsigObraTarjeta {
     AsigObraTarjeta {
         id_obra: t.id_obra.to_string().into(),
         numero: t.numero.clone().into(),
-        label: t.label.clone().into(),
+        label: descripcion_obra(&t.numero, &t.label)
+            .unwrap_or(&t.numero)
+            .into(),
         vigencia: t.vigencia.clone().into(),
         monto: if t.sin_monto { SharedString::default() } else { format_curr(t.monto).into() },
         empleados: t.empleados as i32,
@@ -284,10 +327,9 @@ pub fn render_asignacion_obra_ui(ui: &MainWindow, state: &ReporteSessionState) {
         return;
     };
 
-    let titulo = if obra.label.trim() == obra.numero.trim() {
-        obra.numero.clone()
-    } else {
-        format!("{} · {}", obra.numero, obra.label)
+    let titulo = match descripcion_obra(&obra.numero, &obra.label) {
+        Some(desc) => format!("{} · {}", obra.numero, desc),
+        None => obra.numero.clone(),
     };
     app_data.set_asig_obra_sel_titulo(titulo.into());
 
@@ -812,5 +854,35 @@ mod tests {
             asignados: 14,
         };
         assert_eq!(r.libres(), 0);
+    }
+
+    #[test]
+    fn asignacion_obra_descripcion_quita_numero_repetido() {
+        assert_eq!(
+            descripcion_obra("C0000101", "C0000101 - EDIFICACION NORTE"),
+            Some("EDIFICACION NORTE")
+        );
+        assert_eq!(
+            descripcion_obra("C0000101", "C0000101 · EDIFICACION NORTE"),
+            Some("EDIFICACION NORTE")
+        );
+        assert_eq!(
+            descripcion_obra("C0000101", "C0000101: EDIFICACION NORTE"),
+            Some("EDIFICACION NORTE")
+        );
+        assert_eq!(
+            descripcion_obra("C0000101", "C0000101 EDIFICACION NORTE"),
+            Some("EDIFICACION NORTE")
+        );
+        assert_eq!(descripcion_obra("C0000101", "C0000101"), None);
+        assert_eq!(descripcion_obra("C0000101", "C0000101 - "), None);
+        assert_eq!(descripcion_obra("C0000101", "C0000101 - C0000101"), None);
+        assert_eq!(descripcion_obra("C0000101", ""), None);
+        // No recorta cuando el prefijo continúa como otro número.
+        assert_eq!(
+            descripcion_obra("C001", "C0010 - OTRA OBRA"),
+            Some("C0010 - OTRA OBRA")
+        );
+        assert_eq!(descripcion_obra("001", "Obra 001"), Some("Obra 001"));
     }
 }

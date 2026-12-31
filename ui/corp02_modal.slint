@@ -1,11 +1,12 @@
 // Modal de «Cuotas y CORP-02»: paso 1 lee los PDF «RESUMEN DE DIFERENCIAS» del SUA
 // y compara la base por Guarderías contra el papel de trabajo; paso 2 captura los datos
 // del formato oficial CORP-02 y permite exportar el Excel y el escrito en Word.
-import { ScrollView, LineEdit, ComboBox, CheckBox, TextEdit } from "std-widgets.slint";
+import { ScrollView, LineEdit, CheckBox, TextEdit } from "std-widgets.slint";
 import { AppData, AppLogic, Corp02MesFila } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
 import { DatePickerField } from "date_picker.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 
 component DatoSoloLectura inherits Rectangle {
     in property <string> etiqueta;
@@ -778,7 +779,7 @@ export component Corp02Modal inherits ModalOverlay {
                                         DatePickerField {
                                             date-val <=> AppData.corp02_fecha;
                                             changed date-val => { AppLogic.limpiar_error_campo("corp02_fecha"); }
-                                            placeholder-text: "DD/MM/YYYY";
+                                            placeholder-text: "DD/MM/AAAA";
                                             enabled: true;
                                         }
                                     }
@@ -806,21 +807,29 @@ export component Corp02Modal inherits ModalOverlay {
                                         font-size: 12.5px;
                                         font-weight: 800;
                                         color: #0f172a;
+                                        height: 34px;
                                         vertical-alignment: center;
+                                        cross-axis-self-alignment: start;
                                     }
 
                                     if AppData.corp02_obras_opciones.length > 1 : HorizontalLayout {
                                         spacing: 6px;
+                                        cross-axis-self-alignment: start;
                                         Text {
                                             text: "Obra:";
                                             font-size: 11px;
                                             font-weight: 700;
                                             color: #475569;
+                                            height: 34px;
                                             vertical-alignment: center;
+                                            cross-axis-self-alignment: start;
                                         }
-                                        ComboBox {
+                                        SelectorAjustable {
                                             width: 280px;
-                                            height: 30px;
+                                            horizontal-stretch: 0;
+                                            cross-axis-self-alignment: start;
+                                            limite-superior: root.absolute-position.y + 8px;
+                                            limite-inferior: root.absolute-position.y + root.height - 8px;
                                             model: AppData.corp02_obras_opciones;
                                             current-index <=> AppData.corp02_obra_idx;
                                             selected(_) => { AppLogic.corp02_seleccionar_obra(self.current-index); }

@@ -760,6 +760,27 @@ pub fn redistribute_batch_workers_days(
     }
 }
 
+/// Aplica la edición de días al modelo del modal por lote sin reemplazar el `ModelRc`:
+/// escribe con `set_row_data` solo las filas que cambiaron para no destruir el `TextInput` con foco.
+pub fn aplicar_dias_lote(modelo: &ModelRc<ReporteBatchWorkerItem>, id: &str, texto: &str) {
+    let mut indices = Vec::with_capacity(modelo.row_count());
+    let mut trabajadores = Vec::with_capacity(modelo.row_count());
+    for i in 0..modelo.row_count() {
+        if let Some(w) = modelo.row_data(i) {
+            indices.push(i);
+            trabajadores.push(w);
+        }
+    }
+    let anteriores = trabajadores.clone();
+    let valor = texto.trim().parse::<i32>().unwrap_or(0);
+    redistribute_batch_workers_days(&mut trabajadores, id, valor);
+    for ((i, antes), despues) in indices.into_iter().zip(anteriores).zip(trabajadores) {
+        if antes != despues {
+            modelo.set_row_data(i, despues);
+        }
+    }
+}
+
 /// Número de mes (1..=12) de una fila: usa el campo numérico y, si no es válido, el texto del mes.
 pub(crate) fn mes_num(r: &ReporteLiquidacionRowDb) -> u32 {
     if (1..=12).contains(&r.mes_periodo_int) {
@@ -4601,18 +4622,8 @@ pub fn wire_reporte_liquidaciones_callbacks(
         let ui_weak = main_window.as_weak();
         app_logic.on_reporte_batch_worker_dias_changed(move |worker_id_str, new_dias_str| {
             if let Some(ui) = ui_weak.upgrade() {
-                let app_data = ui.global::<AppData>();
-                let model = app_data.get_reporte_batch_edit_workers();
-                let mut workers = Vec::new();
-                for i in 0..model.row_count() {
-                    if let Some(w) = model.row_data(i) {
-                        workers.push(w);
-                    }
-                }
-
-                let parsed_val = new_dias_str.trim().parse::<i32>().unwrap_or(0);
-                redistribute_batch_workers_days(&mut workers, &worker_id_str, parsed_val);
-                app_data.set_reporte_batch_edit_workers(ModelRc::new(VecModel::from(workers)));
+                let modelo = ui.global::<AppData>().get_reporte_batch_edit_workers();
+                aplicar_dias_lote(&modelo, &worker_id_str, &new_dias_str);
             }
         });
     }
@@ -6143,13 +6154,19 @@ pub fn wire_reporte_liquidaciones_callbacks(
                 }
 
                 // Selección de carpeta de destino
-                let folder_opt = rfd::FileDialog::new()
-                    .set_title("Seleccionar Carpeta para Guardar Archivos SUA")
-                    .pick_folder();
-
-                let folder = match folder_opt {
-                    Some(f) => f,
-                    None => return,
+                let folder = match crate::file_dialog::pick_folder(
+                    "Seleccionar Carpeta para Guardar Archivos SUA",
+                ) {
+                    crate::file_dialog::DialogResult::Seleccionado(f) => f,
+                    crate::file_dialog::DialogResult::Cancelado => return,
+                    crate::file_dialog::DialogResult::Error(e) => {
+                        crate::form_errors::mostrar_error_general(
+                            &ui,
+                            "No se pudo abrir el selector de carpetas",
+                            &e,
+                        );
+                        return;
+                    }
                 };
 
                 // CP del registro patronal de la revisión para 2_AFIL (vacío si no está capturado)
@@ -7572,5 +7589,166 @@ mod tests_filtro_avanzado {
         assert!(fila_pasa_filtro(&f, &fila(2014, 1, None, "A", "", "", "")));
         assert!(fila_pasa_filtro(&f, &fila(2030, 12, Some(Uuid::now_v7()), "B", "", "", "")));
         assert_eq!(criterios_no_vacios(&f), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests_dias_lote {
+    use super::*;
+
+    struct ModeloConRegistro {
+        filas: RefCell<Vec<ReporteBatchWorkerItem>>,
+        avisos: RefCell<Vec<usize>>,
+        notify: slint::ModelNotify,
+    }
+
+    impl ModeloConRegistro {
+        fn crear(filas: Vec<ReporteBatchWorkerItem>) -> (Rc<Self>, ModelRc<ReporteBatchWorkerItem>) {
+            let rc = Rc::new(Self {
+                filas: RefCell::new(filas),
+                avisos: RefCell::new(Vec::new()),
+                notify: slint::ModelNotify::default(),
+            });
+            let modelo = ModelRc::from(rc.clone());
+            (rc, modelo)
+        }
+    }
+
+    impl slint::Model for ModeloConRegistro {
+        type Data = ReporteBatchWorkerItem;
+
+        fn row_count(&self) -> usize {
+            self.filas.borrow().len()
+        }
+
+        fn row_data(&self, row: usize) -> Option<Self::Data> {
+            self.filas.borrow().get(row).cloned()
+        }
+
+        fn set_row_data(&self, row: usize, data: Self::Data) {
+            self.filas.borrow_mut()[row] = data;
+            self.avisos.borrow_mut().push(row);
+            self.notify.row_changed(row);
+        }
+
+        fn model_tracker(&self) -> &dyn slint::ModelTracker {
+            &self.notify
+        }
+    }
+
+    fn trabajador(
+        id: &str,
+        id_parent: &str,
+        dias_obra: i32,
+        tope_max: i32,
+        total_disponibles: i32,
+    ) -> ReporteBatchWorkerItem {
+        ReporteBatchWorkerItem {
+            id: id.into(),
+            id_parent: id_parent.into(),
+            nss: "12345678901".into(),
+            nombre: "PEREZ LOPEZ JUAN".into(),
+            periodo: "Marzo 2026".into(),
+            obra_label: "OBRA PRUEBA".into(),
+            dias_cedula: 30,
+            dias_obra,
+            dias_obra_str: dias_obra.to_string().into(),
+            tope_max,
+            total_disponibles,
+            has_error: false,
+            lic_info: "0".into(),
+            inc_info: "0".into(),
+            aus_info: "0".into(),
+            incidencias_str: "Sin incidencias".into(),
+        }
+    }
+
+    #[test]
+    fn mismo_modelo_solo_avisa_filas_cambiadas() {
+        let (rc, modelo) = ModeloConRegistro::crear(vec![
+            trabajador("w1", "p1", 30, 30, 30),
+            trabajador("w2", "p2", 15, 30, 30),
+        ]);
+        let ptr_inicial = Rc::as_ptr(&rc);
+
+        aplicar_dias_lote(&modelo, "w1", "20");
+        assert_eq!(Rc::as_ptr(&rc), ptr_inicial);
+        assert_eq!(*rc.avisos.borrow(), vec![0]);
+        assert_eq!(modelo.row_data(0).unwrap().dias_obra, 20);
+        assert_eq!(modelo.row_data(0).unwrap().dias_obra_str.as_str(), "20");
+        assert_eq!(modelo.row_data(1).unwrap().dias_obra, 15);
+        assert_eq!(modelo.row_data(1).unwrap().dias_obra_str.as_str(), "15");
+
+        // Mismo valor o id inexistente no deben volver a notificar.
+        aplicar_dias_lote(&modelo, "w1", "20");
+        aplicar_dias_lote(&modelo, "inexistente", "10");
+        assert_eq!(*rc.avisos.borrow(), vec![0]);
+    }
+
+    #[test]
+    fn secuencia_30_3_vacio_2_20_termina_en_20() {
+        let (rc, modelo) = ModeloConRegistro::crear(vec![
+            trabajador("w1", "p1", 30, 30, 30),
+            trabajador("w2", "p2", 12, 30, 30),
+        ]);
+
+        for (entrada, esperado) in [("3", 3), ("", 0), ("2", 2), ("20", 20)] {
+            aplicar_dias_lote(&modelo, "w1", entrada);
+            let fila = modelo.row_data(0).unwrap();
+            assert_eq!(fila.dias_obra, esperado);
+            assert_eq!(fila.dias_obra_str.as_str(), esperado.to_string());
+        }
+
+        assert!(rc.avisos.borrow().iter().all(|&i| i == 0));
+        assert_eq!(rc.avisos.borrow().len(), 4);
+        assert_eq!(modelo.row_data(1).unwrap().dias_obra, 12);
+    }
+
+    #[test]
+    fn treinta_y_cinco_se_recorta_a_treinta() {
+        let (rc, modelo) = ModeloConRegistro::crear(vec![
+            trabajador("w1", "p1", 10, 30, 30),
+        ]);
+
+        aplicar_dias_lote(&modelo, "w1", "35");
+        let fila = modelo.row_data(0).unwrap();
+        assert_eq!(fila.dias_obra, 30);
+        assert_eq!(fila.dias_obra_str.as_str(), "30");
+        assert!(!fila.has_error);
+        assert_eq!(*rc.avisos.borrow(), vec![0]);
+
+        aplicar_dias_lote(&modelo, "w1", "35");
+        assert_eq!(*rc.avisos.borrow(), vec![0]);
+    }
+
+    #[test]
+    fn dos_renglones_misma_persona_se_reparten() {
+        let (rc, modelo) = ModeloConRegistro::crear(vec![
+            trabajador("a1", "p1", 20, 20, 30),
+            trabajador("a2", "p1", 10, 10, 30),
+            trabajador("b1", "p2", 15, 30, 30),
+        ]);
+
+        aplicar_dias_lote(&modelo, "a1", "12");
+        assert_eq!(modelo.row_data(0).unwrap().dias_obra, 12);
+        assert_eq!(modelo.row_data(0).unwrap().dias_obra_str.as_str(), "12");
+        assert_eq!(modelo.row_data(1).unwrap().dias_obra, 18);
+        assert_eq!(modelo.row_data(1).unwrap().dias_obra_str.as_str(), "18");
+        assert_eq!(modelo.row_data(2).unwrap().dias_obra, 15);
+        assert_eq!(*rc.avisos.borrow(), vec![0, 1]);
+
+        rc.avisos.borrow_mut().clear();
+        aplicar_dias_lote(&modelo, "a1", "25");
+        assert_eq!(modelo.row_data(0).unwrap().dias_obra, 25);
+        assert_eq!(modelo.row_data(1).unwrap().dias_obra, 5);
+        assert_eq!(modelo.row_data(2).unwrap().dias_obra, 15);
+        assert_eq!(*rc.avisos.borrow(), vec![0, 1]);
+
+        rc.avisos.borrow_mut().clear();
+        aplicar_dias_lote(&modelo, "a1", "35");
+        assert_eq!(modelo.row_data(0).unwrap().dias_obra, 30);
+        assert_eq!(modelo.row_data(1).unwrap().dias_obra, 0);
+        assert_eq!(modelo.row_data(2).unwrap().dias_obra, 15);
+        assert_eq!(*rc.avisos.borrow(), vec![0, 1]);
     }
 }

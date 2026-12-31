@@ -9,22 +9,31 @@ import { PlazosModal } from "plazos_modal.slint";
 import { DocumentosModal } from "documentos_modal.slint";
 import { LineaFases, ConfirmarCambioFaseModal, HistorialFasesModal } from "fases_revision.slint";
 import { Buscador } from "common.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 
 export component RevisionesView inherits Rectangle {
     background: #f8fafc;
+
+    // Ancho copiado desde un callback (no un binding) para acotar la etiqueta del cliente sin ciclo de layout
+    property <length> ancho_vista: 1200px;
+    changed width => { root.ancho_vista = root.width; }
+    init => { root.ancho_vista = root.width; }
 
     VerticalLayout {
         padding: 24px;
         spacing: 18px;
 
         // 1. Sub-Breadcrumb & Context Banner
-        HorizontalLayout {
+        FlexboxLayout {
             spacing: 10px;
             alignment: start;
+            cross-axis-alignment: center;
+            vertical-stretch: 0;
 
             // Botón Volver a Registros Patronales
             Rectangle {
                 height: 26px;
+                min-width: self.preferred-width;
                 cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: btn_back_rp.has-hover ? #e2e8f0 : #f1f5f9;
@@ -47,6 +56,7 @@ export component RevisionesView inherits Rectangle {
             // Badge RP
             Rectangle {
                 height: 26px;
+                min-width: self.preferred-width;
                 cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: AppData.selected_rp_is_valid_structure ? #eff6ff : #fee2e2;
@@ -73,34 +83,34 @@ export component RevisionesView inherits Rectangle {
                 }
             }
 
-            Text { text: "·"; font-size: 14px; font-weight: 800; color: #94a3b8; vertical-alignment: center; }
-
-            // Badge Cliente & RFC
+            // Badge Cliente & RFC (sin layout interno y con ancho/alto explícitos para que el texto envuelva y la etiqueta crezca)
             Rectangle {
-                height: 26px;
+                width: txt_cliente_banner.width + 16px;
+                height: Math.max(26px, txt_cliente_banner.preferred-height + 10px);
                 cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #f8fafc;
                 border-width: 1px;
                 border-color: #e2e8f0;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    Text {
-                        text: AppData.selected_cliente_nombre + (AppData.selected_cliente_rfc != "" ? (" (RFC: " + AppData.selected_cliente_rfc + ")") : "");
-                        font-size: 11px;
-                        font-weight: 700;
-                        color: #475569;
-                        vertical-alignment: center;
-                    }
+
+                txt_cliente_banner := Text {
+                    x: 8px;
+                    y: (parent.height - self.height) / 2;
+                    width: Math.min(self.preferred-width + 1px, Math.max(0px, root.ancho_vista - 64px));
+                    height: self.preferred-height;
+                    text: AppData.selected_cliente_nombre + (AppData.selected_cliente_rfc != "" ? (" (RFC: " + AppData.selected_cliente_rfc + ")") : "");
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: #475569;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
                 }
             }
-
-            Text { text: "·"; font-size: 14px; font-weight: 800; color: #94a3b8; vertical-alignment: center; }
 
             // Badge Vía Corrección Patronal
             Rectangle {
                 height: 26px;
+                min-width: self.preferred-width;
                 cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #ecfdf5;
@@ -1335,6 +1345,7 @@ export component RevisionesView inherits Rectangle {
                                     // Columnas proporcionales a horizontal-stretch, no a su contenido.
                                     preferred-width: 0px;
                                     min-width: 0px;
+                                    cross-axis-self-alignment: start;
                                     label: "Folio IMSS";
                                     campo: "folio";
                                     input_rev_folio := LineEdit {
@@ -1350,12 +1361,18 @@ export component RevisionesView inherits Rectangle {
                                     // Columnas proporcionales a horizontal-stretch, no a su contenido.
                                     preferred-width: 0px;
                                     min-width: 0px;
+                                    cross-axis-self-alignment: start;
                                     label: "Concepto de Diferencia";
                                     campo: "concepto";
-                                    ComboBox {
+                                    SelectorAjustable {
+                                        limite-superior: root.absolute-position.y + 8px;
+                                        limite-inferior: root.absolute-position.y + root.height - 8px;
                                         model: AppData.conceptos_combo;
                                         current-value <=> AppData.rev_form_concepto_val;
-                                        selected => { AppLogic.limpiar_error_campo("concepto"); }
+                                        selected(val) => {
+                                            AppData.rev_form_concepto_val = val;
+                                            AppLogic.limpiar_error_campo("concepto");
+                                        }
                                     }
                                 }
                             }
@@ -1431,7 +1448,7 @@ export component RevisionesView inherits Rectangle {
                             Rectangle { height: 1px; background: #f1f5f9; }
 
                             // Título de Sección: Fechas de Cumplimiento
-                            Text { text: "Calendario de Términos y Plazos Legales (DD/MM/YYYY):"; font-size: 10px; font-weight: 800; color: #1e3a8a; }
+                            Text { text: "Calendario de Términos y Plazos Legales (DD/MM/AAAA):"; font-size: 10px; font-weight: 800; color: #1e3a8a; }
 
                             // 1. Fila 1: Fecha Entrega IMSS & Fecha Máx Aprobación IMSS (Auto +15 días hábiles L-V)
                             HorizontalLayout {
@@ -1447,7 +1464,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_ent_imss := DatePickerField {
                                         date-val <=> AppData.rev_form_fecha_entrega_imss;
                                         changed date-val => { AppLogic.limpiar_error_campo("f_ent_imss"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 15/10/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 15/10/2023)";
                                         enabled: true;
                                         date-changed(val) => {
                                             AppLogic.on_fecha_entrega_imss_changed(val);
@@ -1487,7 +1504,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_aprob_imss := DatePickerField {
                                         date-val <=> AppData.rev_form_fecha_aprobacion_imss;
                                         changed date-val => { AppLogic.limpiar_error_campo("f_aprob_imss"); }
-                                        placeholder-text: "DD/MM/YYYY (opcional si pendiente)";
+                                        placeholder-text: "DD/MM/AAAA (opcional si pendiente)";
                                         enabled: true;
                                         date-changed(val) => {
                                             AppLogic.on_fecha_aprobacion_imss_changed(val);
@@ -1527,7 +1544,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_ent_rev := DatePickerField {
                                         date-val <=> AppData.rev_form_fecha_entrega_rev;
                                         changed date-val => { AppLogic.limpiar_error_campo("f_ent_rev"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 01/10/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 01/10/2023)";
                                         enabled: true;
                                         date-changed(val) => {
                                             AppLogic.on_fecha_entrega_rev_changed(val);
@@ -1570,7 +1587,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_per_ini := DatePickerField {
                                         date-val <=> AppData.rev_form_periodo_inicio;
                                         changed date-val => { AppLogic.limpiar_error_campo("periodo_inicio"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 01/01/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 01/01/2023)";
                                         enabled: true;
                                         accepted => { dp_rev_per_fin.focus(); }
                                     }
@@ -1586,7 +1603,7 @@ export component RevisionesView inherits Rectangle {
                                     dp_rev_per_fin := DatePickerField {
                                         date-val <=> AppData.rev_form_periodo_fin;
                                         changed date-val => { AppLogic.limpiar_error_campo("periodo_fin"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 31/12/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 31/12/2023)";
                                         enabled: true;
                                         accepted => { dp_rev_ent_rev.focus(); }
                                     }
@@ -1647,7 +1664,7 @@ export component RevisionesView inherits Rectangle {
                                     DatePickerField {
                                         date-val <=> AppData.rev_form_fecha_aprobacion_prorroga;
                                         changed date-val => { AppLogic.limpiar_error_campo("f_aprob_pror"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 05/11/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 05/11/2023)";
                                         enabled: true;
                                         date-changed(val) => {
                                             AppLogic.on_fecha_aprobacion_prorroga_changed(val);

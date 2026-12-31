@@ -77,13 +77,14 @@ fn guardar_protegiendo_original(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "SEGUIMIENTO_OBRAS_COMPLETADO.xlsx".to_string());
 
-    let Some(destino) = rfd::FileDialog::new()
-        .set_title(titulo)
-        .set_file_name(&nombre)
-        .add_filter(temporales::FILTRO_EXCEL.0, temporales::FILTRO_EXCEL.1)
-        .save_file()
-    else {
-        return Ok(None);
+    let filtros = [FiltroArchivo {
+        nombre: temporales::FILTRO_EXCEL.0,
+        extensiones: temporales::FILTRO_EXCEL.1,
+    }];
+    let destino = match file_dialog::save_file(titulo, &nombre, None, &filtros) {
+        DialogResult::Seleccionado(ruta) => ruta,
+        DialogResult::Cancelado => return Ok(None),
+        DialogResult::Error(msg) => return Err(msg),
     };
 
     if son_mismo_archivo(&destino, base) {

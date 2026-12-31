@@ -2,6 +2,7 @@ import { ScrollView, LineEdit, Button, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic, ClienteCardData } from "models.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { Buscador } from "common.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 
 export component ClientesView inherits Rectangle {
     background: #f8fafc;
@@ -592,20 +593,23 @@ export component ClientesView inherits Rectangle {
 
         Rectangle {
             width: Math.min(parent.width - 32px, 520px);
-            height: Math.min(parent.height - 32px, new_cli_form.preferred-height);
+            height: Math.min(
+                parent.height - 32px,
+                new_cli_header.preferred-height + new_cli_body.preferred-height + new_cli_footer.preferred-height + 52px
+            );
             background: #ffffff;
             border-radius: 12px;
             border-width: 1px;
             border-color: #cbd5e1;
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
 
-            new_cli_form := VerticalLayout {
+            VerticalLayout {
                 padding: 18px;
                 spacing: 8px;
-                alignment: start;
 
-                HorizontalLayout {
+                new_cli_header := HorizontalLayout {
                     alignment: space-between;
                     Text {
                         vertical-alignment: center;
@@ -635,116 +639,125 @@ export component ClientesView inherits Rectangle {
                     }
                 }
 
-                LeyendaObligatorios { }
+                ScrollView {
+                    content-width: self.width;
+                    vertical-stretch: 1;
+                    min-height: 0px;
 
-                FormErrorBanner { }
+                    new_cli_body := VerticalLayout {
+                        padding-right: 10px;
+                        spacing: 8px;
+                        alignment: start;
 
-                FormField {
-                    label: "Nombre de la Empresa / Comercial";
-                    campo: "nombre";
-                    required: true;
-                    LineEdit {
-                        height: 34px;
-                        text <=> AppData.new_cliente_nombre;
-                        placeholder-text: "Ej. Alborada o Constructora del Centro SA de CV";
-                        edited => { AppLogic.limpiar_error_campo("nombre"); }
-                    }
-                }
+                        LeyendaObligatorios { }
 
-                HorizontalLayout {
-                    spacing: 12px;
-                    FormField {
-                        horizontal-stretch: 1;
-                        label: "RFC SAT";
-                        campo: "rfc";
-                        required: true;
-                        error-vivo: AppData.new_cliente_rfc_status == "invalid" ? AppData.new_cliente_rfc_msg : "";
-                        ayuda: AppData.new_cliente_rfc_status == "valid" ? AppData.new_cliente_rfc_msg : "12 posiciones (moral) o 13 (física)";
-                        LineEdit {
-                            height: 34px;
-                            text <=> AppData.new_cliente_rfc;
-                            placeholder-text: "RFC a 12 o 13 posiciones";
-                            edited => {
-                                AppLogic.limpiar_error_campo("rfc");
-                                AppLogic.validate_new_cliente_input();
+                        FormErrorBanner { }
+
+                        FormField {
+                            label: "Nombre de la Empresa / Comercial";
+                            campo: "nombre";
+                            required: true;
+                            LineEdit {
+                                height: 34px;
+                                text <=> AppData.new_cliente_nombre;
+                                placeholder-text: "Ej. Alborada o Constructora del Centro SA de CV";
+                                edited => { AppLogic.limpiar_error_campo("nombre"); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            FormField {
+                                horizontal-stretch: 1;
+                                label: "RFC SAT";
+                                campo: "rfc";
+                                required: true;
+                                error-vivo: AppData.new_cliente_rfc_status == "invalid" ? AppData.new_cliente_rfc_msg : "";
+                                ayuda: AppData.new_cliente_rfc_status == "valid" ? AppData.new_cliente_rfc_msg : "12 posiciones (moral) o 13 (física)";
+                                LineEdit {
+                                    height: 34px;
+                                    text <=> AppData.new_cliente_rfc;
+                                    placeholder-text: "RFC a 12 o 13 posiciones";
+                                    edited => {
+                                        AppLogic.limpiar_error_campo("rfc");
+                                        AppLogic.validate_new_cliente_input();
+                                    }
+                                }
+                            }
+                            FormField {
+                                horizontal-stretch: 1;
+                                label: "CURP";
+                                campo: "curp";
+                                error-vivo: AppData.new_cliente_curp_status == "invalid" ? AppData.new_cliente_curp_msg : "";
+                                ayuda: AppData.new_cliente_curp_status == "valid" ? AppData.new_cliente_curp_msg : "Solo personas físicas (18 posiciones)";
+                                LineEdit {
+                                    height: 34px;
+                                    text <=> AppData.new_cliente_curp;
+                                    placeholder-text: "CURP a 18 posiciones";
+                                    edited => {
+                                        AppLogic.limpiar_error_campo("curp");
+                                        AppLogic.validate_new_cliente_input();
+                                    }
+                                }
+                            }
+                        }
+
+                        FormField {
+                            label: "Razón Social";
+                            campo: "razon_social";
+                            LineEdit {
+                                height: 34px;
+                                text <=> AppData.new_cliente_razon_social;
+                                placeholder-text: "Razón Social oficial de la empresa";
+                            }
+                        }
+
+                        FormField {
+                            label: "Representante Legal (firma entregables IMSS)";
+                            campo: "representante_legal";
+                            LineEdit {
+                                height: 34px;
+                                text <=> AppData.new_cliente_representante_legal;
+                                placeholder-text: "Nombre completo del representante legal";
+                            }
+                        }
+
+                        FormField {
+                            label: "Tipo de Persona";
+                            campo: "tipo_persona";
+                            ComboBox {
+                                height: 34px;
+                                model: AppData.tipos_personas_combo;
+                                current-value: AppData.new_cliente_tipo_persona_val;
+                                selected(val) => {
+                                    AppData.new_cliente_tipo_persona_val = val;
+                                    AppLogic.limpiar_error_campo("tipo_persona");
+                                    AppLogic.limpiar_error_campo("rfc");
+                                    AppLogic.change_new_tipo_persona(val);
+                                }
+                            }
+                        }
+
+                        FormField {
+                            label: "Régimen Fiscal SAT";
+                            campo: "regimen";
+                            ayuda: AppData.new_cliente_regimen_enabled ? "" : "Elige primero el tipo de persona";
+                            SelectorAjustable {
+                                enabled: AppData.new_cliente_regimen_enabled;
+                                model: AppData.new_cliente_regimenes_combo;
+                                current-value: AppData.new_cliente_regimen_val;
+                                limite-superior: root.absolute-position.y + 8px;
+                                limite-inferior: root.absolute-position.y + root.height - 8px;
+                                selected(val) => {
+                                    AppData.new_cliente_regimen_val = val;
+                                    AppLogic.limpiar_error_campo("regimen");
+                                }
                             }
                         }
                     }
-                    FormField {
-                        horizontal-stretch: 1;
-                        label: "CURP";
-                        campo: "curp";
-                        error-vivo: AppData.new_cliente_curp_status == "invalid" ? AppData.new_cliente_curp_msg : "";
-                        ayuda: AppData.new_cliente_curp_status == "valid" ? AppData.new_cliente_curp_msg : "Solo personas físicas (18 posiciones)";
-                        LineEdit {
-                            height: 34px;
-                            text <=> AppData.new_cliente_curp;
-                            placeholder-text: "CURP a 18 posiciones";
-                            edited => {
-                                AppLogic.limpiar_error_campo("curp");
-                                AppLogic.validate_new_cliente_input();
-                            }
-                        }
-                    }
                 }
 
-                FormField {
-                    label: "Razón Social";
-                    campo: "razon_social";
-                    LineEdit {
-                        height: 34px;
-                        text <=> AppData.new_cliente_razon_social;
-                        placeholder-text: "Razón Social oficial de la empresa";
-                    }
-                }
-
-                FormField {
-                    label: "Representante Legal (firma entregables IMSS)";
-                    campo: "representante_legal";
-                    LineEdit {
-                        height: 34px;
-                        text <=> AppData.new_cliente_representante_legal;
-                        placeholder-text: "Nombre completo del representante legal";
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 12px;
-                    FormField {
-                        horizontal-stretch: 1;
-                        label: "Tipo de Persona";
-                        campo: "tipo_persona";
-                        ComboBox {
-                            height: 34px;
-                            model: AppData.tipos_personas_combo;
-                            current-value: AppData.new_cliente_tipo_persona_val;
-                            selected(val) => {
-                                AppData.new_cliente_tipo_persona_val = val;
-                                AppLogic.limpiar_error_campo("tipo_persona");
-                                AppLogic.limpiar_error_campo("rfc");
-                                AppLogic.change_new_tipo_persona(val);
-                            }
-                        }
-                    }
-                    FormField {
-                        horizontal-stretch: 1;
-                        label: "Régimen Fiscal SAT";
-                        campo: "regimen";
-                        ayuda: AppData.new_cliente_regimen_enabled ? "" : "Elige primero el tipo de persona";
-                        ComboBox {
-                            height: 34px;
-                            enabled: AppData.new_cliente_regimen_enabled;
-                            model: AppData.new_cliente_regimenes_combo;
-                            current-value: AppData.new_cliente_regimen_val;
-                            selected(val) => {
-                                AppData.new_cliente_regimen_val = val;
-                                AppLogic.limpiar_error_campo("regimen");
-                            }
-                        }
-                    }
-                }
-
-                HorizontalLayout {
+                new_cli_footer := HorizontalLayout {
                     alignment: end;
                     spacing: 12px;
                     padding-top: 6px;
@@ -854,6 +867,7 @@ export component ClientesView inherits Rectangle {
                 ScrollView {
                     content-width: self.width;
                     vertical-stretch: 1;
+                    min-height: 0px;
 
                     edit_cli_body := VerticalLayout {
                         padding-right: 10px;
@@ -933,38 +947,35 @@ export component ClientesView inherits Rectangle {
                             }
                         }
 
-                        HorizontalLayout {
-                            spacing: 12px;
-                            FormField {
-                                horizontal-stretch: 1;
-                                label: "Tipo de Persona";
-                                campo: "tipo_persona";
-                                ComboBox {
-                                    height: 34px;
-                                    model: AppData.tipos_personas_combo;
-                                    current-value: AppData.edit_cliente_tipo_persona_val;
-                                    selected(val) => {
-                                        AppData.edit_cliente_tipo_persona_val = val;
-                                        AppLogic.limpiar_error_campo("tipo_persona");
-                                        AppLogic.limpiar_error_campo("rfc");
-                                        AppLogic.change_tipo_persona(val);
-                                    }
+                        FormField {
+                            label: "Tipo de Persona";
+                            campo: "tipo_persona";
+                            ComboBox {
+                                height: 34px;
+                                model: AppData.tipos_personas_combo;
+                                current-value: AppData.edit_cliente_tipo_persona_val;
+                                selected(val) => {
+                                    AppData.edit_cliente_tipo_persona_val = val;
+                                    AppLogic.limpiar_error_campo("tipo_persona");
+                                    AppLogic.limpiar_error_campo("rfc");
+                                    AppLogic.change_tipo_persona(val);
                                 }
                             }
-                            FormField {
-                                horizontal-stretch: 1;
-                                label: "Régimen Fiscal SAT";
-                                campo: "regimen";
-                                ayuda: AppData.edit_cliente_regimen_enabled ? "" : "Elige primero el tipo de persona";
-                                ComboBox {
-                                    height: 34px;
-                                    enabled: AppData.edit_cliente_regimen_enabled;
-                                    model: AppData.regimenes_fiscales_combo;
-                                    current-value: AppData.edit_cliente_regimen_val;
-                                    selected(val) => {
-                                        AppData.edit_cliente_regimen_val = val;
-                                        AppLogic.limpiar_error_campo("regimen");
-                                    }
+                        }
+
+                        FormField {
+                            label: "Régimen Fiscal SAT";
+                            campo: "regimen";
+                            ayuda: AppData.edit_cliente_regimen_enabled ? "" : "Elige primero el tipo de persona";
+                            SelectorAjustable {
+                                enabled: AppData.edit_cliente_regimen_enabled;
+                                model: AppData.regimenes_fiscales_combo;
+                                current-value: AppData.edit_cliente_regimen_val;
+                                limite-superior: root.absolute-position.y + 8px;
+                                limite-inferior: root.absolute-position.y + root.height - 8px;
+                                selected(val) => {
+                                    AppData.edit_cliente_regimen_val = val;
+                                    AppLogic.limpiar_error_campo("regimen");
                                 }
                             }
                         }

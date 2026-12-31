@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::{Datelike, NaiveDate};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use uuid::Uuid;
 
 use crate::db::nominas_reporte::{
@@ -204,6 +204,17 @@ fn build_dias_por_empleado(rows: &[NominaReporteRowDb]) -> HashMap<Uuid, Vec<(St
 /// (año, mes) del periodo del recibo.
 fn mes_de(r: &NominaReporteRowDb) -> (i32, u32) {
     (r.anio_periodo, month_num_from_es(&r.mes_periodo))
+}
+
+/// Convierte un nombre o número de mes al índice (0 = ENERO .. 11 = DICIEMBRE)
+/// de `nominas_copy_mes_options`. Si no se reconoce (por ejemplo con tilde o desconocido), devuelve 0.
+fn indice_mes_copia(mes: &str) -> usize {
+    let num = month_num_from_es(mes);
+    if (1..=12).contains(&num) {
+        (num - 1) as usize
+    } else {
+        0
+    }
 }
 
 /// Diferencia del MES del recibo (días de nómina en la obra − días de cédula); `None` si no hay cédula.
@@ -581,6 +592,24 @@ fn map_conceptos_to_slint(conceptos: &[NominaConceptoEditableDb]) -> Vec<NominaE
         .collect()
 }
 
+/// Actualiza en su lugar las filas cambiadas de un modelo de conceptos editables
+/// para no destruir el campo de texto con foco. Devuelve `false` si la cantidad
+/// de filas no coincide, para que el llamador reemplace el modelo completo.
+pub fn actualizar_conceptos_en_modelo(
+    modelo: &ModelRc<NominaEditableConceptoItem>,
+    nuevas: &[NominaEditableConceptoItem],
+) -> bool {
+    if modelo.row_count() != nuevas.len() {
+        return false;
+    }
+    for (i, despues) in nuevas.iter().enumerate() {
+        if modelo.row_data(i).as_ref() != Some(despues) {
+            modelo.set_row_data(i, despues.clone());
+        }
+    }
+    true
+}
+
 fn render_faltantes_ui(d: &AppData, state: &NominasSessionState) {
     let q = state.faltantes_search.trim().to_lowercase();
     let items: Vec<NominaFaltanteItem> = state
@@ -626,6 +655,63 @@ fn render_faltantes_ui(d: &AppData, state: &NominasSessionState) {
     d.set_nominas_faltantes_selected_count(selected_count as i32);
     d.set_nominas_faltantes_all_selected(all_selected);
     d.set_nominas_faltantes_status_msg(state.faltantes_status_msg.clone().into());
+}
+
+fn mensaje_creacion_faltantes(count: usize) -> String {
+    if count == 1 {
+        "Se creó 1 nómina faltante.".to_string()
+    } else {
+        format!("Se crearon {} nóminas faltantes.", count)
+    }
+}
+
+/// Quita de `faltantes` los elementos recién creados (por índice o los seleccionados) y guarda el
+/// mensaje de éxito. El candado se suelta al regresar para poder recargar desde la base.
+fn actualizar_estado_tras_creacion_faltantes(
+    session: &Arc<Mutex<NominasSessionState>>,
+    indice_individual: Option<usize>,
+    count: usize,
+) -> Option<String> {
+    let mensaje = mensaje_creacion_faltantes(count);
+    let mut st = session.lock().ok()?;
+    match indice_individual {
+        Some(i) => {
+            if i < st.faltantes.len() {
+                st.faltantes.remove(i);
+            }
+        }
+        None => st.faltantes.retain(|(_, sel)| !*sel),
+    }
+    st.faltantes_status_msg = mensaje.clone();
+    Some(mensaje)
+}
+
+/// Cierra la creación de nóminas faltantes evitando el interbloqueo del `Mutex`: primero actualiza
+/// el estado y suelta el guard, luego recarga desde la base (el llamador ya debe haber soltado
+/// `client`) y al final vuelve a tomar el candado un instante para conservar el mensaje de éxito y
+/// repintar el modal, ya que `sync_and_load_nominas_data` recalcula `faltantes`.
+fn terminar_creacion_faltantes(
+    win: &MainWindow,
+    pool: &DbPool,
+    session: &Arc<Mutex<NominasSessionState>>,
+    indice_individual: Option<usize>,
+    count: usize,
+) {
+    let Some(mensaje) = actualizar_estado_tras_creacion_faltantes(session, indice_individual, count)
+    else {
+        return;
+    };
+    if let Err(e) = sync_and_load_nominas_data(win, pool, session, None) {
+        log::error!("No se pudo recargar el reporte de nóminas tras crear faltantes: {e}");
+        crate::show_toast_message(
+            win,
+            &format!("{mensaje} No se pudo recargar el reporte: {e}"),
+        );
+    }
+    let Ok(mut st) = session.lock() else { return };
+    st.faltantes_status_msg = mensaje;
+    let d = win.global::<AppData>();
+    render_faltantes_ui(&d, &st);
 }
 
 /// Alcance de lo que se está viendo. Precedencia: cliente explícito > revisión > registro patronal > cliente de
@@ -1075,7 +1161,10 @@ pub fn wire_nominas_callbacks(
                 let total = total_conceptos(&st.edit_conceptos);
                 let slint_conceptos = map_conceptos_to_slint(&st.edit_conceptos);
                 let d = win.global::<AppData>();
-                d.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                let modelo = d.get_nominas_edit_conceptos();
+                if !actualizar_conceptos_en_modelo(&modelo, &slint_conceptos) {
+                    d.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                }
                 d.set_nominas_edit_total_str(fmt_money(total).into());
             }
         }
@@ -1098,7 +1187,10 @@ pub fn wire_nominas_callbacks(
                 let total = total_conceptos(&st.edit_conceptos);
                 let slint_conceptos = map_conceptos_to_slint(&st.edit_conceptos);
                 let d = win.global::<AppData>();
-                d.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                let modelo = d.get_nominas_edit_conceptos();
+                if !actualizar_conceptos_en_modelo(&modelo, &slint_conceptos) {
+                    d.set_nominas_edit_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                }
                 d.set_nominas_edit_total_str(fmt_money(total).into());
             }
         }
@@ -1224,10 +1316,11 @@ pub fn wire_nominas_callbacks(
         let total = total_conceptos(&conceptos);
         let slint_conceptos = map_conceptos_to_slint(&conceptos);
 
+        let target_mes_idx = indice_mes_copia(&cur_template.mes_periodo);
         st.copy_id_empleado = Some(id_emp);
         st.copy_empleado = cur_template.nombre_trabajador.clone();
         st.copy_selected_template_idx = selected_idx;
-        st.copy_target_mes_idx = 0;
+        st.copy_target_mes_idx = target_mes_idx;
         st.copy_target_anio = cur_template.anio_periodo.to_string();
         st.copy_dias_original = cur_template.num_dias_pagados;
         st.copy_dias_input = fmt_dias(cur_template.num_dias_pagados);
@@ -1244,7 +1337,7 @@ pub fn wire_nominas_callbacks(
         d.set_nominas_copy_templates_list(ModelRc::new(VecModel::from(template_options)));
         d.set_nominas_copy_template_labels(ModelRc::new(VecModel::from(template_labels)));
         d.set_nominas_copy_selected_template_idx(selected_idx as i32);
-        d.set_nominas_copy_target_mes_idx(0);
+        d.set_nominas_copy_target_mes_idx(target_mes_idx as i32);
         d.set_nominas_copy_target_anio(st.copy_target_anio.clone().into());
         d.set_nominas_copy_dias_original_str(fmt_dias(st.copy_dias_original).into());
         d.set_nominas_copy_dias_input(st.copy_dias_input.clone().into());
@@ -1276,11 +1369,18 @@ pub fn wire_nominas_callbacks(
         if i >= st.copy_templates.len() {
             return;
         }
-        let (t_id_nomina, t_dias) = {
+        let (t_id_nomina, t_dias, t_mes_idx, t_anio) = {
             let t = &st.copy_templates[i];
-            (t.id_nomina, t.num_dias_pagados)
+            (
+                t.id_nomina,
+                t.num_dias_pagados,
+                indice_mes_copia(&t.mes_periodo),
+                t.anio_periodo.to_string(),
+            )
         };
         st.copy_selected_template_idx = i;
+        st.copy_target_mes_idx = t_mes_idx;
+        st.copy_target_anio = t_anio.clone();
         st.copy_dias_original = t_dias;
         st.copy_dias_input = fmt_dias(t_dias);
 
@@ -1291,6 +1391,8 @@ pub fn wire_nominas_callbacks(
 
         let d = win.global::<AppData>();
         d.set_nominas_copy_selected_template_idx(idx);
+        d.set_nominas_copy_target_mes_idx(t_mes_idx as i32);
+        d.set_nominas_copy_target_anio(t_anio.into());
         d.set_nominas_copy_dias_original_str(fmt_dias(st.copy_dias_original).into());
         d.set_nominas_copy_dias_input(st.copy_dias_input.clone().into());
         d.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
@@ -1339,7 +1441,10 @@ pub fn wire_nominas_callbacks(
                 let total = total_conceptos(&st.copy_conceptos);
                 let slint_conceptos = map_conceptos_to_slint(&st.copy_conceptos);
                 let d = win.global::<AppData>();
-                d.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                let modelo = d.get_nominas_copy_conceptos();
+                if !actualizar_conceptos_en_modelo(&modelo, &slint_conceptos) {
+                    d.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                }
                 d.set_nominas_copy_total_str(fmt_money(total).into());
             }
         }
@@ -1362,7 +1467,10 @@ pub fn wire_nominas_callbacks(
                 let total = total_conceptos(&st.copy_conceptos);
                 let slint_conceptos = map_conceptos_to_slint(&st.copy_conceptos);
                 let d = win.global::<AppData>();
-                d.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                let modelo = d.get_nominas_copy_conceptos();
+                if !actualizar_conceptos_en_modelo(&modelo, &slint_conceptos) {
+                    d.set_nominas_copy_conceptos(ModelRc::new(VecModel::from(slint_conceptos)));
+                }
                 d.set_nominas_copy_total_str(fmt_money(total).into());
             }
         }
@@ -1576,23 +1684,15 @@ pub fn wire_nominas_callbacks(
             };
 
             let creadas = create_bulk_missing_nominas(&mut client, &[req]);
-            if let Err(e) = &creadas {
-                log::error!("{e}");
-                crate::show_toast_message(&win, &format!("No se creó la nómina: {e}"));
-            }
-            if let Ok(count) = creadas {
-                let mut st = match s_crear_ind.lock() {
-                    Ok(guard) => guard,
-                    Err(_) => return,
-                };
-                let i = idx as usize;
-                if i < st.faltantes.len() {
-                    st.faltantes.remove(i);
+            drop(client);
+            match creadas {
+                Ok(count) => {
+                    terminar_creacion_faltantes(&win, pool, &s_crear_ind, Some(idx as usize), count);
                 }
-                st.faltantes_status_msg = format!("¡Se creó exitosamente {} nómina faltante!", count);
-                let d = win.global::<AppData>();
-                render_faltantes_ui(&d, &st);
-                let _ = sync_and_load_nominas_data(&win, pool, &s_crear_ind, None);
+                Err(e) => {
+                    log::error!("{e}");
+                    crate::show_toast_message(&win, &format!("No se creó la nómina: {e}"));
+                }
             }
         });
     });
@@ -1640,20 +1740,15 @@ pub fn wire_nominas_callbacks(
             }
 
             let creadas = create_bulk_missing_nominas(&mut client, &requests);
-            if let Err(e) = &creadas {
-                log::error!("{e}");
-                crate::show_toast_message(&win, &format!("No se crearon las nóminas: {e}"));
-            }
-            if let Ok(count) = creadas {
-                let mut st = match s_crear_mas.lock() {
-                    Ok(guard) => guard,
-                    Err(_) => return,
-                };
-                st.faltantes.retain(|(_, sel)| !*sel);
-                st.faltantes_status_msg = format!("¡Se crearon exitosamente {} nóminas faltantes en lote!", count);
-                let d = win.global::<AppData>();
-                render_faltantes_ui(&d, &st);
-                let _ = sync_and_load_nominas_data(&win, pool, &s_crear_mas, None);
+            drop(client);
+            match creadas {
+                Ok(count) => {
+                    terminar_creacion_faltantes(&win, pool, &s_crear_mas, None, count);
+                }
+                Err(e) => {
+                    log::error!("{e}");
+                    crate::show_toast_message(&win, &format!("No se crearon las nóminas: {e}"));
+                }
             }
         });
     });
@@ -1988,6 +2083,177 @@ st.all_rows = filas;
         // Bono: 350 / 7 * 6 = 300.00
         assert_eq!(conceptos[1].importe, 300.0);
         assert_eq!(total_conceptos(&conceptos), 1500.0);
+    }
+
+    struct ModeloConceptosConRegistro {
+        filas: std::cell::RefCell<Vec<NominaEditableConceptoItem>>,
+        avisos: std::cell::RefCell<Vec<usize>>,
+        notify: slint::ModelNotify,
+    }
+
+    impl ModeloConceptosConRegistro {
+        fn crear(
+            filas: Vec<NominaEditableConceptoItem>,
+        ) -> (std::rc::Rc<Self>, ModelRc<NominaEditableConceptoItem>) {
+            let rc = std::rc::Rc::new(Self {
+                filas: std::cell::RefCell::new(filas),
+                avisos: std::cell::RefCell::new(Vec::new()),
+                notify: slint::ModelNotify::default(),
+            });
+            let modelo = ModelRc::from(rc.clone());
+            (rc, modelo)
+        }
+    }
+
+    impl Model for ModeloConceptosConRegistro {
+        type Data = NominaEditableConceptoItem;
+
+        fn row_count(&self) -> usize {
+            self.filas.borrow().len()
+        }
+
+        fn row_data(&self, row: usize) -> Option<Self::Data> {
+            self.filas.borrow().get(row).cloned()
+        }
+
+        fn set_row_data(&self, row: usize, data: Self::Data) {
+            self.filas.borrow_mut()[row] = data;
+            self.avisos.borrow_mut().push(row);
+            self.notify.row_changed(row);
+        }
+
+        fn model_tracker(&self) -> &dyn slint::ModelTracker {
+            &self.notify
+        }
+    }
+
+    fn concepto_prueba(clave: &str, nombre: &str, original: f64, actual: f64) -> NominaConceptoEditableDb {
+        NominaConceptoEditableDb {
+            id_detalle: Uuid::now_v7(),
+            id_concepto: Uuid::now_v7(),
+            clave: clave.into(),
+            concepto: nombre.into(),
+            importe_original: original,
+            importe: actual,
+        }
+    }
+
+    #[test]
+    fn test_actualizar_conceptos_en_modelo_solo_filas_cambiadas() {
+        let mut conceptos = vec![
+            concepto_prueba("001", "Sueldos de Prueba", 1000.0, 1000.0),
+            concepto_prueba("002", "Bono de Prueba", 500.0, 500.0),
+        ];
+        let (rc, modelo) = ModeloConceptosConRegistro::crear(map_conceptos_to_slint(&conceptos));
+        let ptr_inicial = std::rc::Rc::as_ptr(&rc);
+
+        // Sin cambios: no notifica ninguna fila.
+        assert!(actualizar_conceptos_en_modelo(&modelo, &map_conceptos_to_slint(&conceptos)));
+        assert!(rc.avisos.borrow().is_empty());
+
+        // Secuencia de escritura "1", "15", "150", "1500" sobre la fila 0.
+        for (entrada, esperado) in [("1", 1.0), ("15", 15.0), ("150", 150.0), ("1500", 1500.0)] {
+            conceptos[0].importe = entrada.parse::<f64>().unwrap();
+            let nuevas = map_conceptos_to_slint(&conceptos);
+            assert!(actualizar_conceptos_en_modelo(&modelo, &nuevas));
+            assert_eq!(std::rc::Rc::as_ptr(&rc), ptr_inicial);
+            assert_eq!(modelo.row_data(0).unwrap().importe_actual_str.as_str(), fmt_money(esperado));
+            assert_eq!(total_conceptos(&conceptos), esperado + 500.0);
+        }
+
+        assert_eq!(*rc.avisos.borrow(), vec![0, 0, 0, 0]);
+        assert_eq!(modelo.row_data(0).unwrap().importe_actual_str.as_str(), "$1,500.00");
+        assert_eq!(modelo.row_data(1).unwrap().importe_actual_str.as_str(), "$500.00");
+        assert_eq!(total_conceptos(&conceptos), 2000.0);
+
+        // Longitud distinta: devuelve false sin modificar filas.
+        rc.avisos.borrow_mut().clear();
+        assert!(!actualizar_conceptos_en_modelo(&modelo, &[]));
+        assert!(rc.avisos.borrow().is_empty());
+    }
+
+    #[test]
+    fn test_indice_mes_copia() {
+        assert_eq!(indice_mes_copia("ENERO"), 0);
+        assert_eq!(indice_mes_copia("ABRIL"), 3);
+        assert_eq!(indice_mes_copia("SEPTIEMBRE"), 8);
+        assert_eq!(indice_mes_copia("DICIEMBRE"), 11);
+        assert_eq!(indice_mes_copia(" octubre "), 9);
+        assert_eq!(indice_mes_copia("MÁYO"), 0);
+        assert_eq!(indice_mes_copia("FEBRÉRO"), 0);
+        assert_eq!(indice_mes_copia("DESCONOCIDO"), 0);
+        assert_eq!(indice_mes_copia(""), 0);
+    }
+
+    fn faltante_prueba(nombre: &str, mes: &str) -> NominaFaltanteDb {
+        NominaFaltanteDb {
+            id_empleado: Uuid::now_v7(),
+            nombre_trabajador: nombre.into(),
+            nss: "00100000001".into(),
+            rfc: "PRUE990101AA1".into(),
+            mes_periodo: mes.into(),
+            anio_periodo: 2026,
+            dias_cedula: 15.0,
+            dias_nomina_actuales: 0.0,
+            dias_faltantes: 15.0,
+            desde: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+            clave: "ALTA".into(),
+            is_baja: false,
+            id_template_sugerido: Some(Uuid::now_v7()),
+            template_label: "MARZO / 2026".into(),
+            template_dias: 15.0,
+        }
+    }
+
+    #[test]
+    fn test_mensaje_creacion_faltantes_singular_y_plural() {
+        assert_eq!(mensaje_creacion_faltantes(1), "Se creó 1 nómina faltante.");
+        assert_eq!(mensaje_creacion_faltantes(0), "Se crearon 0 nóminas faltantes.");
+        assert_eq!(mensaje_creacion_faltantes(3), "Se crearon 3 nóminas faltantes.");
+    }
+
+    #[test]
+    fn test_actualizar_estado_tras_creacion_faltantes_suelta_candado() {
+        // Caso individual: quita el índice indicado y deja el candado libre para recargar.
+        let session = Arc::new(Mutex::new(NominasSessionState {
+            faltantes: vec![
+                (faltante_prueba("TRABAJADOR PRUEBA UNO", "ABRIL"), false),
+                (faltante_prueba("TRABAJADOR PRUEBA DOS", "MAYO"), false),
+            ],
+            ..Default::default()
+        }));
+        let msg = actualizar_estado_tras_creacion_faltantes(&session, Some(0), 1).unwrap();
+        assert_eq!(msg, "Se creó 1 nómina faltante.");
+        {
+            let st = session.try_lock().expect("el candado debe quedar libre");
+            assert_eq!(st.faltantes.len(), 1);
+            assert_eq!(st.faltantes[0].0.nombre_trabajador, "TRABAJADOR PRUEBA DOS");
+            assert_eq!(st.faltantes_status_msg, "Se creó 1 nómina faltante.");
+        }
+
+        // Índice fuera de rango: no paniquea y mantiene el candado libre.
+        let msg_oob = actualizar_estado_tras_creacion_faltantes(&session, Some(99), 1).unwrap();
+        assert_eq!(msg_oob, "Se creó 1 nómina faltante.");
+        assert_eq!(
+            session.try_lock().expect("el candado debe quedar libre").faltantes.len(),
+            1
+        );
+
+        // Caso masivo: quita solo los seleccionados y deja el candado libre.
+        let session_mas = Arc::new(Mutex::new(NominasSessionState {
+            faltantes: vec![
+                (faltante_prueba("TRABAJADOR PRUEBA UNO", "ABRIL"), true),
+                (faltante_prueba("TRABAJADOR PRUEBA DOS", "MAYO"), false),
+                (faltante_prueba("TRABAJADOR PRUEBA TRES", "JUNIO"), true),
+            ],
+            ..Default::default()
+        }));
+        let msg_mas = actualizar_estado_tras_creacion_faltantes(&session_mas, None, 2).unwrap();
+        assert_eq!(msg_mas, "Se crearon 2 nóminas faltantes.");
+        let st_mas = session_mas.try_lock().expect("el candado debe quedar libre");
+        assert_eq!(st_mas.faltantes.len(), 1);
+        assert_eq!(st_mas.faltantes[0].0.nombre_trabajador, "TRABAJADOR PRUEBA DOS");
+        assert_eq!(st_mas.faltantes_status_msg, "Se crearon 2 nóminas faltantes.");
     }
 }
 

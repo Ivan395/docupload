@@ -5,7 +5,7 @@ export component DatePickerField inherits Rectangle {
     forward-focus: input_field;
     out property <bool> has-focus: input_field.has-focus;
     in-out property <string> date-val: "";
-    in property <string> placeholder-text: "DD/MM/YYYY";
+    in property <string> placeholder-text: "DD/MM/AAAA";
     in property <bool> enabled: true;
     in property <string> label-badge: "";
     callback date-changed(string);

@@ -945,12 +945,21 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                                     generacion,
                                 );
                             }
-                            let Some(destino) = rfd::FileDialog::new()
-                                .set_title("Guardar copia del documento")
-                                .set_file_name(&nombre_limpio)
-                                .save_file()
-                            else {
-                                return;
+                            let destino = match file_dialog::save_file(
+                                "Guardar copia del documento",
+                                &nombre_limpio,
+                                None,
+                                &[],
+                            ) {
+                                DialogResult::Seleccionado(ruta) => ruta,
+                                DialogResult::Cancelado => return,
+                                DialogResult::Error(e) => {
+                                    d.set_doc_error(
+                                        format!("No se pudo abrir el selector de archivos: {e}")
+                                            .into(),
+                                    );
+                                    return;
+                                }
                             };
                             match std::fs::write(&destino, &bytes) {
                                 Ok(()) => {

@@ -1,5 +1,6 @@
 import { ScrollView, ComboBox } from "std-widgets.slint";
 import { AppData, AppLogic } from "models.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 
 // Botón compacto (mismo estilo que los botones de asignacion_empleados_view.slint).
 // variante: 0 neutro, 1 primario
@@ -372,7 +373,9 @@ export component AsistenteAsignacionModal inherits Rectangle {
                         color: #334155;
                     }
 
-                    ComboBox {
+                    SelectorAjustable {
+                        limite-superior: root.absolute-position.y + 8px;
+                        limite-inferior: root.absolute-position.y + root.height - 8px;
                         model: AppData.asig_asistente_revisiones;
                         current-index <=> AppData.asig_asistente_revision_idx;
                     }

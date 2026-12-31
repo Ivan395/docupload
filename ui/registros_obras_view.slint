@@ -22,13 +22,16 @@ export component RegistrosObrasView inherits Rectangle {
         spacing: 18px;
 
         // 1. Sub-Breadcrumb & Context Banner
-        HorizontalLayout {
+        FlexboxLayout {
             spacing: 10px;
             alignment: start;
+            cross-axis-alignment: center;
+            vertical-stretch: 0;
 
             // Botón Volver a Revisiones (F4)
             Rectangle {
                 height: 26px;
+                min-width: self.preferred-width;
                 cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: btn_back_rev.has-hover ? #e2e8f0 : #f1f5f9;
@@ -51,6 +54,7 @@ export component RegistrosObrasView inherits Rectangle {
             // Badge Obra
             Rectangle {
                 height: 26px;
+                min-width: self.preferred-width;
                 cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #ecfdf5;
@@ -71,11 +75,10 @@ export component RegistrosObrasView inherits Rectangle {
                 }
             }
 
-            Text { text: "·"; font-size: 14px; font-weight: 800; color: #94a3b8; vertical-alignment: center; }
-
             // Badge RP
             Rectangle {
                 height: 26px;
+                min-width: self.preferred-width;
                 cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #eff6ff;
@@ -94,26 +97,27 @@ export component RegistrosObrasView inherits Rectangle {
                 }
             }
 
-            Text { text: "·"; font-size: 14px; font-weight: 800; color: #94a3b8; vertical-alignment: center; }
-
-            // Badge Revisión Folio & Nombre
+            // Badge Revisión Folio & Nombre (sin layout interno y con ancho/alto explícitos para que el texto envuelva y la etiqueta crezca)
             Rectangle {
-                height: 26px;
+                width: txt_revision_banner.width + 16px;
+                height: Math.max(26px, txt_revision_banner.preferred-height + 10px);
                 cross-axis-self-alignment: center;
                 border-radius: 4px;
                 background: #f8fafc;
                 border-width: 1px;
                 border-color: #e2e8f0;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    Text {
-                        text: "Revisión: " + (AppData.selected_revision_folio != "" ? (AppData.selected_revision_folio + " - ") : "") + (AppData.selected_revision_nombre != "" ? AppData.selected_revision_nombre : "General");
-                        font-size: 11px;
-                        font-weight: 700;
-                        color: #475569;
-                        vertical-alignment: center;
-                    }
+
+                txt_revision_banner := Text {
+                    x: 8px;
+                    y: (parent.height - self.height) / 2;
+                    width: Math.min(self.preferred-width + 1px, Math.max(0px, root.ancho_vista - 64px));
+                    height: self.preferred-height;
+                    text: "Revisión: " + (AppData.selected_revision_folio != "" ? (AppData.selected_revision_folio + " - ") : "") + (AppData.selected_revision_nombre != "" ? AppData.selected_revision_nombre : "General");
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: #475569;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
                 }
             }
         }
@@ -1050,7 +1054,7 @@ export component RegistrosObrasView inherits Rectangle {
                                     input_obra_fi := DatePickerField {
                                         date-val <=> AppData.obra_form_fecha_inicio;
                                         changed date-val => { AppLogic.limpiar_error_campo("fecha_inicio"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 01/02/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 01/02/2023)";
                                         enabled: true;
                                         accepted => { input_obra_ff.focus(); }
                                     }
@@ -1065,7 +1069,7 @@ export component RegistrosObrasView inherits Rectangle {
                                     input_obra_ff := DatePickerField {
                                         date-val <=> AppData.obra_form_fecha_fin;
                                         changed date-val => { AppLogic.limpiar_error_campo("fecha_fin"); }
-                                        placeholder-text: "DD/MM/YYYY (ej. 30/11/2023)";
+                                        placeholder-text: "DD/MM/AAAA (ej. 30/11/2023)";
                                         enabled: true;
                                         accepted => { input_obra_superficie.focus(); }
                                     }

@@ -5,6 +5,7 @@ import { AppData, AppLogic, ReporteLiquidacionRow, ReporteObraItem, ReporteEditO
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner, LeyendaObligatorios } from "form_field.slint";
 import { Buscador } from "common.slint";
+import { SelectorAjustable } from "selector_ajustable.slint";
 // Botón de acción de la cabecera: su ancho sale del contenido (icono + texto).
 // Con solo-icono se muestra únicamente el icono, con un botón cuadrado de 38px.
 component BotonAccion inherits Rectangle {
@@ -115,15 +116,18 @@ component ObraAsignadaRow inherits Rectangle {
     callback dias_changed(string, string);
     callback remove(string);
 
-    height: 38px;
+    min-height: max(38px, fila_obra_asignada.min-height);
+    min-width: 0px;
     border-radius: 6px;
     background: root.has_error ? #fff1f2 : #eff6ff;
     border-width: 1px;
     border-color: root.has_error ? #f87171 : #93c5fd;
 
-    HorizontalLayout {
+    fila_obra_asignada := HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
+        padding-top: 4px;
+        padding-bottom: 4px;
         spacing: 8px;
         cross-axis-alignment: center;
 
@@ -133,7 +137,9 @@ component ObraAsignadaRow inherits Rectangle {
             font-weight: 700;
             color: root.has_error ? #991b1b : #1e3a8a;
             horizontal-stretch: 3;
-            overflow: elide;
+            preferred-width: 0px;
+            min-width: 0px;
+            wrap: word-wrap;
             vertical-alignment: center;
         }
 
@@ -142,7 +148,9 @@ component ObraAsignadaRow inherits Rectangle {
             font-size: 11px;
             color: root.has_error ? #b91c1c : #64748b;
             horizontal-stretch: 2;
-            overflow: elide;
+            preferred-width: 0px;
+            min-width: 0px;
+            wrap: word-wrap;
             vertical-alignment: center;
         }
 
@@ -150,24 +158,34 @@ component ObraAsignadaRow inherits Rectangle {
         Rectangle {
             width: 130px;
             height: 30px;
+            horizontal-stretch: 0;
+            cross-axis-self-alignment: center;
             border-radius: 4px;
             background: root.has_error ? #fef2f2 : #ffffff;
-            border-width: root.has_error ? 2px : 1.5px;
-            border-color: root.has_error ? #ef4444 : #3b82f6;
+            border-width: root.has_error || dias_obra_input.has-focus ? 2px : 1.5px;
+            border-color: root.has_error ? #ef4444 : (dias_obra_input.has-focus ? #2563eb : #3b82f6);
+            clip: true;
 
-            HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
-                alignment: center;
-                cross-axis-alignment: center;
+            TouchArea {
+                mouse-cursor: text;
+                clicked => { dias_obra_input.focus(); }
+            }
 
-                LineEdit {
-                    font-size: 12.5px;
-                    horizontal-alignment: center;
-                    text: root.initial_dias_str;
-                    edited(val) => {
-                        root.dias_changed(root.obra_id, val);
-                    }
+            dias_obra_input := TextInput {
+                x: 6px;
+                y: 0px;
+                width: parent.width - 12px;
+                height: parent.height;
+                single-line: true;
+                font-size: 12.5px;
+                color: root.has_error ? #991b1b : #0f172a;
+                selection-background-color: #bfdbfe;
+                selection-foreground-color: #0f172a;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: root.initial_dias_str;
+                edited => {
+                    root.dias_changed(root.obra_id, self.text);
                 }
             }
         }
@@ -176,6 +194,8 @@ component ObraAsignadaRow inherits Rectangle {
         Rectangle {
             width: 120px;
             height: 28px;
+            horizontal-stretch: 0;
+            cross-axis-self-alignment: center;
             border-radius: 4px;
             background: root.has_error ? #fee2e2 : #ecfdf5;
             border-width: root.has_error ? 1.5px : 1px;
@@ -202,6 +222,8 @@ component ObraAsignadaRow inherits Rectangle {
         Rectangle {
             width: 45px;
             height: 28px;
+            horizontal-stretch: 0;
+            cross-axis-self-alignment: center;
             border-radius: 4px;
             background: btn_rem.has-hover ? #fee2e2 : #ffffff;
             border-width: 1px;
@@ -233,6 +255,17 @@ component ReporteEmpleadoMultiFilterWidget inherits Rectangle {
         : (AppData.reporte_unique_empleados_filter_active ? #eff6ff : #ffffff);
     border-width: AppData.reporte_unique_empleados_filter_active ? 1.5px : 1px;
     border-color: AppData.reporte_unique_empleados_filter_active ? #2563eb : (emp_filter_touch.has-hover ? #93c5fd : #cbd5e1);
+
+    emp_filter_touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if emp_pop.is-open {
+                emp_pop.close();
+            } else {
+                emp_pop.show();
+            }
+        }
+    }
 
     HorizontalLayout {
         padding-left: 10px;
@@ -292,17 +325,6 @@ component ReporteEmpleadoMultiFilterWidget inherits Rectangle {
                 colorize: AppData.reporte_unique_empleados_filter_active ? #2563eb : #94a3b8;
                 width: 14px;
                 height: 14px;
-            }
-        }
-    }
-
-    emp_filter_touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            if emp_pop.is-open {
-                emp_pop.close();
-            } else {
-                emp_pop.show();
             }
         }
     }
@@ -380,18 +402,20 @@ component ReporteEmpleadoMultiFilterWidget inherits Rectangle {
                 // Botones rápidos: Seleccionar Todos / Deseleccionar
                 HorizontalLayout {
                     spacing: 8px;
-                    alignment: space-between;
 
                     Rectangle {
                         height: 26px;
                         cross-axis-self-alignment: center;
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         border-radius: 4px;
                         background: btn_sel_all_u.has-hover ? #dbeafe : #eff6ff;
                         border-width: 1px;
                         border-color: #93c5fd;
 
                         HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
                             cross-axis-alignment: center;
                             alignment: center;
                             spacing: 4px;
@@ -416,12 +440,15 @@ component ReporteEmpleadoMultiFilterWidget inherits Rectangle {
                         height: 26px;
                         cross-axis-self-alignment: center;
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         border-radius: 4px;
                         background: btn_desel_all_u.has-hover ? #f1f5f9 : #f8fafc;
                         border-width: 1px;
                         border-color: #cbd5e1;
 
                         HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
                             cross-axis-alignment: center;
                             alignment: center;
                             spacing: 4px;
@@ -1030,25 +1057,22 @@ export component ReporteLiquidacionesView inherits FocusScope {
             spacing: 12px;
             vertical-stretch: 0;
 
-            // 1. Encabezado Superior: título y botones de acción en un FlexboxLayout.
-            // Si el título y los botones no caben en una fila, la envoltura pasa los botones a otra línea sin desbordar.
-            FlexboxLayout {
+            // 1. Encabezado Superior: icono + título en su propia fila encima de los botones,
+            // para que el alto salga del texto envuelto sin encimarse con los botones ni la barra superior.
+            VerticalLayout {
                 spacing: 10px;
-                alignment: space-between;
-                cross-axis-alignment: center;
 
                 HorizontalLayout {
                     cross-axis-alignment: center;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
                     spacing: 10px;
-                    alignment: start;
 
                     Image {
                         source: @image-url("assets/icons/chart-bar.svg");
                         colorize: #1e3a8a;
                         width: 24px;
                         height: 24px;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: center;
                     }
 
                     Text {
@@ -1060,80 +1084,87 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-weight: 800;
                         color: #0f172a;
                         vertical-alignment: center;
-                        overflow: elide;
+                        wrap: word-wrap;
                         horizontal-stretch: 1;
                         min-width: 0px;
                     }
                 }
 
-                // Acceso al historial de entregables IMSS emitidos para esta revisión
-                BotonAccion {
-                    icono: @image-url("assets/icons/archive.svg");
-                    texto: "Historial de entregables";
-                    fondo: #ffffff;
-                    fondo-hover: #e2e8f0;
-                    color-texto: #334155;
-                    borde: #94a3b8;
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.entregable_abrir_historial(); }
-                }
-                // Exportar a Excel
-                BotonAccion {
-                    icono: @image-url("assets/icons/download.svg");
-                    texto: "Exportar a Excel (.xlsx)";
-                    fondo: #16a34a;
-                    fondo-hover: #15803d;
-                    color-texto: #ffffff;
+                // Botones de acción con alineación al inicio y separación fija, sin huecos grandes entre ellos.
+                FlexboxLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    cross-axis-alignment: center;
 
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.exportar_reporte_liquidaciones_excel(); }
-                }
-                // Exportar SUA
-                BotonAccion {
-                    icono: @image-url("assets/icons/file-text.svg");
-                    texto: "Exportar SUA";
-                    fondo: #d97706;
-                    fondo-hover: #b45309;
-                    color-texto: #ffffff;
+                    // Acceso al historial de entregables IMSS emitidos para esta revisión
+                    BotonAccion {
+                        icono: @image-url("assets/icons/archive.svg");
+                        texto: "Historial de entregables";
+                        fondo: #ffffff;
+                        fondo-hover: #e2e8f0;
+                        color-texto: #334155;
+                        borde: #94a3b8;
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.entregable_abrir_historial(); }
+                    }
+                    // Exportar a Excel
+                    BotonAccion {
+                        icono: @image-url("assets/icons/download.svg");
+                        texto: "Exportar a Excel (.xlsx)";
+                        fondo: #16a34a;
+                        fondo-hover: #15803d;
+                        color-texto: #ffffff;
 
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.reporte_abrir_modal_exportar_sua(); }
-                }
-                // Sincronizar con cédulas (recarga conservando ediciones)
-                BotonAccion {
-                    icono: @image-url("assets/icons/refresh.svg");
-                    texto: "Sincronizar con cédulas";
-                    fondo: #1d4ed8;
-                    fondo-hover: #1e40af;
-                    color-texto: #ffffff;
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.exportar_reporte_liquidaciones_excel(); }
+                    }
+                    // Exportar SUA
+                    BotonAccion {
+                        icono: @image-url("assets/icons/file-text.svg");
+                        texto: "Exportar SUA";
+                        fondo: #d97706;
+                        fondo-hover: #b45309;
+                        color-texto: #ffffff;
 
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.reload_reporte_liquidaciones(); }
-                }
-                // Asistente de asignación masiva
-                BotonAccion {
-                    icono: @image-url("assets/icons/wand.svg");
-                    texto: "Asistente de asignación";
-                    fondo: #7c3aed;
-                    fondo-hover: #6d28d9;
-                    color-texto: #ffffff;
-                    habilitado: !AppData.revision_solo_lectura;
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.reporte_abrir_modal_exportar_sua(); }
+                    }
+                    // Sincronizar con cédulas (recarga conservando ediciones)
+                    BotonAccion {
+                        icono: @image-url("assets/icons/refresh.svg");
+                        texto: "Sincronizar con cédulas";
+                        fondo: #1d4ed8;
+                        fondo-hover: #1e40af;
+                        color-texto: #ffffff;
 
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppData.reporte_tab_idx = 1;
-                        AppLogic.asig_asistente_abrir(); }
-                }
-                // Revertir Cambios
-                BotonAccion {
-                    icono: @image-url("assets/icons/undo.svg");
-                    texto: "Revertir Cambios";
-                    fondo: #ffffff;
-                    fondo-hover: #e2e8f0;
-                    color-texto: #475569;
-                    borde: #cbd5e1;
-                    habilitado: !AppData.revision_solo_lectura;
-                    solo-icono: root.ancho_vista < 1000px;
-                    clicked => { AppLogic.revertir_reporte_liquidaciones(); }
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.reload_reporte_liquidaciones(); }
+                    }
+                    // Asistente de asignación masiva
+                    BotonAccion {
+                        icono: @image-url("assets/icons/wand.svg");
+                        texto: "Asistente de asignación";
+                        fondo: #7c3aed;
+                        fondo-hover: #6d28d9;
+                        color-texto: #ffffff;
+                        habilitado: !AppData.revision_solo_lectura;
+
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppData.reporte_tab_idx = 1;
+                            AppLogic.asig_asistente_abrir(); }
+                    }
+                    // Revertir Cambios
+                    BotonAccion {
+                        icono: @image-url("assets/icons/undo.svg");
+                        texto: "Revertir Cambios";
+                        fondo: #ffffff;
+                        fondo-hover: #e2e8f0;
+                        color-texto: #475569;
+                        borde: #cbd5e1;
+                        habilitado: !AppData.revision_solo_lectura;
+                        solo-icono: root.ancho_vista < 1000px;
+                        clicked => { AppLogic.revertir_reporte_liquidaciones(); }
+                    }
                 }
             }
 
@@ -1559,13 +1590,13 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                     padding-right: 8px;
 
                                     for item[i] in AppData.reporte_inconsistencias_detalles : Rectangle {
-                                        min-height: 38px;
+                                        min-height: max(38px, fila_periodo_faltante.min-height);
                                         background: #ffffff;
                                         border-width: 1px;
                                         border-color: #fed7aa;
                                         border-radius: 6px;
 
-                                        HorizontalLayout {
+                                        fila_periodo_faltante := HorizontalLayout {
                                             padding-left: 12px;
                                             padding-right: 12px;
                                             padding-top: 6px;
@@ -1900,14 +1931,37 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                     // Filtro Registro de Obra
                     HorizontalLayout {
-                        cross-axis-alignment: center;
+                        cross-axis-alignment: start;
                         spacing: 5px;
                         alignment: center;
-                        Image { source: @image-url("assets/icons/building.svg"); colorize: #475569; width: 16px; height: 16px; }
-                        Text { text: "Obra:"; font-size: 12px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                        ComboBox {
+                        Rectangle {
+                            width: 16px;
+                            height: 34px;
+                            cross-axis-self-alignment: start;
+                            Image {
+                                x: 0px;
+                                y: (parent.height - self.height) / 2;
+                                source: @image-url("assets/icons/building.svg");
+                                colorize: #475569;
+                                width: 16px;
+                                height: 16px;
+                            }
+                        }
+                        Text {
+                            text: "Obra:";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #475569;
+                            height: 34px;
+                            vertical-alignment: center;
+                            cross-axis-self-alignment: start;
+                        }
+                        SelectorAjustable {
                             width: 170px;
-                            height: 38px;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: start;
+                            limite-superior: root.absolute-position.y + 8px;
+                            limite-inferior: root.absolute-position.y + root.height - 8px;
                             enabled: !AppData.reporte_filtro_activo;
                             model: AppData.reporte_obras_filter_labels;
                             current-index <=> AppData.reporte_filter_obra_idx;
@@ -4208,12 +4262,16 @@ export component ReporteLiquidacionesView inherits FocusScope {
             HorizontalLayout {
                 alignment: space-between;
                 cross-axis-alignment: center;
+                spacing: 8px;
                 VerticalLayout {
                     spacing: 2px;
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     Text {
                         text: "Modificar Asignación de Obra y Días (Multi-Obra)";
-                        overflow: elide;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         font-size: 17px;
                         font-weight: 800;
                         color: #0f172a;
@@ -4223,13 +4281,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-size: 13px;
                         font-weight: 600;
                         color: #2563eb;
-                        overflow: elide;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
 
                 Rectangle {
                     width: 30px;
                     height: 30px;
+                    horizontal-stretch: 0;
+                    cross-axis-self-alignment: center;
                     border-radius: 15px;
                     background: btn_close_edit.has-hover ? #fee2e2 : #f1f5f9;
                     Image {
@@ -4246,12 +4308,14 @@ export component ReporteLiquidacionesView inherits FocusScope {
             }
             // Cuerpo desplazable: cabecera y pie siempre visibles; solo se desplaza si no cabe
             ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: Math.min(120px, cuerpo_edit_contenido.preferred-height);
                 preferred-height: cuerpo_edit_contenido.preferred-height;
                 cuerpo_edit_contenido := VerticalLayout {
                     spacing: 12px;
                     padding-right: 4px;
+                    min-width: 0px;
 
             // ALERTA TEMPORAL EN EL MODAL (Visible ante errores/restricciones)
             if AppData.reporte_edit_alert_show : Rectangle {
@@ -4277,6 +4341,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                     Text {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         text: AppData.reporte_edit_alert_text;
                         font-size: 12px;
                         font-weight: 700;
@@ -4288,6 +4353,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     Rectangle {
                         width: 20px;
                         height: 20px;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: center;
                         border-radius: 10px;
                         background: btn_dismiss_edit_alert.has-hover ? #fecaca : transparent;
                         Image {
@@ -4315,17 +4382,22 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     padding: 10px;
                     spacing: 6px;
 
-                    HorizontalLayout {
+                    FlexboxLayout {
                         alignment: space-between;
                         cross-axis-alignment: center;
-                        HorizontalLayout {
+                        spacing: 8px;
+                        FlexboxLayout {
                             spacing: 8px;
+                            cross-axis-alignment: center;
+                            min-width: 0px;
                             Text {
                                 vertical-alignment: center;
                                 text: "Días Cédula: " + AppData.reporte_edit_dias_cedula_val;
                                 font-size: 12px;
                                 font-weight: 700;
                                 color: #334155;
+                                wrap: word-wrap;
+                                min-width: 0px;
                             }
                             Text { vertical-alignment: center; text: "•"; font-size: 12px; color: #94a3b8; }
                             Text {
@@ -4334,11 +4406,15 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 font-size: 11.5px;
                                 font-weight: 600;
                                 color: #b45309;
+                                wrap: word-wrap;
+                                min-width: 0px;
                             }
                         }
 
                         Rectangle {
                             height: 24px;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: #eff6ff;
                             border-width: 1px;
@@ -4364,36 +4440,45 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                         Rectangle {
                             horizontal-stretch: 1;
-                            height: 28px;
+                            min-width: 0px;
+                            min-height: max(28px, fila_kpi_asignados.min-height);
                             border-radius: 5px;
                             background: #ffffff;
                             border-width: 1px;
                             border-color: #cbd5e1;
-                            HorizontalLayout {
+                            fila_kpi_asignados := HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 6px;
                                 alignment: space-between;
                                 cross-axis-alignment: center;
-                                Text { text: "Días Asignados:"; font-size: 11.5px; font-weight: 700; color: #475569; }
+                                Text { text: "Días Asignados:"; font-size: 11.5px; font-weight: 700; color: #475569; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                                 Text {
                                     text: AppData.reporte_edit_dias_asignados_sum + " / " + AppData.reporte_edit_total_disponibles + " d";
                                     font-size: 12px;
                                     font-weight: 800;
                                     color: AppData.reporte_edit_has_errors || AppData.reporte_edit_dias_asignados_sum > AppData.reporte_edit_total_disponibles ? #dc2626 : (AppData.reporte_edit_dias_asignados_sum == AppData.reporte_edit_total_disponibles ? #166534 : #1e40af);
+                                    horizontal-stretch: 0;
                                 }
                             }
                         }
 
                         Rectangle {
                             horizontal-stretch: 1;
-                            height: 28px;
+                            min-width: 0px;
+                            min-height: max(28px, fila_kpi_libres.min-height);
                             border-radius: 5px;
                             background: AppData.reporte_edit_has_errors || AppData.reporte_edit_dias_asignados_sum > AppData.reporte_edit_total_disponibles ? #fef2f2 : (AppData.reporte_edit_dias_restantes == 0 ? #ecfdf5 : #fffbeb);
                             border-width: 1px;
                             border-color: AppData.reporte_edit_has_errors || AppData.reporte_edit_dias_asignados_sum > AppData.reporte_edit_total_disponibles ? #fca5a5 : (AppData.reporte_edit_dias_restantes == 0 ? #a7f3d0 : #fde68a);
-                            HorizontalLayout {
+                            fila_kpi_libres := HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 6px;
                                 alignment: space-between;
                                 cross-axis-alignment: center;
                                 Text {
@@ -4401,6 +4486,9 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                     font-size: 11.5px;
                                     font-weight: 700;
                                     color: AppData.reporte_edit_has_errors || AppData.reporte_edit_dias_asignados_sum > AppData.reporte_edit_total_disponibles ? #b91c1c : (AppData.reporte_edit_dias_restantes == 0 ? #047857 : #92400e);
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
                                 }
                                 Text {
                                     text: AppData.reporte_edit_dias_asignados_sum > AppData.reporte_edit_total_disponibles
@@ -4409,6 +4497,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                     font-size: 12px;
                                     font-weight: 800;
                                     color: AppData.reporte_edit_has_errors || AppData.reporte_edit_dias_asignados_sum > AppData.reporte_edit_total_disponibles ? #b91c1c : (AppData.reporte_edit_dias_restantes == 0 ? #047857 : #92400e);
+                                    horizontal-stretch: 0;
                                 }
                             }
                         }
@@ -4421,20 +4510,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 spacing: 5px;
                 vertical-stretch: 1;
 
-                HorizontalLayout {
+                FlexboxLayout {
                     alignment: space-between;
                     cross-axis-alignment: center;
+                    spacing: 8px;
                     Text {
                         text: "Obras Vinculadas al Trabajador (" + AppData.reporte_edit_selected_count + " asignada(s)) — Asignación de Días:";
                         font-size: 13px;
                         font-weight: 700;
                         color: #1e3a8a;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                     Text {
                         text: "Tope Máximo Permitido: " + AppData.reporte_edit_total_disponibles + " días";
                         font-size: 12px;
                         font-weight: 700;
                         color: #15803d;
+                        wrap: word-wrap;
+                        min-width: 0px;
                     }
                 }
 
@@ -4451,24 +4546,27 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     VerticalLayout {
                         // Sticky Header de la Tabla Superior
                         Rectangle {
-                            height: 32px;
+                            min-height: max(32px, enc_vinc.min-height);
                             background: #f1f5f9;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
+                            enc_vinc := HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
                                 spacing: 8px;
                                 cross-axis-alignment: center;
-                                Text { text: "Registro de Obra (Folio / Tipo)"; font-size: 11.5px; font-weight: 800; color: #475569; horizontal-stretch: 3; }
-                                Text { text: "Vigencia en el Mes"; font-size: 11.5px; font-weight: 800; color: #475569; horizontal-stretch: 2; }
-                                Text { text: "Días Obra (Editable)"; font-size: 11.5px; font-weight: 800; color: #1e40af; width: 130px; horizontal-alignment: center; }
-                                Text { text: "Tope Máx Dinámico"; font-size: 11.5px; font-weight: 800; color: #047857; width: 120px; horizontal-alignment: center; }
-                                Text { text: "Quitar"; font-size: 11.5px; font-weight: 800; color: #ef4444; width: 45px; horizontal-alignment: center; }
+                                Text { text: "Registro de Obra (Folio / Tipo)"; font-size: 11.5px; font-weight: 800; color: #475569; horizontal-stretch: 3; preferred-width: 0px; min-width: 0px; wrap: word-wrap; }
+                                Text { text: "Vigencia en el Mes"; font-size: 11.5px; font-weight: 800; color: #475569; horizontal-stretch: 2; preferred-width: 0px; min-width: 0px; wrap: word-wrap; }
+                                Text { text: "Días Obra (Editable)"; font-size: 11.5px; font-weight: 800; color: #1e40af; width: 130px; horizontal-stretch: 0; horizontal-alignment: center; }
+                                Text { text: "Tope Máx Dinámico"; font-size: 11.5px; font-weight: 800; color: #047857; width: 120px; horizontal-stretch: 0; horizontal-alignment: center; }
+                                Text { text: "Quitar"; font-size: 11.5px; font-weight: 800; color: #ef4444; width: 45px; horizontal-stretch: 0; horizontal-alignment: center; }
                             }
                         }
 
                         Rectangle { height: 1px; background: #e2e8f0; }
 
                         sv_vinc := ScrollView {
+                            content-width: self.width;
                             vertical-stretch: 1;
                             min-height: Math.min(4 * 38px + 3 * 4px + 8px, lista_vinc.preferred-height);
                             preferred-height: lista_vinc.preferred-height;
@@ -4481,8 +4579,9 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 spacing: 4px;
 
                                 if AppData.reporte_edit_selected_obras.length == 0 : Rectangle {
-                                    height: 40px;
-                                    HorizontalLayout {
+                                    min-height: max(40px, fila_vinc_vacio.min-height);
+                                    fila_vinc_vacio := HorizontalLayout {
+                                        padding: 6px;
                                         alignment: center;
                                         cross-axis-alignment: center;
                                         spacing: 8px;
@@ -4491,12 +4590,16 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             colorize: #0f172a;
                                             width: 15px;
                                             height: 15px;
+                                            horizontal-stretch: 0;
                                         }
                                         Text {
                                             text: "No hay obras vinculadas actualmente. Marca una o más casillas en el catálogo inferior para vincular obras a este trabajador.";
                                             font-size: 11.5px;
                                             font-weight: 600;
                                             color: #64748b;
+                                            wrap: word-wrap;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
                                         }
                                     }
                                 }
@@ -4527,20 +4630,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 spacing: 5px;
                 vertical-stretch: 2;
 
-                HorizontalLayout {
+                FlexboxLayout {
                     alignment: space-between;
                     cross-axis-alignment: center;
+                    spacing: 8px;
                     Text {
                         text: "Catálogo de Registros de Obra en el Periodo (Palomea para vincular / Despalomea para desvincular):";
                         font-size: 13px;
                         font-weight: 700;
                         color: #0f172a;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                     Text {
                         text: AppData.reporte_edit_obras_list.length + " obra(s) disponible(s)";
                         font-size: 12px;
                         font-weight: 600;
                         color: #64748b;
+                        wrap: word-wrap;
+                        min-width: 0px;
                     }
                 }
 
@@ -4557,24 +4666,27 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     VerticalLayout {
                         // Encabezado Fijo del Catálogo
                         Rectangle {
-                            height: 32px;
+                            min-height: max(32px, enc_cat.min-height);
                             background: #f8fafc;
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
+                            enc_cat := HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
                                 spacing: 8px;
                                 cross-axis-alignment: center;
-                                Text { text: "Vincular"; font-size: 11.5px; font-weight: 800; color: #475569; width: 65px; }
-                                Text { text: "Registro de Obra (Folio / Tipo)"; font-size: 11.5px; font-weight: 800; color: #475569; horizontal-stretch: 3; }
-                                Text { text: "Vigencia Registrada"; font-size: 11.5px; font-weight: 800; color: #475569; horizontal-stretch: 2; }
-                                Text { text: "Días Activos Mes"; font-size: 11.5px; font-weight: 800; color: #475569; width: 115px; horizontal-alignment: center; }
-                                Text { text: "Estado de Asignación"; font-size: 11.5px; font-weight: 800; color: #1e40af; width: 140px; horizontal-alignment: center; }
+                                Text { text: "Vincular"; font-size: 11.5px; font-weight: 800; color: #475569; width: 65px; horizontal-stretch: 0; }
+                                Text { text: "Registro de Obra (Folio / Tipo)"; font-size: 11.5px; font-weight: 800; color: #475569; horizontal-stretch: 3; preferred-width: 0px; min-width: 0px; wrap: word-wrap; }
+                                Text { text: "Vigencia Registrada"; font-size: 11.5px; font-weight: 800; color: #475569; horizontal-stretch: 2; preferred-width: 0px; min-width: 0px; wrap: word-wrap; }
+                                Text { text: "Días Activos Mes"; font-size: 11.5px; font-weight: 800; color: #475569; width: 115px; horizontal-stretch: 0; horizontal-alignment: center; }
+                                Text { text: "Estado de Asignación"; font-size: 11.5px; font-weight: 800; color: #1e40af; width: 140px; horizontal-stretch: 0; horizontal-alignment: center; }
                             }
                         }
 
                         Rectangle { height: 1px; background: #e2e8f0; }
 
                         sv_cat := ScrollView {
+                            content-width: self.width;
                             vertical-stretch: 1;
                             min-height: Math.min(4 * 36px + 3 * 3px + 8px, lista_cat.preferred-height);
                             preferred-height: lista_cat.preferred-height;
@@ -4587,21 +4699,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 spacing: 3px;
 
                                 for o in AppData.reporte_edit_obras_list : Rectangle {
-                                    height: 36px;
+                                    min-height: max(36px, fila_cat.min-height);
+                                    min-width: 0px;
                                     border-radius: 5px;
                                     background: o.selected ? #f0fdf4 : (btn_obra_row.has-hover ? #f8fafc : #ffffff);
                                     border-width: 1px;
                                     border-color: o.selected ? #86efac : #e2e8f0;
 
-                                    HorizontalLayout {
+                                    fila_cat := HorizontalLayout {
                                         padding-left: 10px;
                                         padding-right: 10px;
+                                        padding-top: 5px;
+                                        padding-bottom: 5px;
                                         spacing: 8px;
                                         cross-axis-alignment: center;
 
                                         // Checkbox Interactivo
                                         Rectangle {
                                             width: 65px;
+                                            horizontal-stretch: 0;
+                                            cross-axis-self-alignment: center;
                                             HorizontalLayout {
                                                 alignment: start;
                                                 cross-axis-alignment: center;
@@ -4631,7 +4748,9 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             font-weight: 700;
                                             color: o.selected ? #14532d : #334155;
                                             horizontal-stretch: 3;
-                                            overflow: elide;
+                                            preferred-width: 0px;
+                                            min-width: 0px;
+                                            wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
 
@@ -4641,7 +4760,9 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             font-size: 11px;
                                             color: #64748b;
                                             horizontal-stretch: 2;
-                                            overflow: elide;
+                                            preferred-width: 0px;
+                                            min-width: 0px;
+                                            wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
 
@@ -4652,6 +4773,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             font-weight: 600;
                                             color: #475569;
                                             width: 115px;
+                                            horizontal-stretch: 0;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
                                         }
@@ -4660,10 +4782,12 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         Rectangle {
                                             width: 140px;
                                             height: 26px;
+                                            horizontal-stretch: 0;
+                                            cross-axis-self-alignment: center;
                                             border-radius: 4px;
                                             background: o.selected ? #ecfdf5 : transparent;
                                             border-width: 1px;
-                                            border-color: o.selected ? #a7f3d0 : #e2e8f0;
+                                            border-color: o.selected ? #a7f3d0 : transparent;
 
                                             Text {
                                                 text: o.selected ? ("Asignada: " + o.dias_obra + " d") : "";
@@ -4685,11 +4809,12 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 }
 
                                 if AppData.reporte_edit_obras_list.length == 0 : Rectangle {
-                                    height: 80px;
+                                    min-height: 80px;
                                     Text {
                                         text: "No hay registros de obras activos para este periodo.";
                                         font-size: 12px;
                                         color: #64748b;
+                                        wrap: word-wrap;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
@@ -4716,11 +4841,14 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     font-weight: 600;
                     color: #64748b;
                     horizontal-stretch: 1;
-                    overflow: elide;
+                    min-width: 0px;
+                    wrap: word-wrap;
                 }
 
-                HorizontalLayout {
+                FlexboxLayout {
                     spacing: 10px;
+                    alignment: end;
+                    cross-axis-alignment: center;
                     Rectangle {
                         height: 38px;
                         cross-axis-self-alignment: center;
@@ -4791,12 +4919,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
             // 1. Título y Cabecera
             HorizontalLayout {
                 alignment: space-between;
+                cross-axis-alignment: center;
+                spacing: 8px;
                 VerticalLayout {
                     spacing: 3px;
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     Text {
                         text: "Vincular Trabajador a Otra Obra";
-                        overflow: elide;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         font-size: 18px;
                         font-weight: 800;
                         color: #0f172a;
@@ -4806,13 +4939,16 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-size: 13.5px;
                         font-weight: 600;
                         color: #2563eb;
-                        overflow: elide;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
 
                 Rectangle {
                     width: 30px;
                     height: 30px;
+                    horizontal-stretch: 0;
                     cross-axis-self-alignment: center;
                     border-radius: 15px;
                     background: btn_close_add_obra.has-hover ? #fee2e2 : #f1f5f9;
@@ -4830,12 +4966,14 @@ export component ReporteLiquidacionesView inherits FocusScope {
             }
             // Cuerpo desplazable: cabecera y pie siempre visibles; solo se desplaza si no cabe
             ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: Math.min(120px, cuerpo_add_contenido.preferred-height);
                 preferred-height: cuerpo_add_contenido.preferred-height;
                 cuerpo_add_contenido := VerticalLayout {
                     spacing: 14px;
                     padding-right: 4px;
+                    min-width: 0px;
 
             // Resumen de Días del Trabajador (Cédula vs Asignados vs Disponibles)
             Rectangle {
@@ -4848,14 +4986,18 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     padding: 10px;
                     spacing: 6px;
 
-                    HorizontalLayout {
+                    FlexboxLayout {
                         alignment: space-between;
+                        cross-axis-alignment: center;
+                        spacing: 8px;
                         Text {
                             vertical-alignment: center;
                             text: "Balance de Días en el Periodo:";
                             font-size: 12px;
                             font-weight: 800;
                             color: #166534;
+                            wrap: word-wrap;
+                            min-width: 0px;
                         }
                         Text {
                             vertical-alignment: center;
@@ -4863,10 +5005,12 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             font-size: 12px;
                             font-weight: 800;
                             color: AppData.reporte_add_dias_available > 0 ? #15803d : #b91c1c;
+                            wrap: word-wrap;
+                            min-width: 0px;
                         }
                     }
 
-                    HorizontalLayout {
+                    FlexboxLayout {
                         spacing: 8px;
                         alignment: start;
 
@@ -4951,6 +5095,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                     Text {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         text: AppData.reporte_add_alert_text;
                         font-size: 12.5px;
                         font-weight: 700;
@@ -4962,6 +5107,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     Rectangle {
                         width: 22px;
                         height: 22px;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: center;
                         border-radius: 11px;
                         background: btn_dismiss_add_alert.has-hover ? #fecaca : transparent;
                         Image {
@@ -4982,24 +5129,31 @@ export component ReporteLiquidacionesView inherits FocusScope {
             VerticalLayout {
                 spacing: 6px;
 
-                HorizontalLayout {
+                FlexboxLayout {
                     alignment: space-between;
+                    cross-axis-alignment: center;
+                    spacing: 6px;
                     HorizontalLayout {
                         spacing: 4px;
+                        min-width: 0px;
                         Text {
                             text: "Seleccionar Obra Adicional (SIROC)";
                             font-size: 13px;
                             font-weight: 700;
                             color: AppLogic.campo_error(AppData.form_errors, "obra") != "" ? #b91c1c : #334155;
+                            wrap: word-wrap;
+                            min-width: 0px;
                             vertical-alignment: center;
                         }
-                        Text { text: "*"; font-size: 14px; font-weight: 800; color: #dc2626; vertical-alignment: center; }
+                        Text { text: "*"; font-size: 14px; font-weight: 800; color: #dc2626; vertical-alignment: center; horizontal-stretch: 0; }
                     }
                     Text {
                         text: AppData.reporte_add_selected_obra_id != "" ? "Obra Seleccionada" : "Selecciona una obra...";
                         font-size: 12px;
                         font-weight: 700;
                         color: AppData.reporte_add_selected_obra_id != "" ? #166534 : #64748b;
+                        wrap: word-wrap;
+                        min-width: 0px;
                         vertical-alignment: center;
                     }
                 }
@@ -5055,6 +5209,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     clip: true;
 
                     sv_drop := ScrollView {
+                        content-width: self.width;
                         vertical-stretch: 1;
                         min-height: Math.min(4 * 34px + 3 * 4px + 8px, Math.min(lista_drop.preferred-height, 240px));
                         preferred-height: Math.min(lista_drop.preferred-height, 240px);
@@ -5064,16 +5219,19 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             spacing: 4px;
 
                             for o in AppData.reporte_add_filtered_obras : Rectangle {
-                                height: 34px;
+                                min-height: max(34px, fila_drop.min-height);
+                                min-width: 0px;
                                 border-radius: 4px;
                                 background: btn_add_pick_item.has-hover ? #dbeafe : (AppData.reporte_add_selected_obra_id == o.id ? #eff6ff : #ffffff);
                                 border-width: 1px;
                                 border-color: AppData.reporte_add_selected_obra_id == o.id ? #93c5fd : #f1f5f9;
 
-                                HorizontalLayout {
+                                fila_drop := HorizontalLayout {
                                     cross-axis-alignment: center;
                                     padding-left: 8px;
                                     padding-right: 8px;
+                                    padding-top: 5px;
+                                    padding-bottom: 5px;
                                     spacing: 8px;
                                     alignment: start;
                                     Image {
@@ -5081,6 +5239,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         colorize: #0f172a;
                                         width: 14px;
                                         height: 14px;
+                                        horizontal-stretch: 0;
                                     }
                                     Text {
                                         text: o.label;
@@ -5088,7 +5247,9 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         font-weight: 700;
                                         color: #1e3a8a;
                                         vertical-alignment: center;
-                                        overflow: elide;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
                                     }
                                 }
 
@@ -5125,6 +5286,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-weight: 700;
                         color: #1e40af;
                         wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
             }
@@ -5132,14 +5295,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
             // Campo Días para la nueva obra
             VerticalLayout {
                 spacing: 6px;
-                HorizontalLayout {
+                FlexboxLayout {
                     alignment: space-between;
+                    cross-axis-alignment: center;
+                    spacing: 6px;
                     HorizontalLayout {
                         spacing: 4px;
-                        Text { vertical-alignment: center; text: "Días para esta obra"; font-size: 13px; font-weight: 700; color: #1e40af; }
-                        Text { vertical-alignment: center; text: "*"; font-size: 14px; font-weight: 800; color: #dc2626; }
+                        min-width: 0px;
+                        Text { vertical-alignment: center; text: "Días para esta obra"; font-size: 13px; font-weight: 700; color: #1e40af; wrap: word-wrap; min-width: 0px; }
+                        Text { vertical-alignment: center; text: "*"; font-size: 14px; font-weight: 800; color: #dc2626; horizontal-stretch: 0; }
                     }
-                    Text { vertical-alignment: center; text: "(Máx. disponibles: " + AppData.reporte_add_dias_available + " días)"; font-size: 12px; font-weight: 700; color: #64748b; }
+                    Text { vertical-alignment: center; text: "(Máx. disponibles: " + AppData.reporte_add_dias_available + " días)"; font-size: 12px; font-weight: 700; color: #64748b; wrap: word-wrap; min-width: 0px; }
                 }
                 FormField {
                     sin-etiqueta: true;
@@ -5148,12 +5314,41 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         height: 40px;
                         border-radius: 6px;
                         background: #ffffff;
-                        border-width: 1.5px;
-                        border-color: #93c5fd;
+                        border-width: dias_add_input.has-focus ? 2px : 1.5px;
+                        border-color: dias_add_input.has-focus ? #2563eb : #93c5fd;
+                        clip: true;
 
-                        LineEdit {
+                        TouchArea {
+                            mouse-cursor: text;
+                            clicked => { dias_add_input.focus(); }
+                        }
+
+                        Text {
+                            visible: dias_add_input.text == "";
+                            x: 10px;
+                            y: 0px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text: "Ej: " + AppData.reporte_add_dias_available;
+                            font-size: 13px;
+                            color: #94a3b8;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        dias_add_input := TextInput {
+                            x: 10px;
+                            y: 0px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            single-line: true;
+                            font-size: 13px;
+                            color: #0f172a;
+                            selection-background-color: #bfdbfe;
+                            selection-foreground-color: #0f172a;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
                             text <=> AppData.reporte_add_dias_obra_val;
-                            placeholder-text: "Ej: " + AppData.reporte_add_dias_available;
                             edited => { AppLogic.limpiar_error_campo("dias_obra"); }
                         }
                     }
@@ -5163,9 +5358,10 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 }
             }
             // Botones Cancelar y Vincular
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 12px;
                 alignment: end;
+                cross-axis-alignment: center;
 
                 Rectangle {
                     height: 38px;
@@ -5235,13 +5431,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
             HorizontalLayout {
                 alignment: space-between;
                 cross-axis-alignment: center;
+                spacing: 8px;
 
                 VerticalLayout {
                     spacing: 2px;
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     Text {
                         text: "Modificar Asignación Masiva de Obra y Días";
-                        overflow: elide;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         font-size: 18px;
                         font-weight: 800;
                         color: #0f172a;
@@ -5251,13 +5451,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-size: 13px;
                         font-weight: 600;
                         color: #2563eb;
-                        overflow: elide;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
 
                 Rectangle {
                     width: 30px;
                     height: 30px;
+                    horizontal-stretch: 0;
+                    cross-axis-self-alignment: center;
                     border-radius: 15px;
                     background: btn_close_batch_edit.has-hover ? #fee2e2 : #f1f5f9;
                     Image {
@@ -5274,12 +5478,14 @@ export component ReporteLiquidacionesView inherits FocusScope {
             }
             // Cuerpo desplazable: cabecera y pie siempre visibles; solo se desplaza si no cabe
             ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: Math.min(120px, cuerpo_batch_contenido.preferred-height);
                 preferred-height: cuerpo_batch_contenido.preferred-height;
                 cuerpo_batch_contenido := VerticalLayout {
                     spacing: 12px;
                     padding-right: 4px;
+                    min-width: 0px;
 
             FormErrorBanner { }
 
@@ -5307,6 +5513,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                     Text {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         text: AppData.reporte_batch_edit_alert_text;
                         font-size: 12.5px;
                         font-weight: 700;
@@ -5318,6 +5525,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     Rectangle {
                         width: 22px;
                         height: 22px;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: center;
                         border-radius: 11px;
                         background: btn_dismiss_batch_alert.has-hover ? #fecaca : transparent;
                         Image {
@@ -5348,25 +5557,28 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 VerticalLayout {
                     // Cabecera Fija de la tabla (Sticky Header)
                     Rectangle {
-                        height: 28px;
+                        min-height: max(28px, enc_trab.min-height);
                         background: #e2e8f0;
-                        HorizontalLayout {
+                        enc_trab := HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
                             spacing: 8px;
                             cross-axis-alignment: center;
-                            Text { text: "Trabajador (Nombre / NSS)"; font-size: 11px; font-weight: 800; color: #334155; width: 240px; overflow: elide; }
-                            Text { text: "Incidencias"; font-size: 11px; font-weight: 800; color: #b45309; width: 120px; horizontal-alignment: center; }
-                            Text { text: "Periodo"; font-size: 11px; font-weight: 800; color: #334155; width: 105px; horizontal-alignment: center; }
-                            Text { text: "Obra Actual"; font-size: 11px; font-weight: 800; color: #334155; width: 175px; overflow: elide; }
-                            Text { text: "D. Cédula"; font-size: 11px; font-weight: 800; color: #334155; width: 65px; horizontal-alignment: center; }
-                            Text { text: "D. Obra (Edit.)"; font-size: 11px; font-weight: 800; color: #1e40af; width: 90px; horizontal-alignment: center; }
-                            Text { text: "Tope Máx"; font-size: 11px; font-weight: 800; color: #047857; width: 63px; horizontal-alignment: center; }
+                            Text { text: "Trabajador (Nombre / NSS)"; font-size: 11px; font-weight: 800; color: #334155; horizontal-stretch: 3; preferred-width: 0px; min-width: 0px; wrap: word-wrap; }
+                            Text { text: "Incidencias"; font-size: 11px; font-weight: 800; color: #b45309; width: 115px; horizontal-stretch: 0; horizontal-alignment: center; }
+                            Text { text: "Periodo"; font-size: 11px; font-weight: 800; color: #334155; width: 98px; horizontal-stretch: 0; horizontal-alignment: center; }
+                            Text { text: "Obra Actual"; font-size: 11px; font-weight: 800; color: #334155; horizontal-stretch: 2; preferred-width: 0px; min-width: 0px; wrap: word-wrap; }
+                            Text { text: "D. Cédula"; font-size: 11px; font-weight: 800; color: #334155; width: 62px; horizontal-stretch: 0; horizontal-alignment: center; }
+                            Text { text: "D. Obra (Edit.)"; font-size: 11px; font-weight: 800; color: #1e40af; width: 88px; horizontal-stretch: 0; horizontal-alignment: center; }
+                            Text { text: "Tope Máx"; font-size: 11px; font-weight: 800; color: #047857; width: 62px; horizontal-stretch: 0; horizontal-alignment: center; }
                         }
                     }
 
                     // Filas scrolleables con Padding Inferior Generoso (evita corte en el fondo)
                     sv_trab := ScrollView {
+                        content-width: self.width;
                         vertical-stretch: 1;
                         min-height: Math.min(4 * 30px + 3 * 3px + 8px, lista_trab.preferred-height);
                         preferred-height: lista_trab.preferred-height;
@@ -5379,49 +5591,59 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             spacing: 3px;
 
                             for worker[idx] in AppData.reporte_batch_edit_workers : Rectangle {
-                                height: 30px;
+                                min-height: max(30px, fila_trab.min-height);
+                                min-width: 0px;
                                 border-radius: 4px;
                                 background: Math.mod(idx, 2) == 0 ? #ffffff : #f1f5f9;
 
-                                HorizontalLayout {
+                                fila_trab := HorizontalLayout {
                                     padding-left: 10px;
                                     padding-right: 10px;
+                                    padding-top: 4px;
+                                    padding-bottom: 4px;
                                     spacing: 8px;
                                     cross-axis-alignment: center;
 
                                     // Nombre y NSS
-                                    HorizontalLayout {
-                                        width: 240px;
-                                        spacing: 4px;
-                                        cross-axis-alignment: center;
+                                    VerticalLayout {
+                                        horizontal-stretch: 3;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        spacing: 1px;
+
                                         Text {
                                             text: worker.nombre;
                                             font-size: 11px;
                                             font-weight: 700;
                                             color: #0f172a;
-                                            overflow: elide;
-                                            horizontal-stretch: 1;
+                                            wrap: word-wrap;
+                                            min-width: 0px;
                                         }
                                         if worker.nss != "" : Text {
                                             text: "(" + worker.nss + ")";
                                             font-size: 10px;
                                             color: #64748b;
-                                            overflow: elide;
+                                            wrap: word-wrap;
+                                            min-width: 0px;
                                         }
                                     }
 
                                     // Incidencias (LIC, INC, AUS)
                                     Rectangle {
-                                        width: 120px;
-                                        height: 22px;
+                                        width: 115px;
+                                        min-height: max(22px, badge_incidencias.min-height);
+                                        horizontal-stretch: 0;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 4px;
                                         background: worker.incidencias_str != "Sin incidencias" ? #fffbeb : #f8fafc;
                                         border-width: 1px;
                                         border-color: worker.incidencias_str != "Sin incidencias" ? #fde68a : #e2e8f0;
 
-                                        HorizontalLayout {
+                                        badge_incidencias := HorizontalLayout {
                                             padding-left: 4px;
                                             padding-right: 4px;
+                                            padding-top: 2px;
+                                            padding-bottom: 2px;
                                             alignment: center;
                                             cross-axis-alignment: center;
                                             Text {
@@ -5429,7 +5651,10 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 font-size: 10px;
                                                 font-weight: 700;
                                                 color: worker.incidencias_str != "Sin incidencias" ? #b45309 : #64748b;
-                                                overflow: elide;
+                                                wrap: word-wrap;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                horizontal-alignment: center;
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -5441,7 +5666,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         font-size: 11px;
                                         font-weight: 600;
                                         color: #475569;
-                                        width: 105px;
+                                        width: 98px;
+                                        horizontal-stretch: 0;
                                         horizontal-alignment: center;
                                     }
 
@@ -5451,8 +5677,10 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         font-size: 11px;
                                         font-weight: 600;
                                         color: #1e40af;
-                                        width: 175px;
-                                        overflow: elide;
+                                        horizontal-stretch: 2;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        wrap: word-wrap;
                                     }
 
                                     // Días Cédula
@@ -5461,31 +5689,62 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         font-size: 11.5px;
                                         font-weight: 700;
                                         color: #334155;
-                                        width: 65px;
+                                        width: 62px;
+                                        horizontal-stretch: 0;
                                         horizontal-alignment: center;
                                     }
 
                                     // Días Obra (Editable Inline)
                                     Rectangle {
-                                        width: 90px;
+                                        // Mantiene el texto al día cuando otro renglón cambia este por reparto.
+                                        property <string> dias_sync: worker.dias_obra_str;
+                                        changed dias_sync => {
+                                            if (!dias_batch_input.has-focus) {
+                                                dias_batch_input.text = self.dias_sync;
+                                            }
+                                        }
+
+                                        width: 88px;
                                         height: 25px;
+                                        horizontal-stretch: 0;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 4px;
                                         background: worker.has_error ? #fef2f2 : #ffffff;
-                                        border-width: 1.5px;
-                                        border-color: worker.has_error ? #ef4444 : #93c5fd;
+                                        border-width: worker.has_error || dias_batch_input.has-focus ? 2px : 1.5px;
+                                        border-color: worker.has_error ? #ef4444 : (dias_batch_input.has-focus ? #2563eb : #93c5fd);
+                                        clip: true;
 
-                                        HorizontalLayout {
-                                            padding-left: 2px;
-                                            padding-right: 2px;
-                                            alignment: center;
-                                            cross-axis-alignment: center;
+                                        TouchArea {
+                                            mouse-cursor: text;
+                                            clicked => { dias_batch_input.focus(); }
+                                        }
 
-                                            LineEdit {
-                                                font-size: 11.5px;
-                                                horizontal-alignment: center;
-                                                text: worker.dias_obra_str;
-                                                edited(val) => {
-                                                    AppLogic.reporte_batch_worker_dias_changed(worker.id, val);
+                                        dias_batch_input := TextInput {
+                                            x: 4px;
+                                            y: 0px;
+                                            width: parent.width - 8px;
+                                            height: parent.height;
+                                            single-line: true;
+                                            input-type: number;
+                                            font-size: 11.5px;
+                                            color: worker.has_error ? #991b1b : #0f172a;
+                                            selection-background-color: #bfdbfe;
+                                            selection-foreground-color: #0f172a;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            text: worker.dias_obra_str;
+                                            edited => {
+                                                AppLogic.reporte_batch_worker_dias_changed(worker.id, self.text);
+                                                if (self.text.is-float() && self.text.to-float() > worker.dias_obra) {
+                                                    self.text = worker.dias_obra_str;
+                                                }
+                                            }
+                                            accepted => {
+                                                self.text = worker.dias_obra_str;
+                                            }
+                                            changed has-focus => {
+                                                if (!self.has-focus) {
+                                                    self.text = worker.dias_obra_str;
                                                 }
                                             }
                                         }
@@ -5493,8 +5752,10 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                                     // Tope Máx Dinámico
                                     Rectangle {
-                                        width: 63px;
+                                        width: 62px;
                                         height: 22px;
+                                        horizontal-stretch: 0;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 4px;
                                         background: worker.tope_max == 0 ? #fef2f2 : #ecfdf5;
                                         border-width: 1px;
@@ -5521,20 +5782,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 spacing: 6px;
                 vertical-stretch: 1;
 
-                HorizontalLayout {
+                FlexboxLayout {
                     alignment: space-between;
                     cross-axis-alignment: center;
+                    spacing: 8px;
                     Text {
                         text: "Registros de Obra en el Periodo (Palomea para vincular / Despalomea para desvincular):";
                         font-size: 12.5px;
                         font-weight: 700;
                         color: #1e3a8a;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                     Text {
                         text: AppData.reporte_batch_edit_selected_obras_count == 0 ? "Ninguna seleccionada (Sin Asignar)" : ("" + AppData.reporte_batch_edit_selected_obras_count + " obra(s) seleccionada(s)");
                         font-size: 11.5px;
                         font-weight: 700;
                         color: AppData.reporte_batch_edit_selected_obras_count == 0 ? #b91c1c : #166534;
+                        wrap: word-wrap;
+                        min-width: 0px;
                     }
                 }
 
@@ -5549,6 +5816,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         clip: true;
 
                         sv_multi := ScrollView {
+                            content-width: self.width;
                             vertical-stretch: 1;
                             min-height: Math.min(4 * 32px + 3 * 3px + 8px, lista_multi.preferred-height);
                             preferred-height: lista_multi.preferred-height;
@@ -5561,21 +5829,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 spacing: 3px;
 
                                 for o in AppData.reporte_batch_edit_obras_multiselect : Rectangle {
-                                    height: 32px;
+                                    min-height: max(32px, fila_multi.min-height);
+                                    min-width: 0px;
                                     border-radius: 4px;
                                     background: o.selected ? #eff6ff : (btn_multi_obra_row.has-hover ? #f1f5f9 : #ffffff);
                                     border-width: 1px;
                                     border-color: o.selected ? #93c5fd : #e2e8f0;
 
-                                    HorizontalLayout {
+                                    fila_multi := HorizontalLayout {
                                         padding-left: 8px;
                                         padding-right: 8px;
+                                        padding-top: 5px;
+                                        padding-bottom: 5px;
                                         spacing: 8px;
                                         cross-axis-alignment: center;
 
                                         Rectangle {
                                             width: 16px;
                                             height: 16px;
+                                            horizontal-stretch: 0;
+                                            cross-axis-self-alignment: center;
                                             border-radius: 3px;
                                             background: o.selected ? #2563eb : #ffffff;
                                             border-width: 1px;
@@ -5596,22 +5869,28 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             font-weight: 700;
                                             color: #1e3a8a;
                                             horizontal-stretch: 3;
-                                            overflow: elide;
+                                            preferred-width: 0px;
+                                            min-width: 0px;
+                                            wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
 
-                                        if o.vigencia_str != "" : Text {
+                                        Text {
                                             text: o.vigencia_str;
                                             font-size: 10.5px;
                                             color: #64748b;
                                             horizontal-stretch: 2;
-                                            overflow: elide;
+                                            preferred-width: 0px;
+                                            min-width: 0px;
+                                            wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
 
                                         Rectangle {
                                             width: 82px;
                                             height: 20px;
+                                            horizontal-stretch: 0;
+                                            cross-axis-self-alignment: center;
                                             border-radius: 4px;
                                             background: o.dias_tope_est > 0 ? #ecfdf5 : #fef2f2;
                                             border-width: 1px;
@@ -5648,6 +5927,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 VerticalLayout {
                     spacing: 5px;
                     horizontal-stretch: 1;
+                    min-width: 0px;
 
                     HorizontalLayout {
                         spacing: 8px;
@@ -5656,6 +5936,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         Rectangle {
                             width: 18px;
                             height: 18px;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: AppData.reporte_batch_edit_change_dias_cedula ? #2563eb : #ffffff;
                             border-width: 1px;
@@ -5682,6 +5964,9 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             font-size: 13px;
                             font-weight: 700;
                             color: #334155;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                         }
                     }
 
@@ -5717,6 +6002,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 VerticalLayout {
                     spacing: 5px;
                     horizontal-stretch: 1;
+                    min-width: 0px;
 
                     HorizontalLayout {
                         spacing: 8px;
@@ -5725,6 +6011,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         Rectangle {
                             width: 18px;
                             height: 18px;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: center;
                             border-radius: 4px;
                             background: AppData.reporte_batch_edit_change_dias_obra ? #2563eb : #ffffff;
                             border-width: 1px;
@@ -5751,6 +6039,9 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             font-size: 13px;
                             font-weight: 700;
                             color: #1e40af;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                         }
                     }
 
@@ -5812,6 +6103,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         color: #92400e;
                         wrap: word-wrap;
                         horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
             }
@@ -5821,7 +6113,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
             // 6. Separador visual nítido y Botones Cancelar y Aplicar Cambios
             Rectangle { height: 1px; background: #e2e8f0; }
 
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 12px;
                 alignment: end;
                 cross-axis-alignment: center;
@@ -6009,15 +6301,19 @@ export component ReporteLiquidacionesView inherits FocusScope {
             HorizontalLayout {
                 alignment: space-between;
                 cross-axis-alignment: center;
+                spacing: 8px;
 
                 HorizontalLayout {
                     spacing: 8px;
                     cross-axis-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
                     Image {
                         source: @image-url("assets/icons/sort.svg");
                         colorize: #1e40af;
                         width: 18px;
                         height: 18px;
+                        horizontal-stretch: 0;
                     }
                     Text {
                         text: "Ordenamiento Multi-Criterio";
@@ -6025,12 +6321,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-weight: 800;
                         color: #0f172a;
                         vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
 
                 Rectangle {
                     width: 24px;
                     height: 24px;
+                    horizontal-stretch: 0;
+                    cross-axis-self-alignment: center;
                     border-radius: 12px;
                     background: btn_close_sort.has-hover ? #f1f5f9 : transparent;
 
@@ -6048,23 +6349,28 @@ export component ReporteLiquidacionesView inherits FocusScope {
             }
             // Cuerpo desplazable: cabecera y pie siempre visibles; solo se desplaza si no cabe
             ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: Math.min(120px, cuerpo_sort_contenido.preferred-height);
                 preferred-height: cuerpo_sort_contenido.preferred-height;
                 cuerpo_sort_contenido := VerticalLayout {
                     spacing: 8px;
                     padding-right: 4px;
+                    min-width: 0px;
 
             Text {
                 text: "Selecciona uno o más criterios de ordenamiento simultáneos (evaluados en cascada):";
                 font-size: 11px;
                 color: #64748b;
                 wrap: word-wrap;
+                horizontal-stretch: 1;
+                min-width: 0px;
             }
 
             // Criterio 1: Registro de Obra
             Rectangle {
-                height: 36px;
+                min-height: max(36px, fila_sort_obra.min-height);
+                min-width: 0px;
                 border-radius: 6px;
                 background: AppData.reporte_sort_by_obra ? #eff6ff : (touch_row_obra.has-hover ? #f1f5f9 : #f8fafc);
                 border-width: 1px;
@@ -6075,19 +6381,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     clicked => { AppLogic.reporte_toggle_sort_criterion("obra"); }
                 }
 
-                HorizontalLayout {
+                fila_sort_obra := HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    spacing: 8px;
                     alignment: space-between;
                     cross-axis-alignment: center;
 
                     HorizontalLayout {
                         spacing: 8px;
                         cross-axis-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
 
                         Rectangle {
                             width: 16px;
                             height: 16px;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: center;
                             border-radius: 3px;
                             background: AppData.reporte_sort_by_obra ? #2563eb : #ffffff;
                             border-width: 1px;
@@ -6108,11 +6421,16 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             font-weight: 700;
                             color: AppData.reporte_sort_by_obra ? #1e40af : #334155;
                             vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                         }
                     }
 
                     if AppData.reporte_sort_by_obra : Rectangle {
                         height: 22px;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: btn_dir_obra.has-hover ? #dbeafe : #ffffff;
                         border-width: 1px;
@@ -6141,7 +6459,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
             // Criterio 2: Por Año
             Rectangle {
-                height: 36px;
+                min-height: max(36px, fila_sort_anio.min-height);
+                min-width: 0px;
                 border-radius: 6px;
                 background: AppData.reporte_sort_by_anio ? #eff6ff : (touch_row_anio.has-hover ? #f1f5f9 : #f8fafc);
                 border-width: 1px;
@@ -6152,19 +6471,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     clicked => { AppLogic.reporte_toggle_sort_criterion("anio"); }
                 }
 
-                HorizontalLayout {
+                fila_sort_anio := HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    spacing: 8px;
                     alignment: space-between;
                     cross-axis-alignment: center;
 
                     HorizontalLayout {
                         spacing: 8px;
                         cross-axis-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
 
                         Rectangle {
                             width: 16px;
                             height: 16px;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: center;
                             border-radius: 3px;
                             background: AppData.reporte_sort_by_anio ? #2563eb : #ffffff;
                             border-width: 1px;
@@ -6185,11 +6511,16 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             font-weight: 700;
                             color: AppData.reporte_sort_by_anio ? #1e40af : #334155;
                             vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                         }
                     }
 
                     if AppData.reporte_sort_by_anio : Rectangle {
                         height: 22px;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: btn_dir_anio.has-hover ? #dbeafe : #ffffff;
                         border-width: 1px;
@@ -6218,7 +6549,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
             // Criterio 3: Por Mes
             Rectangle {
-                height: 36px;
+                min-height: max(36px, fila_sort_mes.min-height);
+                min-width: 0px;
                 border-radius: 6px;
                 background: AppData.reporte_sort_by_mes ? #eff6ff : (touch_row_mes.has-hover ? #f1f5f9 : #f8fafc);
                 border-width: 1px;
@@ -6229,19 +6561,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     clicked => { AppLogic.reporte_toggle_sort_criterion("mes"); }
                 }
 
-                HorizontalLayout {
+                fila_sort_mes := HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    spacing: 8px;
                     alignment: space-between;
                     cross-axis-alignment: center;
 
                     HorizontalLayout {
                         spacing: 8px;
                         cross-axis-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
 
                         Rectangle {
                             width: 16px;
                             height: 16px;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: center;
                             border-radius: 3px;
                             background: AppData.reporte_sort_by_mes ? #2563eb : #ffffff;
                             border-width: 1px;
@@ -6262,11 +6601,16 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             font-weight: 700;
                             color: AppData.reporte_sort_by_mes ? #1e40af : #334155;
                             vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                         }
                     }
 
                     if AppData.reporte_sort_by_mes : Rectangle {
                         height: 22px;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: btn_dir_mes.has-hover ? #dbeafe : #ffffff;
                         border-width: 1px;
@@ -6295,7 +6639,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
             // Criterio 4: RFC/CURP
             Rectangle {
-                height: 36px;
+                min-height: max(36px, fila_sort_rfc.min-height);
+                min-width: 0px;
                 border-radius: 6px;
                 background: AppData.reporte_sort_by_rfc ? #eff6ff : (touch_row_rfc.has-hover ? #f1f5f9 : #f8fafc);
                 border-width: 1px;
@@ -6306,19 +6651,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     clicked => { AppLogic.reporte_toggle_sort_criterion("rfc"); }
                 }
 
-                HorizontalLayout {
+                fila_sort_rfc := HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    spacing: 8px;
                     alignment: space-between;
                     cross-axis-alignment: center;
 
                     HorizontalLayout {
                         spacing: 8px;
                         cross-axis-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
 
                         Rectangle {
                             width: 16px;
                             height: 16px;
+                            horizontal-stretch: 0;
+                            cross-axis-self-alignment: center;
                             border-radius: 3px;
                             background: AppData.reporte_sort_by_rfc ? #2563eb : #ffffff;
                             border-width: 1px;
@@ -6339,11 +6691,16 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             font-weight: 700;
                             color: AppData.reporte_sort_by_rfc ? #1e40af : #334155;
                             vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                         }
                     }
 
                     if AppData.reporte_sort_by_rfc : Rectangle {
                         height: 22px;
+                        horizontal-stretch: 0;
+                        cross-axis-self-alignment: center;
                         border-radius: 4px;
                         background: btn_dir_rfc.has-hover ? #dbeafe : #ffffff;
                         border-width: 1px;
@@ -6373,7 +6730,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 }
             }
             // Botones de acción
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 8px;
                 alignment: end;
                 cross-axis-alignment: center;
@@ -6448,14 +6805,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     font-size: 15px;
                     font-weight: 800;
                     color: #0f172a;
-                    overflow: elide;
+                    wrap: word-wrap;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                    min-width: 0px;
                 }
 
                 Rectangle {
                     width: 24px;
                     height: 24px;
+                    horizontal-stretch: 0;
+                    cross-axis-self-alignment: center;
                     border-radius: 12px;
                     background: btn_close_emp_m.has-hover ? #f1f5f9 : transparent;
 
@@ -6473,18 +6833,22 @@ export component ReporteLiquidacionesView inherits FocusScope {
             }
             // Cuerpo desplazable: cabecera y pie siempre visibles; solo se desplaza si no cabe
             ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: Math.min(120px, cuerpo_emp_contenido.preferred-height);
                 preferred-height: cuerpo_emp_contenido.preferred-height;
                 cuerpo_emp_contenido := VerticalLayout {
                     spacing: 12px;
                     padding-right: 4px;
+                    min-width: 0px;
 
             Text {
                 text: "Marca uno o varios valores por criterio. Dentro de un criterio se combina con «o»; entre criterios con «y». Sin marcar = todos.";
                 font-size: 11.5px;
                 color: #64748b;
                 wrap: word-wrap;
+                horizontal-stretch: 1;
+                min-width: 0px;
             }
 
             // Sección Empleado: búsqueda, chips de seleccionados y lista de resultados
@@ -6504,15 +6868,18 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     spacing: 6px;
 
                     for emp_sel_it in AppData.reporte_filtro_emp_seleccionados : Rectangle {
-                        height: 26px;
+                        min-height: 26px;
+                        min-width: 0px;
                         border-radius: 13px;
                         background: #eff6ff;
                         border-width: 1px;
                         border-color: #bfdbfe;
 
-                        HorizontalLayout {
+                        chip_emp_sel := HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
                             alignment: center;
 
                             Text {
@@ -6521,6 +6888,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 font-weight: 700;
                                 color: #1e40af;
                                 vertical-alignment: center;
+                                wrap: word-wrap;
+                                min-width: 0px;
                             }
                         }
 
@@ -6549,19 +6918,24 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             padding: 4px;
 
                             for emp_it in AppData.reporte_filtro_emp_resultados : Rectangle {
-                                height: 34px;
+                                min-height: max(34px, fila_emp_res.min-height);
+                                min-width: 0px;
                                 border-radius: 4px;
                                 background: touch_emp_row.has-hover ? #f1f5f9 : transparent;
 
-                                HorizontalLayout {
+                                fila_emp_res := HorizontalLayout {
                                     padding-left: 8px;
                                     padding-right: 8px;
+                                    padding-top: 4px;
+                                    padding-bottom: 4px;
                                     spacing: 8px;
                                     cross-axis-alignment: center;
 
                                     Rectangle {
                                         width: 14px;
                                         height: 14px;
+                                        horizontal-stretch: 0;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 3px;
                                         border-width: 1px;
                                         border-color: emp_it.seleccionado ? #2563eb : #94a3b8;
@@ -6578,16 +6952,18 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                                     VerticalLayout {
                                         horizontal-stretch: 1;
-                                        alignment: center;
+                                        min-width: 0px;
+                                        cross-axis-self-alignment: center;
 
-                                        Text { text: emp_it.nombre; font-size: 12px; font-weight: 700; color: #0f172a; overflow: elide; }
-                                        Text { text: "NSS " + emp_it.nss + " · " + emp_it.rfc; font-size: 10.5px; color: #64748b; overflow: elide; }
+                                        Text { text: emp_it.nombre; font-size: 12px; font-weight: 700; color: #0f172a; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
+                                        Text { text: "NSS " + emp_it.nss + " · " + emp_it.rfc; font-size: 10.5px; color: #64748b; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                                     }
 
                                     Text {
                                         text: emp_it.conteo + " filas";
                                         font-size: 11px;
                                         color: #475569;
+                                        horizontal-stretch: 0;
                                         vertical-alignment: center;
                                     }
                                 }
@@ -6719,19 +7095,24 @@ export component ReporteLiquidacionesView inherits FocusScope {
                             padding: 4px;
 
                             for obra_it in AppData.reporte_filtro_obras : Rectangle {
-                                height: 30px;
+                                min-height: max(30px, fila_obra_f.min-height);
+                                min-width: 0px;
                                 border-radius: 4px;
                                 background: touch_obra_f.has-hover ? #f1f5f9 : transparent;
 
-                                HorizontalLayout {
+                                fila_obra_f := HorizontalLayout {
                                     padding-left: 8px;
                                     padding-right: 8px;
+                                    padding-top: 5px;
+                                    padding-bottom: 5px;
                                     spacing: 8px;
                                     cross-axis-alignment: center;
 
                                     Rectangle {
                                         width: 14px;
                                         height: 14px;
+                                        horizontal-stretch: 0;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 3px;
                                         border-width: 1px;
                                         border-color: obra_it.seleccionado ? #2563eb : #94a3b8;
@@ -6751,15 +7132,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         font-size: 12px;
                                         font-weight: 600;
                                         color: #0f172a;
-                                        overflow: elide;
+                                        wrap: word-wrap;
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
+                                        min-width: 0px;
                                     }
 
                                     Text {
                                         text: obra_it.conteo + " filas";
                                         font-size: 11px;
                                         color: #475569;
+                                        horizontal-stretch: 0;
                                         vertical-alignment: center;
                                     }
                                 }
@@ -6789,6 +7172,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-size: 12px;
                         color: #b91c1c;
                         wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
             }
@@ -6796,8 +7181,9 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 }
             }
             // Pie: vista previa y acciones
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 8px;
+                alignment: end;
                 cross-axis-alignment: center;
 
                 Text {
@@ -6805,9 +7191,10 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     font-size: 12px;
                     font-weight: 700;
                     color: #334155;
-                    overflow: elide;
+                    wrap: word-wrap;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                    min-width: 0px;
                 }
 
                 Rectangle {
@@ -6912,15 +7299,19 @@ export component ReporteLiquidacionesView inherits FocusScope {
             HorizontalLayout {
                 alignment: space-between;
                 cross-axis-alignment: center;
+                spacing: 8px;
 
                 HorizontalLayout {
                     spacing: 8px;
                     cross-axis-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
                     Image {
                         source: @image-url("assets/icons/building.svg");
                         colorize: #0f172a;
                         width: 18px;
                         height: 18px;
+                        horizontal-stretch: 0;
                     }
                     Text {
                         text: "Selección Rápida por Obra";
@@ -6928,12 +7319,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-weight: 800;
                         color: #0f172a;
                         vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
 
                 Rectangle {
                     width: 24px;
                     height: 24px;
+                    horizontal-stretch: 0;
+                    cross-axis-self-alignment: center;
                     border-radius: 12px;
                     background: btn_close_sel_obras.has-hover ? #f1f5f9 : transparent;
 
@@ -6951,22 +7347,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
             }
             // Cuerpo desplazable: cabecera y pie siempre visibles; solo se desplaza si no cabe
             ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: Math.min(120px, cuerpo_sel_obras_contenido.preferred-height);
                 preferred-height: cuerpo_sel_obras_contenido.preferred-height;
                 cuerpo_sel_obras_contenido := VerticalLayout {
                     spacing: 10px;
                     padding-right: 4px;
+                    min-width: 0px;
 
             Text {
                 text: "Elige uno o más registros de obra para seleccionar a los empleados asignados a ellas:";
                 font-size: 11px;
                 color: #64748b;
                 wrap: word-wrap;
+                horizontal-stretch: 1;
+                min-width: 0px;
             }
 
             // Botones rápidos: Marcar Todas / Desmarcar Todas
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 8px;
                 alignment: start;
 
@@ -7039,12 +7439,14 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 sv_obras_sel := ScrollView {
                     width: 100%;
                     height: 100%;
+                    content-width: self.width;
                     lista_obras_sel := VerticalLayout {
                         padding: 6px;
                         spacing: 4px;
 
                         for item in AppData.reporte_quick_select_obras : Rectangle {
-                            height: 34px;
+                            min-height: max(34px, fila_obra_sel.min-height);
+                            min-width: 0px;
                             border-radius: 4px;
                             background: item.selected ? #eff6ff : (touch_item_obra.has-hover ? #f1f5f9 : #ffffff);
                             border-width: 1px;
@@ -7055,19 +7457,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 clicked => { AppLogic.reporte_toggle_quick_select_obra(item.id); }
                             }
 
-                            HorizontalLayout {
+                            fila_obra_sel := HorizontalLayout {
                                 padding-left: 8px;
                                 padding-right: 8px;
+                                padding-top: 5px;
+                                padding-bottom: 5px;
+                                spacing: 8px;
                                 alignment: space-between;
                                 cross-axis-alignment: center;
 
                                 HorizontalLayout {
                                     spacing: 8px;
                                     cross-axis-alignment: center;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
 
                                     Rectangle {
                                         width: 16px;
                                         height: 16px;
+                                        horizontal-stretch: 0;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 3px;
                                         background: item.selected ? #2563eb : #ffffff;
                                         border-width: 1px;
@@ -7087,12 +7496,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         font-size: 11px;
                                         font-weight: item.selected ? 700 : 500;
                                         color: item.selected ? #1e40af : #1e293b;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
                                         vertical-alignment: center;
                                     }
                                 }
 
                                 Rectangle {
                                     height: 20px;
+                                    horizontal-stretch: 0;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 10px;
                                     background: item.selected ? #dbeafe : #f1f5f9;
 
@@ -7118,7 +7532,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 }
             }
             // Botones de acción
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 8px;
                 alignment: end;
                 cross-axis-alignment: center;
@@ -7172,7 +7586,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
         y: 0px;
         width: parent.width;
         height: parent.height;
-        ancho-max: 530px;
+        ancho-max: 640px;
         alto-contenido: cuerpo_sua.preferred-height;
 
         cuerpo_sua := VerticalLayout {
@@ -7183,10 +7597,13 @@ export component ReporteLiquidacionesView inherits FocusScope {
             HorizontalLayout {
                 alignment: space-between;
                 cross-axis-alignment: center;
+                spacing: 8px;
 
                 HorizontalLayout {
                     spacing: 8px;
                     cross-axis-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
                     Image {
                         source: @image-url("assets/icons/file-text.svg");
                         colorize: #0f172a;
@@ -7195,16 +7612,24 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     }
                     VerticalLayout {
                         spacing: 1px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         Text {
                             text: "Exportar Archivos para SUA (IMSS)";
                             font-size: 15px;
                             font-weight: 800;
                             color: #0f172a;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                         }
                         Text {
                             text: "Generación de archivos .TXT compatibles con el Sistema Único de Autodeterminación";
                             font-size: 11px;
                             color: #64748b;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
                         }
                     }
                 }
@@ -7212,6 +7637,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 Rectangle {
                     width: 24px;
                     height: 24px;
+                    horizontal-stretch: 0;
+                    cross-axis-self-alignment: center;
                     border-radius: 12px;
                     background: btn_close_export_sua.has-hover ? #f1f5f9 : transparent;
 
@@ -7231,6 +7658,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
             // Cuerpo desplazable: cabecera y pie siempre visibles; solo se desplaza si no cabe
             ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: Math.min(120px, cuerpo_sua_contenido.preferred-height);
                 preferred-height: cuerpo_sua_contenido.preferred-height;
@@ -7253,18 +7681,23 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-size: 11.5px;
                         font-weight: 700;
                         color: #334155;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                     Text {
                         text: "Por defecto se encuentran seleccionadas las obras creadas por el usuario en esta revisión. Los empleados no vinculados a las obras seleccionadas serán excluidos.";
                         font-size: 11px;
                         color: #64748b;
                         wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
             }
 
-            // Botones rápidos de selección
-            HorizontalLayout {
+            // Botones rápidos de selección y conteo (bajan de línea si no caben)
+            FlexboxLayout {
                 spacing: 6px;
                 alignment: start;
                 cross-axis-alignment: center;
@@ -7272,6 +7705,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 // Todas
                 Rectangle {
                     height: 26px;
+                    cross-axis-self-alignment: center;
                     border-radius: 4px;
                     background: btn_sel_all_sua.has-hover ? #dbeafe : #eff6ff;
                     border-width: 1px;
@@ -7299,6 +7733,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 // Solo con Obra
                 Rectangle {
                     height: 26px;
+                    cross-axis-self-alignment: center;
                     border-radius: 4px;
                     background: btn_sel_obras_sua.has-hover ? #dcfce7 : #f0fdf4;
                     border-width: 1px;
@@ -7326,6 +7761,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 // Solo sin Asignar
                 Rectangle {
                     height: 26px;
+                    cross-axis-self-alignment: center;
                     border-radius: 4px;
                     background: btn_sel_sin_obra_sua.has-hover ? #fef3c7 : #fffbeb;
                     border-width: 1px;
@@ -7353,6 +7789,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 // Desmarcar
                 Rectangle {
                     height: 26px;
+                    cross-axis-self-alignment: center;
                     border-radius: 4px;
                     background: btn_desel_all_sua.has-hover ? #f1f5f9 : #ffffff;
                     border-width: 1px;
@@ -7383,6 +7820,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                     font-weight: 600;
                     color: #1e3a8a;
                     vertical-alignment: center;
+                    wrap: word-wrap;
+                    min-width: 0px;
                 }
             }
 
@@ -7400,12 +7839,14 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 sv_sua_obras := ScrollView {
                     width: 100%;
                     height: 100%;
+                    content-width: self.width;
                     lista_sua_obras := VerticalLayout {
                         padding: 6px;
                         spacing: 4px;
 
                         for item in AppData.reporte_sua_obras : Rectangle {
-                            height: 42px;
+                            min-height: max(42px, fila_sua_obra.min-height);
+                            min-width: 0px;
                             border-radius: 5px;
                             background: item.selected ? (item.id == "__SIN_OBRA__" ? #fffbeb : #eff6ff) : (touch_item_sua.has-hover ? #f1f5f9 : #ffffff);
                             border-width: 1px;
@@ -7416,19 +7857,26 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 clicked => { AppLogic.reporte_toggle_sua_obra(item.id); }
                             }
 
-                            HorizontalLayout {
+                            fila_sua_obra := HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
-                                alignment: space-between;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+                                spacing: 8px;
                                 cross-axis-alignment: center;
 
                                 HorizontalLayout {
                                     spacing: 8px;
                                     cross-axis-alignment: center;
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                    min-width: 0px;
 
                                     Rectangle {
                                         width: 16px;
                                         height: 16px;
+                                        horizontal-stretch: 0;
+                                        cross-axis-self-alignment: center;
                                         border-radius: 3px;
                                         background: item.selected ? (item.id == "__SIN_OBRA__" ? #d97706 : #2563eb) : #ffffff;
                                         border-width: 1px;
@@ -7444,26 +7892,29 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                     }
 
                                     VerticalLayout {
-                                        alignment: center;
-                                        spacing: 1px;
+                                        spacing: 2px;
+                                        horizontal-stretch: 1;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
 
                                         HorizontalLayout {
+                                            alignment: start;
                                             spacing: 6px;
                                             cross-axis-alignment: center;
+
                                             Text {
                                                 text: item.numero;
                                                 font-size: 12px;
                                                 font-weight: 800;
                                                 color: item.selected ? (item.id == "__SIN_OBRA__" ? #b45309 : #1d4ed8) : #1e293b;
-                                            }
-                                            if item.tipo_obra != "" : Text {
-                                                text: "- " + item.tipo_obra;
-                                                font-size: 11px;
-                                                font-weight: 500;
-                                                color: #64748b;
+                                                vertical-alignment: center;
+                                                wrap: word-wrap;
+                                                min-width: 0px;
                                             }
                                             if item.id == "__SIN_OBRA__" : Rectangle {
                                                 height: 16px;
+                                                horizontal-stretch: 0;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 3px;
                                                 background: #fef3c7;
                                                 border-width: 1px;
@@ -7471,11 +7922,14 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 HorizontalLayout {
                                                     padding-left: 4px;
                                                     padding-right: 4px;
+                                                    cross-axis-alignment: center;
                                                     Text { text: "Sin Asignar"; font-size: 9px; font-weight: 700; color: #b45309; vertical-alignment: center; }
                                                 }
                                             }
                                             if item.creado_usuario && item.id != "__SIN_OBRA__" : Rectangle {
                                                 height: 16px;
+                                                horizontal-stretch: 0;
+                                                cross-axis-self-alignment: center;
                                                 border-radius: 3px;
                                                 background: #dcfce7;
                                                 border-width: 1px;
@@ -7483,9 +7937,19 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                                 HorizontalLayout {
                                                     padding-left: 4px;
                                                     padding-right: 4px;
+                                                    cross-axis-alignment: center;
                                                     Text { text: "Obra Usuario"; font-size: 9px; font-weight: 700; color: #166534; vertical-alignment: center; }
                                                 }
                                             }
+                                        }
+
+                                        if item.tipo_obra != "" : Text {
+                                            text: item.tipo_obra;
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            color: #64748b;
+                                            wrap: word-wrap;
+                                            min-width: 0px;
                                         }
 
                                         if item.vigencia != "" : Text {
@@ -7493,12 +7957,16 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                             font-size: 10px;
                                             font-weight: 500;
                                             color: #047857;
+                                            wrap: word-wrap;
+                                            min-width: 0px;
                                         }
                                     }
                                 }
 
                                 Rectangle {
                                     height: 20px;
+                                    horizontal-stretch: 0;
+                                    cross-axis-self-alignment: center;
                                     border-radius: 10px;
                                     background: item.selected ? #dbeafe : #f1f5f9;
 
@@ -7536,11 +8004,17 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-size: 11px;
                         font-weight: 700;
                         color: #854d0e;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                     Text {
                         text: "• 1_ASEG_<Folio>.TXT (Asegurados)   • 2_AFIL_<Folio>.TXT (Datos afiliatorios)\n• 3_MOVOBRA_<Folio>.TXT (Movimientos de obra)   • 4_MOVT_<Folio>.TXT (Movimientos y salarios)\n• 5_CRED_<Folio>.TXT (Créditos INFONAVIT)   • 6_INCAP_<Folio>.TXT (Incapacidades)";
                         font-size: 10px;
                         color: #713f12;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
             }
@@ -7688,8 +8162,9 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
             Text {
                 text: "Verificación antes de generar el entregable IMSS";
-                overflow: elide;
+                wrap: word-wrap;
                 horizontal-stretch: 1;
+                min-width: 0px;
                 font-size: 16px;
                 font-weight: 800;
                 color: #0f172a;
@@ -7699,24 +8174,30 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 font-size: 12px;
                 color: #64748b;
                 wrap: word-wrap;
+                horizontal-stretch: 1;
+                min-width: 0px;
             }
             // Cuerpo desplazable: cabecera y pie siempre visibles; solo se desplaza si no cabe
             ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: Math.min(120px, cuerpo_ent_contenido.preferred-height);
                 preferred-height: cuerpo_ent_contenido.preferred-height;
                 cuerpo_ent_contenido := VerticalLayout {
                     spacing: 12px;
                     padding-right: 4px;
+                    min-width: 0px;
 
             // Lista de puntos de verificación, con severidad por color e ícono
             sv_puntos := ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: 160px;
                 preferred-height: Math.min(lista_puntos.preferred-height, 420px);
                 lista_puntos := VerticalLayout {
                     spacing: 8px;
                     for punto in AppData.entregable_puntos : Rectangle {
+                        min-width: 0px;
                         border-radius: 6px;
                         background: punto.severidad == 0 ? #fef2f2
                             : (punto.severidad == 1 ? #fffbeb : #eff6ff);
@@ -7731,6 +8212,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                     colorize: #0f172a;
                                     width: 15px;
                                     height: 15px;
+                                    horizontal-stretch: 0;
                                 }
                                 Text {
                                     text: punto.titulo;
@@ -7740,6 +8222,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                         : (punto.severidad == 1 ? #92400e : #1e40af);
                                     wrap: word-wrap;
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
                                     vertical-alignment: center;
                                 }
                             }
@@ -7749,6 +8232,8 @@ export component ReporteLiquidacionesView inherits FocusScope {
                                 color: punto.severidad == 0 ? #991b1b
                                     : (punto.severidad == 1 ? #92400e : #1e40af);
                                 wrap: word-wrap;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
                             }
                         }
                     }
@@ -7758,7 +8243,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 }
             }
             // Pie: cancelar, borrador y entregable definitivo (bloqueado con bloqueantes)
-            HorizontalLayout {
+            FlexboxLayout {
                 alignment: end;
                 spacing: 10px;
                 // Todos los botones en la misma línea superior (las leyendas quedan debajo)
@@ -7812,6 +8297,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                 }
 
                 VerticalLayout {
+                    width: 190px;
                     spacing: 2px;
                     alignment: start;
                     Rectangle {
@@ -7838,11 +8324,13 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         text: "Nunca se bloquea; lleva marca BORRADOR";
                         font-size: 10px;
                         color: #64748b;
+                        wrap: word-wrap;
                         horizontal-alignment: center;
                     }
                 }
 
                 VerticalLayout {
+                    width: 200px;
                     spacing: 2px;
                     alignment: start;
                     Rectangle {
@@ -7870,6 +8358,7 @@ export component ReporteLiquidacionesView inherits FocusScope {
                         font-size: 10px;
                         font-weight: 700;
                         color: #b91c1c;
+                        wrap: word-wrap;
                         horizontal-alignment: right;
                     }
                 }
@@ -7893,26 +8382,31 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
             Text {
                 text: "Historial de entregables";
-                overflow: elide;
+                wrap: word-wrap;
                 horizontal-stretch: 1;
+                min-width: 0px;
                 font-size: 16px;
                 font-weight: 800;
                 color: #0f172a;
             }
             // Cuerpo desplazable: cabecera y pie siempre visibles; solo se desplaza si no cabe
             ScrollView {
+                content-width: self.width;
                 vertical-stretch: 1;
                 min-height: Math.min(120px, cuerpo_hist_contenido.preferred-height);
                 preferred-height: cuerpo_hist_contenido.preferred-height;
                 cuerpo_hist_contenido := VerticalLayout {
                     spacing: 12px;
                     padding-right: 4px;
+                    min-width: 0px;
 
             if AppData.entregable_historial.length == 0 : Text {
                 text: "Aún no se ha generado ningún entregable para esta revisión.";
                 font-size: 13px;
                 color: #64748b;
                 wrap: word-wrap;
+                horizontal-stretch: 1;
+                min-width: 0px;
                 vertical-stretch: 1;
             }
 
@@ -7922,46 +8416,54 @@ export component ReporteLiquidacionesView inherits FocusScope {
 
                 // Encabezados de columna
                 Rectangle {
-                    height: 28px;
+                    min-height: max(28px, enc_hist.min-height);
                     background: #f1f5f9;
                     border-radius: 4px;
-                    HorizontalLayout {
+                    enc_hist := HorizontalLayout {
                         padding-left: 10px;
                         padding-right: 10px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
                         spacing: 8px;
                         alignment: start;
-                        Text { width: 60px; text: "Versión"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                        Text { width: 100px; text: "Tipo"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                        Text { width: 130px; text: "Fecha"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                        Text { width: 150px; text: "Hash"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                        Text { horizontal-stretch: 1; text: "Resumen"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
-                        Rectangle { width: 120px; }
+                        Text { width: 48px; horizontal-stretch: 0; text: "Versión"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
+                        Text { width: 88px; horizontal-stretch: 0; text: "Tipo"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
+                        Text { width: 118px; horizontal-stretch: 0; text: "Fecha"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
+                        Text { width: 112px; horizontal-stretch: 0; text: "Hash"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
+                        Text { horizontal-stretch: 1; min-width: 0px; text: "Resumen"; font-size: 11px; font-weight: 700; color: #475569; vertical-alignment: center; }
+                        Rectangle { width: 104px; horizontal-stretch: 0; }
                     }
                 }
 
                 sv_hist := ScrollView {
+                    content-width: self.width;
                     vertical-stretch: 1;
                     min-height: Math.min(4 * 40px + 3 * 4px, Math.min(lista_hist.preferred-height, 460px));
                     preferred-height: Math.min(lista_hist.preferred-height, 460px);
                     lista_hist := VerticalLayout {
                         spacing: 4px;
                         for version in AppData.entregable_historial : Rectangle {
-                            height: 40px;
+                            min-height: max(40px, fila_hist.min-height);
+                            min-width: 0px;
                             border-radius: 4px;
                             background: #f8fafc;
-                            HorizontalLayout {
+                            fila_hist := HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
+                                padding-top: 5px;
+                                padding-bottom: 5px;
                                 spacing: 8px;
                                 alignment: start;
-                                Text { width: 60px; text: "v\{version.version}"; font-size: 12px; font-weight: 700; color: #0f172a; vertical-alignment: center; }
-                                Text { width: 100px; text: version.tipo; font-size: 12px; color: #334155; vertical-alignment: center; overflow: elide; }
-                                Text { width: 130px; text: version.fecha; font-size: 12px; color: #334155; vertical-alignment: center; overflow: elide; }
-                                Text { width: 150px; text: version.hash; font-size: 11px; font-family: "Noto Sans Mono"; color: #334155; vertical-alignment: center; overflow: elide; }
-                                Text { horizontal-stretch: 1; text: version.resumen; font-size: 12px; color: #475569; vertical-alignment: center; overflow: elide; }
+                                cross-axis-alignment: center;
+                                Text { width: 48px; horizontal-stretch: 0; text: "v\{version.version}"; font-size: 12px; font-weight: 700; color: #0f172a; vertical-alignment: center; }
+                                Text { width: 88px; horizontal-stretch: 0; text: version.tipo; font-size: 12px; color: #334155; vertical-alignment: center; wrap: word-wrap; }
+                                Text { width: 118px; horizontal-stretch: 0; text: version.fecha; font-size: 12px; color: #334155; vertical-alignment: center; wrap: word-wrap; }
+                                Text { width: 112px; horizontal-stretch: 0; text: version.hash; font-size: 11px; font-family: "Noto Sans Mono"; color: #334155; vertical-alignment: center; wrap: word-wrap; }
+                                Text { horizontal-stretch: 1; min-width: 0px; text: version.resumen; font-size: 12px; color: #475569; vertical-alignment: center; wrap: word-wrap; }
                                 Rectangle {
-                                    width: 120px;
+                                    width: 104px;
                                     height: 30px;
+                                    horizontal-stretch: 0;
                                     cross-axis-self-alignment: center;
                                     border-radius: 6px;
                                     background: btn_ent_descargar.has-hover ? #e2e8f0 : #ffffff;

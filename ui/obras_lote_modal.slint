@@ -9,7 +9,7 @@ component LoteBoton inherits Rectangle {
     callback clicked();
 
     height: 34px;
-    min-width: 110px;
+    min-width: Math.max(110px, etiqueta.preferred-width + 28px);
     border-radius: 6px;
     background: root.primario
         ? (toque.has-hover && root.habilitado ? #047857 : #065f46)
@@ -18,7 +18,7 @@ component LoteBoton inherits Rectangle {
     border-color: root.primario ? #065f46 : #cbd5e1;
     opacity: root.habilitado ? 1 : 0.5;
 
-    Text {
+    etiqueta := Text {
         text: root.texto;
         font-size: 12px;
         font-weight: 700;
