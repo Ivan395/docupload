@@ -558,8 +558,8 @@ pub fn construir_accesos_rapidos(
 }
 
 /// Accesos rápidos reales del sistema actual.
-fn accesos_rapidos_sistema() -> Vec<AccesoRapido> {
-    let ultima = crate::file_dialog::ultima_carpeta_recordada();
+fn accesos_rapidos_sistema(tipo: TipoCarpeta) -> Vec<AccesoRapido> {
+    let ultima = crate::file_dialog::ultima_carpeta_por_tipo(tipo);
     let descargas = crate::file_dialog::downloads_dir();
     let escritorio = crate::file_dialog::desktop_dir();
     let documentos = crate::paths::documents_dir();
@@ -720,7 +720,7 @@ pub fn abrir_explorador_carpeta(
     al_confirmar: impl FnOnce(&MainWindow, PathBuf, ResultadoEscaneo) + Send + 'static,
     al_cancelar: impl FnOnce(&MainWindow, Option<PathBuf>) + Send + 'static,
 ) {
-    let accesos = accesos_rapidos_sistema();
+    let accesos = accesos_rapidos_sistema(tipo);
     let inicio = crate::file_dialog::directorio_inicial_por_tipo(tipo)
         .or_else(crate::file_dialog::home_dir)
         .or_else(|| accesos.first().map(|a| a.ruta.clone()))

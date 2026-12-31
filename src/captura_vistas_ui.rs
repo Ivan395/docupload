@@ -4164,6 +4164,48 @@ fn teclado_dias_y_atajos() {
     assert_eq!(*vistas.borrow(), vec![1], "F2 debe responder después de cambiar de vista");
 }
 
+/// Escape cierra el explorador de carpetas y, después, la ventana sobre la que se abrió.
+#[test]
+#[ignore]
+fn escape_tras_el_explorador() {
+    use slint::platform::Key;
+
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
+    llenar_datos(&win);
+    win.global::<AppData>().set_mov_mostrar(true);
+
+    let cierres = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let (w, c) = (win.as_weak(), cierres.clone());
+    win.global::<AppLogic>().on_explorador_cancelar(move || {
+        c.borrow_mut().push("explorador");
+        if let Some(win) = w.upgrade() {
+            win.global::<AppData>().set_show_explorador_carpeta(false);
+        }
+    });
+    let c = cierres.clone();
+    win.global::<AppLogic>().on_movimientos_cerrar(move || c.borrow_mut().push("movimientos"));
+    win.show().expect("no se pudo mostrar la ventana");
+
+    let timer = slint::Timer::default();
+    let w = win.as_weak();
+    let fase = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
+        let Some(win) = w.upgrade() else { return };
+        match fase.get() {
+            0 => win.global::<AppData>().set_show_explorador_carpeta(true),
+            1 | 2 => pulsar(&win, Key::Escape, false),
+            _ => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+        fase.set(fase.get() + 1);
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+    assert_eq!(*cierres.borrow(), ["explorador", "movimientos"]);
+}
+
 /// Escribe y borra en un campo de fecha real: la máscara no debe volver a poner la «/» que se borra.
 #[test]
 #[ignore]

@@ -152,6 +152,11 @@ export component MainWindow inherits Window {
     changed modal_abierto => {
         if (!root.modal_abierto) { atajos.focus(); }
     }
+    // El explorador de carpetas se abre encima de otra ventana: al cerrarse, Escape debe seguir cerrando la de abajo
+    property <bool> explorador_abierto: AppData.show_explorador_carpeta;
+    changed explorador_abierto => {
+        if (!root.explorador_abierto) { atajos.focus(); }
+    }
 
     // Cierra solo la ventana superior abierta (equivalente a Cancelar/Cerrar/✕; nunca confirma ni borra).
     // Orden: primero las ventanas globales y confirmaciones/submodales que se abren encima de otras, al final las principales.
