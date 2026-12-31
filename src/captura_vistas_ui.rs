@@ -137,6 +137,7 @@ const ESCENAS: &[Escena] = &[
     Escena { nombre: "rep_entregable_historial", vista: 7, preparar: escena_rep_entregable_historial },
     Escena { nombre: "cedulas_encabezado", vista: 6, preparar: escena_cedulas_encabezado },
     Escena { nombre: "cedulas_vacia", vista: 6, preparar: escena_cedulas_vacia },
+    Escena { nombre: "cedulas_archivos", vista: 6, preparar: escena_cedulas_archivos },
     Escena { nombre: "cedulas_guardadas", vista: 6, preparar: escena_cedulas_guardadas },
     Escena { nombre: "cedulas_diferente", vista: 6, preparar: escena_cedulas_diferente },
     Escena { nombre: "cedulas_sobrescribir", vista: 6, preparar: escena_cedulas_sobrescribir },
@@ -2619,6 +2620,30 @@ fn escena_cedulas_vacia(a: &AppData) {
     a.set_cedulas_view_files(ModelRc::default());
     a.set_cedulas_view_files_count(0);
     a.set_cedulas_view_state(0);
+}
+
+/// Tabla «Archivos cargados» con nombres largos y un escaneado: las columnas deben caer bajo su encabezado.
+fn escena_cedulas_archivos(a: &AppData) {
+    escena_cedulas_vacia(a);
+    let archivo = |nombre: &str, tipo: &str, estatus: &str, aviso: &str| crate::CedulaFileItem {
+        id: nombre.into(),
+        filename: nombre.into(),
+        file_type: tipo.into(),
+        size_str: "128 KB".into(),
+        pages_detected: "12 Páginas".into(),
+        status_badge: estatus.into(),
+        status_is_valid: estatus == "Válido SUA",
+        checksum: "8c0310fd...12a1".into(),
+        has_warning: !aviso.is_empty(),
+        warning_msg: aviso.into(),
+    };
+    let archivos = vec![
+        archivo("CONSTRUCTORA EJEMPLO DEL BAJIO__A0000000101__JUNIO__2025.pdf", "PDF Vectorial IMSS", "Válido SUA", ""),
+        archivo("CONSTRUCTORA EJEMPLO DEL BAJIO__A0000000101__JULIO__2025.pdf", "PDF Vectorial IMSS", "Válido SUA", ""),
+        archivo("agosto.pdf", "PDF Escaneado", "Escaneado", "Se leyó con OCR: revisa los importes."),
+    ];
+    a.set_cedulas_view_files_count(archivos.len() as i32);
+    a.set_cedulas_view_files(ModelRc::new(VecModel::from(archivos)));
 }
 
 /// Diálogo «Cédulas Guardadas y Resumen de Actualizaciones» con los cinco textos largos y tres avisos.

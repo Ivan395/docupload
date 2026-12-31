@@ -217,7 +217,7 @@ fn formatear_numero_2dp(valor: Decimal) -> String {
     }
 }
 
-fn formatear_pesos(valor: Decimal) -> String {
+pub(crate) fn formatear_pesos(valor: Decimal) -> String {
     let redondeado = redondear_centavos(valor);
     if redondeado.is_sign_negative() && !redondeado.is_zero() {
         format!("-${}", formatear_numero_2dp(redondeado.abs()))

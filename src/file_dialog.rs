@@ -82,7 +82,7 @@ fn formatear_patron_filtro(extensiones: &[String]) -> String {
 }
 
 /// Tiempo máximo que se espera la comprobación de la carpeta «Red» antes de abrir el selector clásico.
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const LIMITE_ESPERA_RED: Duration = Duration::from_millis(1500);
 
 /// Estado global del vigilante que comprueba si la carpeta «Red» de Windows responde.
