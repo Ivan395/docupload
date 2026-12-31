@@ -36,9 +36,8 @@ use crate::operacion_ui::ejecutar_con_avance;
 
 static CANCELAR_CORP02_OCR: AtomicBool = AtomicBool::new(false);
 use crate::papel_trabajo::{self, FACTOR_INTEGRACION_MINIMO};
-use crate::papel_trabajo_view_logic::{
-    parsear_factor_integracion, parsear_sdi_por_persona, parsear_sdi_propuesto,
-};
+use crate::papel_trabajo_view_logic::parsear_factor_integracion;
+use crate::propuesta_sdi::{self, PropuestaSdi};
 use crate::temporales;
 use crate::{AppData, AppLogic, Corp02MesFila, MainWindow};
 
@@ -1006,20 +1005,33 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
                 let sdi_guardado = corp02_datos::leer_papel_sdi(&mut client, id_rev).ok().flatten();
                 let (sdi_val, sdi_por_persona, factor_val, sdi_nota) = match &sdi_guardado {
                     Some(g) => {
-                        let sdi = parsear_sdi_propuesto(&g.sdi_input).unwrap_or(0.0);
-                        let propios = parsear_sdi_por_persona(&g.sdi_por_persona);
+                        let sdi = propuesta_sdi::parsear(&g.sdi_input).unwrap_or_default();
+                        let propios = propuesta_sdi::parsear_por_persona(&g.sdi_por_persona);
                         let fac = parsear_factor_integracion(&g.factor_input)
                             .unwrap_or(FACTOR_INTEGRACION_MINIMO);
-                        let nota = if sdi > 0.0 {
-                            format!("Con SDI recordado: {}", fmt_money(sdi))
-                        } else if !propios.is_empty() {
-                            "Con SDI propuesto por persona".to_string()
-                        } else {
-                            "Sin aumento de SDI propuesto".to_string()
+                        let nota = match sdi {
+                            PropuestaSdi::Fijo(v) => {
+                                format!("Con SDI recordado: {}", fmt_money(v.to_f64().unwrap_or(0.0)))
+                            }
+                            PropuestaSdi::Aumento(v) => {
+                                format!(
+                                    "Con aumento recordado de {} al SDI",
+                                    fmt_money(v.to_f64().unwrap_or(0.0))
+                                )
+                            }
+                            PropuestaSdi::Ninguna if !propios.is_empty() => {
+                                "Con SDI propuesto por persona".to_string()
+                            }
+                            PropuestaSdi::Ninguna => "Sin aumento de SDI propuesto".to_string(),
                         };
                         (sdi, propios, fac, nota)
                     }
-                    None => (0.0, HashMap::new(), FACTOR_INTEGRACION_MINIMO, NOTA_SIN_SDI.to_string()),
+                    None => (
+                        PropuestaSdi::Ninguna,
+                        HashMap::new(),
+                        FACTOR_INTEGRACION_MINIMO,
+                        NOTA_SIN_SDI.to_string(),
+                    ),
                 };
 
                 // Sin papel de trabajo capturado la base saldría casi en cero y parecería un resultado válido.

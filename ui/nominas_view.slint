@@ -5,6 +5,7 @@ import { Corp02Modal } from "corp02_modal.slint";
 import { EscritosModal } from "escritos_modal.slint";
 import { MovimientosModal } from "movimientos_modal.slint";
 import { SelectorAjustable } from "selector_ajustable.slint";
+import { SelectorModoSdi } from "selector_modo_sdi.slint";
 
 // Tarjeta de KPI del encabezado.
 component KpiCard inherits Rectangle {
@@ -2365,48 +2366,75 @@ export component NominasView inherits Rectangle {
                     border-width: 1px;
                     border-color: #e2e8f0;
 
-                    HorizontalLayout {
+                    VerticalLayout {
                         padding: 12px;
-                        spacing: 14px;
+                        spacing: 8px;
 
-                        FormField {
-                            horizontal-stretch: 1;
-                            label: "Salario diario integrado propuesto";
-                            campo: "sdi_propuesto";
-                            required: false;
-                            ayuda: "Déjalo vacío si no se propone aumento de salario.";
-
-                            LineEdit {
-                                height: 34px;
-                                placeholder-text: "Ej. 350.00";
-                                text: AppData.papel_trabajo_sdi_input;
-                                edited(val) => {
+                        HorizontalLayout {
+                            alignment: start;
+                            SelectorModoSdi {
+                                opciones: ["Fijar el SDI", "Sumar al SDI"];
+                                elegido: AppData.papel_trabajo_sdi_sumar ? 1 : 0;
+                                elegir(idx) => {
                                     AppLogic.limpiar_error_campo("sdi_propuesto");
-                                    AppLogic.papel_trabajo_cambiar_sdi(val);
-                                }
-                                accepted => {
-                                    AppLogic.papel_trabajo_exportar();
+                                    AppLogic.papel_trabajo_cambiar_modo_sdi(idx == 1);
                                 }
                             }
                         }
 
-                        FormField {
-                            horizontal-stretch: 1;
-                            label: "Factor de integración";
-                            campo: "factor_integracion";
-                            required: true;
-                            ayuda: "Mínimo de ley primer año: 1.04931507";
+                        HorizontalLayout {
+                            spacing: 14px;
+                            cross-axis-alignment: start;
 
-                            LineEdit {
-                                height: 34px;
-                                placeholder-text: "1.04931507";
-                                text: AppData.papel_trabajo_factor_input;
-                                edited(val) => {
-                                    AppLogic.limpiar_error_campo("factor_integracion");
-                                    AppLogic.papel_trabajo_cambiar_factor(val);
+                            FormField {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                cross-axis-self-alignment: start;
+                                label: AppData.papel_trabajo_sdi_sumar
+                                    ? "Cantidad que se suma al SDI de todas"
+                                    : "Salario diario integrado propuesto";
+                                campo: "sdi_propuesto";
+                                required: false;
+                                ayuda: AppData.papel_trabajo_sdi_sumar
+                                    ? "Se suma al SDI cotizado de cada persona. Ej. 257.37 + 100.00 = 357.37."
+                                    : "Déjalo vacío si no se propone aumento de salario.";
+
+                                LineEdit {
+                                    height: 34px;
+                                    placeholder-text: AppData.papel_trabajo_sdi_sumar ? "Ej. 100.00" : "Ej. 350.00";
+                                    text <=> AppData.papel_trabajo_sdi_input;
+                                    edited(val) => {
+                                        AppLogic.limpiar_error_campo("sdi_propuesto");
+                                        AppLogic.papel_trabajo_cambiar_sdi(val);
+                                    }
+                                    accepted => {
+                                        AppLogic.papel_trabajo_exportar();
+                                    }
                                 }
-                                accepted => {
-                                    AppLogic.papel_trabajo_exportar();
+                            }
+
+                            FormField {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                cross-axis-self-alignment: start;
+                                label: "Factor de integración";
+                                campo: "factor_integracion";
+                                required: true;
+                                ayuda: "Mínimo de ley primer año: 1.04931507";
+
+                                LineEdit {
+                                    height: 34px;
+                                    placeholder-text: "1.04931507";
+                                    text: AppData.papel_trabajo_factor_input;
+                                    edited(val) => {
+                                        AppLogic.limpiar_error_campo("factor_integracion");
+                                        AppLogic.papel_trabajo_cambiar_factor(val);
+                                    }
+                                    accepted => {
+                                        AppLogic.papel_trabajo_exportar();
+                                    }
                                 }
                             }
                         }

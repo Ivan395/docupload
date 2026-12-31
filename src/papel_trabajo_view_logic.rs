@@ -31,6 +31,7 @@ use crate::operacion_ui::ejecutar_con_avance;
 use crate::papel_trabajo::{self, PapelTrabajo, FACTOR_INTEGRACION_MINIMO};
 use crate::papel_trabajo_excel;
 use crate::papel_trabajo_ioq;
+use crate::propuesta_sdi::{self, PropuestaSdi};
 use crate::temporales;
 use crate::{AppData, AppLogic, MainWindow};
 
@@ -84,36 +85,16 @@ fn persistir_sdi_factor(pool: &DbPool, id_rev: Uuid, sdi: &str, factor: &str) {
     }
 }
 
-/// Interpreta el mapa guardado NSS → SDI usando [`parsear_sdi_propuesto`], ignorando vacíos, ceros o inválidos.
-pub fn parsear_sdi_por_persona(mapa: &BTreeMap<String, String>) -> HashMap<String, f64> {
-    mapa.iter()
-        .filter_map(|(nss, texto)| {
-            let v = parsear_sdi_propuesto(texto).ok()?;
-            if v <= 0.0 {
-                return None;
-            }
-            let digitos: String = nss.chars().filter(|c| c.is_ascii_digit()).collect();
-            let clave = if digitos.len() == 11 {
-                digitos
-            } else {
-                nss.trim().to_string()
-            };
-            (!clave.is_empty()).then_some((clave, v))
-        })
-        .collect()
-}
-
-/// Parsea el campo opcional de salario diario integrado propuesto.
-/// Vacío equivale a `0.0` (sin propuesta de aumento).
-pub fn parsear_sdi_propuesto(texto: &str) -> Result<f64, String> {
-    let limpio = texto.replace(['$', ',', ' '], "");
-    if limpio.is_empty() {
-        return Ok(0.0);
-    }
-    match limpio.parse::<f64>() {
-        Ok(v) if v.is_finite() && v >= 0.0 => Ok(v),
-        Ok(_) => Err("El salario diario integrado no puede ser negativo.".to_string()),
-        Err(_) => Err("Formato inválido: escribe un número, por ejemplo 350 o 350.50.".to_string()),
+/// Une el modo actual con lo escrito en pantalla. Si el usuario escribe o pega un `+` inicial,
+/// activa el modo «Sumar al SDI» y devuelve la cantidad sin el signo para mostrarla.
+pub(crate) fn normalizar_entrada_sdi(sumar_actual: bool, texto: &str) -> (bool, String, String) {
+    if let Some(resto) = texto.trim_start().strip_prefix('+') {
+        let visible = resto.trim_start().to_string();
+        let canonico = propuesta_sdi::componer(true, &visible);
+        (true, visible, canonico)
+    } else {
+        let canonico = propuesta_sdi::componer(sumar_actual, texto);
+        (sumar_actual, texto.to_string(), canonico)
     }
 }
 
@@ -160,8 +141,8 @@ fn construir_subtitulo(meta: &ReporteFinalHeaderMeta) -> String {
 }
 
 fn calcular_en_vivo(st: &PapelTrabajoSessionState) -> PapelTrabajo {
-    let sdi = parsear_sdi_propuesto(&st.sdi_input).unwrap_or(0.0);
-    let sdi_por_persona = parsear_sdi_por_persona(&st.sdi_por_persona);
+    let sdi = propuesta_sdi::parsear(&st.sdi_input).unwrap_or(PropuestaSdi::Ninguna);
+    let sdi_por_persona = propuesta_sdi::parsear_por_persona(&st.sdi_por_persona);
     let factor = parsear_factor_integracion(&st.factor_input).unwrap_or(FACTOR_INTEGRACION_MINIMO);
     papel_trabajo::calcular(
         &st.liquidaciones,
@@ -177,7 +158,7 @@ fn calcular_en_vivo(st: &PapelTrabajoSessionState) -> PapelTrabajo {
 /// Avisos por lo que está escrito: con un dato no válido las cifras se calculan sin él y hay que decirlo.
 fn avisos_de_captura(sdi: &str, factor: &str) -> Vec<String> {
     let mut avisos = Vec::new();
-    if parsear_sdi_propuesto(sdi).is_err() {
+    if propuesta_sdi::parsear(sdi).is_err() {
         avisos.push("El salario propuesto no es un número válido: las cifras no lo toman en cuenta.".to_string());
     }
     if parsear_factor_integracion(factor).is_err() {
@@ -261,7 +242,11 @@ fn publicar_resumen_ui(ui: &MainWindow, p: &PapelTrabajo, personas_sdi_propio: u
     };
     d.set_papel_trabajo_aviso_sdi_propio(aviso_propio.into());
 
-    let captura = avisos_de_captura(&d.get_papel_trabajo_sdi_input(), &d.get_papel_trabajo_factor_input());
+    let sdi_canonico = propuesta_sdi::componer(
+        d.get_papel_trabajo_sdi_sumar(),
+        &d.get_papel_trabajo_sdi_input(),
+    );
+    let captura = avisos_de_captura(&sdi_canonico, &d.get_papel_trabajo_factor_input());
     let avisos: Vec<SharedString> = captura.into_iter().chain(p.avisos()).chain(extra).map(Into::into).collect();
     d.set_papel_trabajo_avisos(ModelRc::new(VecModel::from(avisos)));
 }
@@ -373,6 +358,8 @@ pub fn wire_papel_trabajo_callbacks(
                         .map(|g| g.factor_input.clone())
                         .filter(|f| !f.trim().is_empty())
                         .unwrap_or(factor_def);
+                    let (sdi_sumar, sdi_visible) = propuesta_sdi::separar(&sdi_init);
+                    let sdi_canonico = propuesta_sdi::componer(sdi_sumar, &sdi_visible);
                     let (subtitulo, papel, n_propios, avisos_ioq, extra) = {
                         let Ok(mut st) = sess.lock() else { return };
                         st.id_revision = Some(datos.id_revision);
@@ -382,12 +369,12 @@ pub fn wire_papel_trabajo_callbacks(
                         st.nominas = datos.nominas;
                         st.percepcion_headers = datos.percepcion_headers;
                         st.percepciones_por_nomina = datos.percepciones_por_nomina;
-                        st.sdi_input = sdi_init.clone();
+                        st.sdi_input = sdi_canonico;
                         st.factor_input = factor_init.clone();
                         st.sdi_por_persona = sdi_por_persona_init;
                         st.obras = datos.obras;
                         st.avisos_carga = datos.avisos_carga;
-                        let n_propios = parsear_sdi_por_persona(&st.sdi_por_persona).len();
+                        let n_propios = propuesta_sdi::parsear_por_persona(&st.sdi_por_persona).len();
                         let papel = calcular_en_vivo(&st);
                         let hallazgos_ioq = papel_trabajo_ioq::detectar_hallazgos_ioq(
                             &st.percepcion_headers,
@@ -411,7 +398,8 @@ pub fn wire_papel_trabajo_callbacks(
                     form_errors::limpiar(win);
                     let d = win.global::<AppData>();
                     d.set_papel_trabajo_subtitulo(subtitulo.into());
-                    d.set_papel_trabajo_sdi_input(sdi_init.into());
+                    d.set_papel_trabajo_sdi_sumar(sdi_sumar);
+                    d.set_papel_trabajo_sdi_input(sdi_visible.into());
                     d.set_papel_trabajo_factor_input(factor_init.into());
                     d.set_papel_trabajo_incluir_ioq(false);
                     d.set_papel_trabajo_avisos_ioq(ModelRc::new(VecModel::from(avisos_ioq)));
@@ -442,19 +430,44 @@ pub fn wire_papel_trabajo_callbacks(
         }
     });
 
-    // Cambio en SDI propuesto: recalcula al escribir
+    // Cambio en SDI propuesto: recalcula al escribir (un `+` inicial activa «Sumar al SDI»)
     let ui_weak_sdi = main_window.as_weak();
     let sess_sdi = session.clone();
     app_logic.on_papel_trabajo_cambiar_sdi(move |txt| {
         let Some(win) = ui_weak_sdi.upgrade() else { return };
+        let sumar_actual = win.global::<AppData>().get_papel_trabajo_sdi_sumar();
+        let (sumar_nuevo, visible, canonico) = normalizar_entrada_sdi(sumar_actual, txt.as_str());
         let (papel, n_propios, extra) = {
             let Ok(mut st) = sess_sdi.lock() else { return };
-            st.sdi_input = txt.to_string();
+            st.sdi_input = canonico;
             let papel = calcular_en_vivo(&st);
             let extra = avisos_extra(&st, &papel);
-            (papel, parsear_sdi_por_persona(&st.sdi_por_persona).len(), extra)
+            (papel, propuesta_sdi::parsear_por_persona(&st.sdi_por_persona).len(), extra)
         };
-        win.global::<AppData>().set_papel_trabajo_sdi_input(txt);
+        let d = win.global::<AppData>();
+        if sumar_nuevo != sumar_actual {
+            d.set_papel_trabajo_sdi_sumar(sumar_nuevo);
+        }
+        d.set_papel_trabajo_sdi_input(visible.into());
+        publicar_resumen_ui(&win, &papel, n_propios, extra);
+    });
+
+    // Cambio de modo (fijar vs sumar): conserva la cantidad y recalcula
+    let ui_weak_modo = main_window.as_weak();
+    let sess_modo = session.clone();
+    app_logic.on_papel_trabajo_cambiar_modo_sdi(move |sumar| {
+        let Some(win) = ui_weak_modo.upgrade() else { return };
+        let (monto, papel, n_propios, extra) = {
+            let Ok(mut st) = sess_modo.lock() else { return };
+            let (_, monto) = propuesta_sdi::separar(&st.sdi_input);
+            st.sdi_input = propuesta_sdi::componer(sumar, &monto);
+            let papel = calcular_en_vivo(&st);
+            let extra = avisos_extra(&st, &papel);
+            (monto, papel, propuesta_sdi::parsear_por_persona(&st.sdi_por_persona).len(), extra)
+        };
+        let d = win.global::<AppData>();
+        d.set_papel_trabajo_sdi_sumar(sumar);
+        d.set_papel_trabajo_sdi_input(monto.into());
         publicar_resumen_ui(&win, &papel, n_propios, extra);
     });
 
@@ -468,7 +481,7 @@ pub fn wire_papel_trabajo_callbacks(
             st.factor_input = txt.to_string();
             let papel = calcular_en_vivo(&st);
             let extra = avisos_extra(&st, &papel);
-            (papel, parsear_sdi_por_persona(&st.sdi_por_persona).len(), extra)
+            (papel, propuesta_sdi::parsear_por_persona(&st.sdi_por_persona).len(), extra)
         };
         win.global::<AppData>().set_papel_trabajo_factor_input(txt);
         publicar_resumen_ui(&win, &papel, n_propios, extra);
@@ -486,11 +499,11 @@ pub fn wire_papel_trabajo_callbacks(
         let (id_revision, sdi_raw, factor_raw, meta, periodo, papel, hallazgos_ioq, out_file) = {
             let Ok(st) = sess_exp.lock() else { return };
             let mut errores = ErroresFormulario::new();
-            let sdi = match parsear_sdi_propuesto(&st.sdi_input) {
+            let sdi = match propuesta_sdi::parsear(&st.sdi_input) {
                 Ok(v) => v,
                 Err(msg) => {
                     errores.agregar("sdi_propuesto", msg);
-                    0.0
+                    PropuestaSdi::Ninguna
                 }
             };
             let factor = match parsear_factor_integracion(&st.factor_input) {
@@ -506,7 +519,7 @@ pub fn wire_papel_trabajo_callbacks(
             }
             form_errors::limpiar(&win);
 
-            let sdi_por_persona = parsear_sdi_por_persona(&st.sdi_por_persona);
+            let sdi_por_persona = propuesta_sdi::parsear_por_persona(&st.sdi_por_persona);
             let papel = papel_trabajo::calcular(
                 &st.liquidaciones,
                 &st.nominas,
@@ -609,16 +622,33 @@ mod tests {
     fn papel_trabajo_avisa_de_datos_no_validos() {
         assert!(avisos_de_captura("", "1.04931507").is_empty());
         assert!(avisos_de_captura("350", "1.05").is_empty());
+        assert!(avisos_de_captura("+100.00", "1.05").is_empty());
         assert_eq!(avisos_de_captura("abc", "xyz").len(), 2);
+        assert_eq!(avisos_de_captura("+-10", "1.05").len(), 1);
     }
 
     #[test]
-    fn papel_trabajo_parsea_sdi_y_factor() {
-        assert_eq!(parsear_sdi_propuesto("").unwrap(), 0.0);
-        assert_eq!(parsear_sdi_propuesto("  ").unwrap(), 0.0);
-        assert_eq!(parsear_sdi_propuesto("$1,250.50").unwrap(), 1250.5);
-        assert!(parsear_sdi_propuesto("-10").is_err());
-        assert!(parsear_sdi_propuesto("abc").is_err());
+    fn papel_trabajo_normaliza_entrada_y_factor() {
+        assert_eq!(
+            normalizar_entrada_sdi(false, "+100.00"),
+            (true, "100.00".into(), "+100.00".into())
+        );
+        assert_eq!(
+            normalizar_entrada_sdi(false, " + 50 "),
+            (true, "50 ".into(), "+50".into())
+        );
+        assert_eq!(
+            normalizar_entrada_sdi(true, "100"),
+            (true, "100".into(), "+100".into())
+        );
+        assert_eq!(
+            normalizar_entrada_sdi(true, ""),
+            (true, "".into(), "+".into())
+        );
+        assert_eq!(
+            normalizar_entrada_sdi(false, "350"),
+            (false, "350".into(), "350".into())
+        );
 
         assert_eq!(parsear_factor_integracion("1.04931507").unwrap(), 1.04931507);
         assert!(parsear_factor_integracion("").is_err());

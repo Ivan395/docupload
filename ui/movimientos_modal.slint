@@ -1,9 +1,10 @@
 // Modal de «Movimientos ASC/DESC»: revisa los movimientos de modificación de salario tipo 07,
 // permite editar nombres y SDI por persona, incluir o quitar movimientos y guardar los archivos ASCII.
 import { ScrollView, LineEdit, CheckBox } from "std-widgets.slint";
-import { AppData, AppLogic, MovimientoFila, MovimientoSinPersona } from "models.slint";
+import { AppData, AppLogic, MovimientoFila, MovimientoPersonaSdi, MovimientoSinPersona } from "models.slint";
 import { ModalOverlay } from "modal_shell.slint";
 import { FormField, FormErrorBanner } from "form_field.slint";
+import { SelectorModoSdi } from "selector_modo_sdi.slint";
 
 component ResumenMovCard inherits Rectangle {
     min-width: 0px;
@@ -83,18 +84,38 @@ component CampoNombresEd inherits FormField {
     }
 }
 
-component CampoSdiPropioEd inherits FormField {
-    label: "SDI propio (vacío = el general)";
-    campo: "mov_edit_sdi_propio";
-    required: false;
-    ayuda: "Déjalo vacío para usar el salario diario integrado general.";
-    LineEdit {
-        height: 34px;
-        placeholder-text: "Ej. 365.00";
-        text: AppData.mov_editar_sdi_propio;
-        edited(v) => {
-            AppLogic.limpiar_error_campo("mov_edit_sdi_propio");
-            AppData.mov_editar_sdi_propio = v;
+component CampoSdiPropioEd inherits VerticalLayout {
+    spacing: 4px;
+
+    HorizontalLayout {
+        alignment: start;
+        SelectorModoSdi {
+            opciones: ["Fijar el SDI", "Sumar al SDI"];
+            elegido: AppData.mov_editar_sumar ? 1 : 0;
+            elegir(idx) => {
+                AppLogic.limpiar_error_campo("mov_edit_sdi_propio");
+                AppData.mov_editar_sumar = (idx == 1);
+            }
+        }
+    }
+
+    FormField {
+        label: AppData.mov_editar_sumar
+            ? "Cantidad a sumar (vacío = general)"
+            : "SDI propio (vacío = el general)";
+        campo: "mov_edit_sdi_propio";
+        required: false;
+        ayuda: AppData.mov_editar_sumar
+            ? "Se suma al SDI cotizado de esta persona."
+            : "Déjalo vacío para usar el salario diario integrado general.";
+        LineEdit {
+            height: 34px;
+            placeholder-text: AppData.mov_editar_sumar ? "Ej. 100.00" : "Ej. 365.00";
+            text <=> AppData.mov_editar_sdi_propio;
+            edited(v) => {
+                AppLogic.limpiar_error_campo("mov_edit_sdi_propio");
+                AppData.mov_editar_sdi_propio = v;
+            }
         }
     }
 }
@@ -117,6 +138,14 @@ export component MovimientosModal inherits ModalOverlay {
         scope.focus();
     }
 
+    // Al desaparecer un panel o un campo que tenía el cursor, Escape debe seguir cerrando lo de abajo
+    property <bool> editar_abierto: AppData.mov_editar_abierto;
+    property <bool> personas_abierto: AppData.mov_personas_abierto;
+    property <bool> sin_cantidad: AppData.mov_personas_modo == 2;
+    changed editar_abierto => { scope.focus(); }
+    changed personas_abierto => { scope.focus(); }
+    changed sin_cantidad => { scope.focus(); }
+
     scope := FocusScope {
         width: 100%;
         height: 100%;
@@ -127,6 +156,8 @@ export component MovimientosModal inherits ModalOverlay {
                     AppLogic.movimientos_confirmar_guardar_no();
                 } else if AppData.mov_editar_abierto {
                     AppLogic.movimientos_editar_cerrar();
+                } else if AppData.mov_personas_abierto {
+                    AppLogic.movimientos_personas_cerrar();
                 } else {
                     AppLogic.movimientos_cerrar();
                 }
@@ -189,7 +220,7 @@ export component MovimientosModal inherits ModalOverlay {
                 }
             }
 
-            if !AppData.mov_editar_abierto : FormErrorBanner { }
+            if !AppData.mov_editar_abierto && !AppData.mov_personas_abierto : FormErrorBanner { }
 
             // Cuerpo desplazable: cabe completo en 1366×540 dejando siempre visible el pie.
             ScrollView {
@@ -213,97 +244,147 @@ export component MovimientosModal inherits ModalOverlay {
                         // HorizontalLayout en lugar de FlexboxLayout: al haber errores, FormField
                         // calcula el alto del mensaje según el ancho y Flexbox pide el alto para
                         // repartir el ancho, lo que dispara «Recursion detected» en Slint 1.19.
-                        HorizontalLayout {
+                        VerticalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
                             padding-top: 7px;
                             padding-bottom: 7px;
-                            spacing: 10px;
-                            cross-axis-alignment: start;
+                            spacing: 6px;
 
-                            FormField {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                cross-axis-self-alignment: start;
-                                label: "Salario diario integrado propuesto";
-                                campo: "mov_sdi_propuesto";
-                                required: false;
-                                ayuda: "Es el mismo dato que en Papel de trabajo.";
-
-                                LineEdit {
-                                    height: 30px;
-                                    placeholder-text: "Ej. 350.00";
-                                    text: AppData.mov_sdi_input;
-                                    edited(val) => {
-                                        AppLogic.limpiar_error_campo("mov_sdi_propuesto");
-                                        AppLogic.movimientos_cambiar_sdi(val);
-                                    }
-                                }
-                            }
-
-                            FormField {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                cross-axis-self-alignment: start;
-                                label: "Guía";
-                                campo: "mov_guia";
-                                required: true;
-                                ayuda: "Dos dígitos de la subdelegación y 405, corrección espontánea";
-
-                                LineEdit {
-                                    height: 30px;
-                                    placeholder-text: "Ej. 03405";
-                                    text: AppData.mov_guia_input;
-                                    edited(val) => {
-                                        AppLogic.limpiar_error_campo("mov_guia");
-                                        AppLogic.movimientos_cambiar_guia(val);
-                                    }
-                                }
-                            }
-
-                            // Alineado arriba a la altura de los LineEdit (etiqueta + separación),
-                            // sin estirarse cuando aparece un mensaje de error en los campos.
-                            VerticalLayout {
-                                horizontal-stretch: 0;
-                                vertical-stretch: 0;
+                            HorizontalLayout {
                                 alignment: start;
-                                padding-top: 17px;
-                                cross-axis-self-alignment: start;
+                                SelectorModoSdi {
+                                    opciones: ["Fijar el SDI", "Sumar al SDI"];
+                                    elegido: AppData.mov_sdi_sumar ? 1 : 0;
+                                    elegir(idx) => {
+                                        AppLogic.limpiar_error_campo("mov_sdi_propuesto");
+                                        AppLogic.movimientos_cambiar_modo_sdi(idx == 1);
+                                    }
+                                }
+                            }
 
-                                Rectangle {
-                                    height: 33px;
-                                    border-radius: 6px;
-                                    background: AppData.mov_ajustar ? #eff6ff : #ffffff;
-                                    border-width: 1px;
-                                    border-color: AppData.mov_ajustar ? #93c5fd : #cbd5e1;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                cross-axis-alignment: start;
+
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: AppData.mov_sdi_sumar
+                                        ? "Cantidad que se suma al SDI de todas"
+                                        : "Salario diario integrado propuesto";
+                                    campo: "mov_sdi_propuesto";
+                                    required: false;
+                                    ayuda: AppData.mov_sdi_sumar
+                                        ? "Se suma al SDI cotizado de cada persona. Ej. 257.37 + 100.00 = 357.37."
+                                        : "Es el mismo dato que en Papel de trabajo.";
+
+                                    LineEdit {
+                                        height: 30px;
+                                        placeholder-text: AppData.mov_sdi_sumar ? "Ej. 100.00" : "Ej. 350.00";
+                                        text <=> AppData.mov_sdi_input;
+                                        edited(val) => {
+                                            AppLogic.limpiar_error_campo("mov_sdi_propuesto");
+                                            AppLogic.movimientos_cambiar_sdi(val);
+                                        }
+                                    }
+                                }
+
+                                FormField {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    cross-axis-self-alignment: start;
+                                    label: "Guía";
+                                    campo: "mov_guia";
+                                    required: true;
+                                    ayuda: "Dos dígitos de la subdelegación y 405, corrección espontánea";
+
+                                    LineEdit {
+                                        height: 30px;
+                                        placeholder-text: "Ej. 03405";
+                                        text <=> AppData.mov_guia_input;
+                                        edited(val) => {
+                                            AppLogic.limpiar_error_campo("mov_guia");
+                                            AppLogic.movimientos_cambiar_guia(val);
+                                        }
+                                    }
+                                }
+
+                                // Alineado arriba a la altura de los LineEdit (etiqueta + separación),
+                                // sin estirarse cuando aparece un mensaje de error en los campos.
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    vertical-stretch: 0;
+                                    alignment: start;
+                                    padding-top: 17px;
+                                    cross-axis-self-alignment: start;
 
                                     HorizontalLayout {
-                                        padding-left: 10px;
-                                        padding-right: 12px;
-                                        padding-top: 4px;
-                                        padding-bottom: 4px;
                                         spacing: 8px;
 
-                                        Text {
-                                            text: AppData.mov_ajustar ? "☑" : "☐";
-                                            font-size: 14px;
-                                            color: AppData.mov_ajustar ? #1d4ed8 : #64748b;
-                                            cross-axis-self-alignment: center;
-                                        }
-                                        Text {
-                                            text: "Cuadrar la base en el último día";
-                                            font-size: 12px;
-                                            font-weight: 700;
-                                            color: #1e293b;
-                                            cross-axis-self-alignment: center;
-                                        }
-                                    }
+                                        Rectangle {
+                                            height: 33px;
+                                            border-radius: 6px;
+                                            background: AppData.mov_ajustar ? #eff6ff : #ffffff;
+                                            border-width: 1px;
+                                            border-color: AppData.mov_ajustar ? #93c5fd : #cbd5e1;
 
-                                    TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { AppLogic.movimientos_toggle_ajustar(); }
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 12px;
+                                                padding-top: 4px;
+                                                padding-bottom: 4px;
+                                                spacing: 8px;
+
+                                                Text {
+                                                    text: AppData.mov_ajustar ? "☑" : "☐";
+                                                    font-size: 14px;
+                                                    color: AppData.mov_ajustar ? #1d4ed8 : #64748b;
+                                                    cross-axis-self-alignment: center;
+                                                }
+                                                Text {
+                                                    text: "Cuadrar la base en el último día";
+                                                    font-size: 12px;
+                                                    font-weight: 700;
+                                                    color: #1e293b;
+                                                    cross-axis-self-alignment: center;
+                                                }
+                                            }
+
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { AppLogic.movimientos_toggle_ajustar(); }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            height: 33px;
+                                            border-radius: 6px;
+                                            background: btn_sal_per.has-hover ? #dbeafe : #eff6ff;
+                                            border-width: 1px;
+                                            border-color: #93c5fd;
+
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 12px;
+                                                alignment: center;
+                                                Text {
+                                                    text: "Salario por persona…";
+                                                    font-size: 12px;
+                                                    font-weight: 700;
+                                                    color: #1d4ed8;
+                                                    cross-axis-self-alignment: center;
+                                                }
+                                            }
+
+                                            btn_sal_per := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { AppLogic.movimientos_personas_abrir(); }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -932,6 +1013,543 @@ export component MovimientosModal inherits ModalOverlay {
                     btn_mov_save := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { AppLogic.movimientos_guardar_archivos(); }
+                    }
+                }
+            }
+        }
+
+        // Panel interno para fijar o sumar el SDI a varias personas a la vez
+        if AppData.mov_personas_abierto : panel_per := Rectangle {
+            // Con poca altura (laptop de 1366×768 al 125 %) se quitan los textos de apoyo para dejar sitio a la tabla.
+            property <bool> compacto: self.height < 480px;
+            width: 100%;
+            height: 100%;
+            background: #0f172a66;
+            z: 20;
+
+            TouchArea { }
+
+            Rectangle {
+                width: Math.min(860px, parent.width - 32px);
+                height: Math.min(620px, parent.height - (panel_per.compacto ? 8px : 32px));
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #cbd5e1;
+                drop-shadow-color: #0f172a33;
+                drop-shadow-blur: 20px;
+
+                VerticalLayout {
+                    padding: panel_per.compacto ? 10px : 18px;
+                    spacing: panel_per.compacto ? 6px : 10px;
+
+                    // Encabezado
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+
+                            Text {
+                                text: "Salario por persona";
+                                font-size: 15.5px;
+                                font-weight: 800;
+                                color: #0f172a;
+                                wrap: word-wrap;
+                            }
+                            if !panel_per.compacto : Text {
+                                text: "Marca a quién le cambias el salario, elige cómo y presiona Aplicar. Puedes repetirlo con otras personas y otra cantidad.";
+                                font-size: 11.5px;
+                                color: #64748b;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: close_per.has-hover ? #fee2e2 : #f8fafc;
+                            border-width: 1px;
+                            border-color: #e2e8f0;
+
+                            Text {
+                                text: "✕";
+                                font-size: 13px;
+                                font-weight: 800;
+                                color: #b91c1c;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            close_per := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.movimientos_personas_cerrar(); }
+                            }
+                        }
+                    }
+
+                    if AppData.mov_personas_aviso != "" && !panel_per.compacto : Rectangle {
+                        background: #f0fdf4;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: #86efac;
+                        HorizontalLayout {
+                            padding: 8px;
+                            Text {
+                                text: AppData.mov_personas_aviso;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: #166534;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                            }
+                        }
+                    }
+
+                    if AppData.form_error_general != "" : Rectangle {
+                        background: #fef2f2;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: #fecaca;
+                        HorizontalLayout {
+                            padding: 8px;
+                            Text {
+                                text: AppData.form_error_general;
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: #991b1b;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                            }
+                        }
+                    }
+
+                    // Buscador y botones de marcado masivo (actúan sobre las filas visibles con el filtro)
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            height: 32px;
+                            placeholder-text: "Buscar por nombre o NSS…";
+                            text <=> AppData.mov_personas_filtro;
+                            edited(val) => { AppLogic.movimientos_personas_filtrar(val); }
+                        }
+
+                        Rectangle {
+                            height: 32px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: btn_marcar_todas.has-hover ? #dbeafe : #eff6ff;
+                            border-width: 1px;
+                            border-color: #93c5fd;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: center;
+                                Text {
+                                    text: "Marcar todas";
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: #1d4ed8;
+                                    cross-axis-self-alignment: center;
+                                }
+                            }
+                            btn_marcar_todas := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.movimientos_personas_marcar_todas(true); }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 32px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 6px;
+                            background: btn_quitar_marcas.has-hover ? #f1f5f9 : #f8fafc;
+                            border-width: 1px;
+                            border-color: #cbd5e1;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: center;
+                                Text {
+                                    text: "Quitar marcas";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: #475569;
+                                    cross-axis-self-alignment: center;
+                                }
+                            }
+                            btn_quitar_marcas := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppLogic.movimientos_personas_marcar_todas(false); }
+                            }
+                        }
+                    }
+
+                    // Tabla con encabezado fijo y ScrollView propio
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: #ffffff;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #cbd5e1;
+                        clip: true;
+
+                        VerticalLayout {
+                            spacing: 0px;
+
+                            // Encabezado
+                            Rectangle {
+                                background: #0f172a;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 22px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        width: 36px;
+                                        text: "";
+                                        horizontal-alignment: center;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 3;
+                                        preferred-width: 0px;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        Text {
+                                            text: "Persona";
+                                            font-size: 10.5px;
+                                            font-weight: 700;
+                                            color: #ffffff;
+                                            horizontal-alignment: left;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    Text {
+                                        width: 104px;
+                                        text: "NSS";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: left;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    Text {
+                                        width: 132px;
+                                        text: "SDI cotizado";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: right;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    Text {
+                                        width: 140px;
+                                        text: "Propuesta";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: left;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                    Text {
+                                        width: 132px;
+                                        text: "SDI que resulta";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: right;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                }
+                            }
+
+                            ScrollView {
+                                content-width: self.width;
+                                vertical-stretch: 1;
+
+                                VerticalLayout {
+                                    alignment: start;
+                                    spacing: 0px;
+
+                                    if AppData.mov_personas.length == 0 : Rectangle {
+                                        min-height: 64px;
+                                        HorizontalLayout {
+                                            padding: 14px;
+                                            alignment: center;
+                                            Text {
+                                                text: AppData.mov_personas_total == 0
+                                                    ? "No hay personas con días en la obra."
+                                                    : "Ninguna persona coincide con el filtro actual.";
+                                                font-size: 12px;
+                                                color: #64748b;
+                                                horizontal-alignment: center;
+                                                wrap: word-wrap;
+                                                cross-axis-self-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    for per[idx] in AppData.mov_personas : Rectangle {
+                                        background: per.marcada
+                                            ? (ta_per.has-hover ? #dbeafe : #eff6ff)
+                                            : (ta_per.has-hover
+                                                ? #f1f5f9
+                                                : (Math.mod(idx, 2) == 0 ? #ffffff : #f8fafc));
+                                        border-width: 1px;
+                                        border-color: #e2e8f0;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 22px;
+                                            padding-top: 7px;
+                                            padding-bottom: 7px;
+                                            spacing: 8px;
+
+                                            Text {
+                                                width: 36px;
+                                                text: per.marcada ? "☑" : "☐";
+                                                font-size: 15px;
+                                                color: per.marcada ? #1d4ed8 : #64748b;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                                cross-axis-self-alignment: center;
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 3;
+                                                preferred-width: 0px;
+                                                min-width: 0px;
+                                                alignment: center;
+                                                Text {
+                                                    text: per.persona;
+                                                    font-size: 11.5px;
+                                                    font-weight: 600;
+                                                    color: #0f172a;
+                                                    horizontal-alignment: left;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                            Text {
+                                                width: 104px;
+                                                text: per.nss;
+                                                font-size: 11px;
+                                                font-family: "Noto Sans Mono";
+                                                color: #334155;
+                                                horizontal-alignment: left;
+                                                cross-axis-self-alignment: center;
+                                            }
+                                            Text {
+                                                width: 132px;
+                                                text: per.sdi_cotizado;
+                                                font-size: 11px;
+                                                color: #334155;
+                                                horizontal-alignment: right;
+                                                wrap: word-wrap;
+                                                cross-axis-self-alignment: center;
+                                            }
+                                            VerticalLayout {
+                                                width: 140px;
+                                                alignment: center;
+                                                Text {
+                                                    text: per.propuesta;
+                                                    font-size: 11px;
+                                                    font-weight: per.propia ? 700 : 500;
+                                                    color: per.propia ? #1e3a8a : #64748b;
+                                                    horizontal-alignment: left;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                            Text {
+                                                width: 132px;
+                                                text: per.sdi_resultante;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                color: #0f172a;
+                                                horizontal-alignment: right;
+                                                wrap: word-wrap;
+                                                cross-axis-self-alignment: center;
+                                            }
+                                        }
+
+                                        ta_per := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { AppLogic.movimientos_personas_marcar(per.nss); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Selección de modo y cantidad a aplicar
+                    Rectangle {
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #e2e8f0;
+
+                        HorizontalLayout {
+                            padding: panel_per.compacto ? 6px : 10px;
+                            spacing: 12px;
+                            cross-axis-alignment: start;
+
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                spacing: 4px;
+                                alignment: start;
+
+                                Text {
+                                    text: "Qué hacer con las marcadas";
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    color: #1e293b;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    SelectorModoSdi {
+                                        opciones: ["Fijar el SDI", "Sumar al SDI", "Usar el general"];
+                                        elegido: AppData.mov_personas_modo;
+                                        elegir(idx) => {
+                                            AppLogic.limpiar_error_campo("mov_personas_monto");
+                                            AppData.mov_personas_modo = idx;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if AppData.mov_personas_modo != 2 : FormField {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                cross-axis-self-alignment: start;
+                                label: AppData.mov_personas_modo == 1
+                                    ? "Cantidad que se suma al SDI"
+                                    : "Salario diario integrado fijo";
+                                campo: "mov_personas_monto";
+                                required: true;
+                                ayuda: panel_per.compacto ? "" : AppData.mov_personas_modo == 1
+                                    ? "Se suma al SDI cotizado de cada persona marcada."
+                                    : "El SDI de cada persona marcada queda en este valor.";
+
+                                LineEdit {
+                                    height: 30px;
+                                    placeholder-text: AppData.mov_personas_modo == 1 ? "Ej. 100.00" : "Ej. 350.00";
+                                    text <=> AppData.mov_personas_monto;
+                                    edited(val) => {
+                                        AppLogic.limpiar_error_campo("mov_personas_monto");
+                                        AppData.mov_personas_monto = val;
+                                    }
+                                }
+                            }
+
+                            if AppData.mov_personas_modo == 2 : VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                padding-top: 18px;
+                                alignment: start;
+                                Text {
+                                    text: "Se quitará la propuesta propia de las personas marcadas y volverán a usar el salario general.";
+                                    font-size: 11px;
+                                    color: #64748b;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // Pie
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 10px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: panel_per.compacto && AppData.mov_personas_aviso != "" ? AppData.mov_personas_aviso
+                                : AppData.mov_personas_marcadas == 1
+                                ? "1 marcada de " + AppData.mov_personas_total
+                                : AppData.mov_personas_marcadas + " marcadas de " + AppData.mov_personas_total;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: panel_per.compacto && AppData.mov_personas_aviso != "" ? #166534 : #64748b;
+                            cross-axis-self-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Rectangle {
+                                height: 34px;
+                                cross-axis-self-alignment: center;
+                                border-radius: 6px;
+                                background: btn_per_can.has-hover ? #f1f5f9 : #f8fafc;
+                                border-width: 1px;
+                                border-color: #cbd5e1;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    alignment: center;
+                                    Text {
+                                        text: "Cerrar";
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: #475569;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                }
+                                btn_per_can := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { AppLogic.movimientos_personas_cerrar(); }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 34px;
+                                cross-axis-self-alignment: center;
+                                border-radius: 6px;
+                                background: AppData.mov_personas_marcadas == 0
+                                    ? (btn_per_ok.has-hover ? #64748b : #94a3b8)
+                                    : (btn_per_ok.has-hover ? #1d4ed8 : #2563eb);
+
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    alignment: center;
+                                    Text {
+                                        text: AppData.mov_personas_marcadas == 1
+                                            ? "Aplicar a 1 persona"
+                                            : "Aplicar a " + AppData.mov_personas_marcadas + " personas";
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        cross-axis-self-alignment: center;
+                                    }
+                                }
+                                btn_per_ok := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { AppLogic.movimientos_personas_aplicar(); }
+                                }
+                            }
+                        }
                     }
                 }
             }

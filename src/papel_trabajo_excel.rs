@@ -25,6 +25,7 @@ use crate::db::entregables::{formatear_periodo, normalizar_delegacion};
 use crate::db::prorrateo::{decimal_desde_f64, dias_efectivos, factor_prorrateo};
 use crate::db::reporte_liquidaciones::ReporteFinalHeaderMeta;
 use crate::papel_trabajo::{LineaLiquidacion, PapelTrabajo, RAMA_GPS, TASA_GUARDERIAS};
+use crate::propuesta_sdi::PropuestaSdi;
 
 pub(crate) const FORMATO_MONEDA: &str = "_-\"$\"* #,##0.00_-;-\"$\"* #,##0.00_-;_-\"$\"* \"-\"??_-;_-@_-";
 const FORMATO_NUMERO: &str = "#,##0.00";
@@ -1070,7 +1071,11 @@ fn escribir_hoja_nominas(
         .set_border(FormatBorder::Thin)
         .set_border_color(Color::RGB(0x1E3A8A));
 
-    ws.write_string_with_format(11, 11, "SDI PROPUESTO:", &input_lbl)
+    let etiqueta_m12 = match p.propuesta_general {
+        PropuestaSdi::Aumento(_) => "AUMENTO AL SDI:",
+        PropuestaSdi::Ninguna | PropuestaSdi::Fijo(_) => "SDI PROPUESTO:",
+    };
+    ws.write_string_with_format(11, 11, etiqueta_m12, &input_lbl)
         .map_err(|e| e.to_string())?;
     ws.write_number_with_format(11, 12, p.sdi_propuesto, &input_curr)
         .map_err(|e| e.to_string())?;
@@ -1179,13 +1184,30 @@ fn escribir_hoja_nominas(
         ws.write_number_with_format(fila, 11, n.otras, &curr_r)
             .map_err(|e| e.to_string())?;
 
-        // Si el renglón tiene un SDI distinto del general se escribe con formato de captura; si no, apunta a $M$12.
         let sdi_renglon = n.sdi_propuesto;
-        if (sdi_renglon - p.sdi_propuesto).abs() > 1e-6 {
-            ws.write_number_with_format(fila, 12, sdi_renglon, &input_curr)
-                .map_err(|e| e.to_string())?;
+        if n.propuesta == p.propuesta_general {
+            let formula_m = match p.propuesta_general {
+                PropuestaSdi::Aumento(_) => format!("IF(H{r1}>0,H{r1}+$M$12,0)"),
+                PropuestaSdi::Ninguna | PropuestaSdi::Fijo(_) => "$M$12".to_string(),
+            };
+            escribir_formula_num(ws, fila, 12, formula_m, sdi_renglon, &curr_r)?;
         } else {
-            escribir_formula_num(ws, fila, 12, "$M$12", p.sdi_propuesto, &curr_r)?;
+            match n.propuesta {
+                PropuestaSdi::Aumento(a) => {
+                    escribir_formula_num(
+                        ws,
+                        fila,
+                        12,
+                        format!("IF(H{r1}>0,H{r1}+{a},0)"),
+                        sdi_renglon,
+                        &curr_r,
+                    )?;
+                }
+                PropuestaSdi::Fijo(_) | PropuestaSdi::Ninguna => {
+                    ws.write_number_with_format(fila, 12, sdi_renglon, &input_curr)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
         }
         let dif = if sdi_renglon > 0.0 && n.sdi > 0.0 {
             sdi_renglon - n.sdi
@@ -2575,6 +2597,7 @@ mod tests {
             salario_diario: 280.0,
             sdi: 300.0,
             sdi_propuesto: 330.0,
+            propuesta: PropuestaSdi::Fijo(Decimal::from(330)),
             dias_pagados: 30.0,
             dias_obra: 30.0,
             sueldo: 7200.0,
@@ -2591,6 +2614,7 @@ mod tests {
             salario_diario: 280.0,
             sdi: 300.0,
             sdi_propuesto: 330.0,
+            propuesta: PropuestaSdi::Fijo(Decimal::from(330)),
             dias_pagados: 31.0,
             dias_obra: 15.0,
             sueldo: 4200.0,
@@ -2612,6 +2636,7 @@ mod tests {
             liquidaciones: vec![l1, l2, l3],
             nominas: vec![n1, n2],
             sdi_propuesto,
+            propuesta_general: PropuestaSdi::Fijo(Decimal::from(330)),
             factor_integracion: factor,
             dias_cedula: 75,
             dias_nomina: 45.0,
@@ -2963,7 +2988,7 @@ mod tests {
             &nominas,
             &encabezados,
             &montos,
-            0.0,
+            PropuestaSdi::Ninguna,
             &HashMap::new(),
             FACTOR_INTEGRACION_MINIMO,
         );
@@ -3008,5 +3033,62 @@ mod tests {
         cerca(total_o, 1200.0);
         cerca(total_r, 1200.0);
         cerca(dato_f64(&r_val, 49, 8), papel.base_omitida);
+    }
+
+    #[test]
+    fn nominas_excel_con_aumento_general_y_propuestas_propias() {
+        let (meta, periodo, mut papel) = papel_inventado();
+        let aum_100 = PropuestaSdi::Aumento(Decimal::new(10000, 2));
+        let aum_50 = PropuestaSdi::Aumento(Decimal::new(5000, 2));
+        let fijo_400 = PropuestaSdi::Fijo(Decimal::new(40000, 2));
+
+        papel.propuesta_general = aum_100;
+        papel.sdi_propuesto = 100.0;
+        papel.nominas[0].sdi = 257.37;
+        papel.nominas[0].sdi_propuesto = 357.37;
+        papel.nominas[0].propuesta = aum_100;
+        papel.nominas[1].sdi = 280.0;
+        papel.nominas[1].sdi_propuesto = 330.0;
+        papel.nominas[1].propuesta = aum_50;
+        papel.nominas.push(LineaNomina {
+            archivo: "recibo_demo_3.xml".to_string(),
+            inicio: Some(fecha(2025, 7, 1)),
+            fin: Some(fecha(2025, 7, 10)),
+            pago: Some(fecha(2025, 7, 10)),
+            nombre: "TRABAJADOR PRUEBA TRES".to_string(),
+            nss: "03456789012".to_string(),
+            salario_diario: 280.0,
+            sdi: 290.0,
+            sdi_propuesto: 400.0,
+            propuesta: fijo_400,
+            dias_pagados: 10.0,
+            dias_obra: 10.0,
+            sueldo: 2800.0,
+            septimo_dia: 0.0,
+            otras: 0.0,
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let ruta = dir.path().join("nominas_aumento.xlsx");
+        exportar(&ruta, &meta, Some(periodo), &papel).expect("La exportación debe completarse");
+
+        let mut wb: Xlsx<_> = open_workbook(&ruta).expect("Debe abrirse con calamine");
+        let nom_val = wb.worksheet_range("NOMINAS").unwrap();
+        let nom_frm = wb.worksheet_formula("NOMINAS").unwrap();
+
+        assert_eq!(dato_str(&nom_val, 12, 11), "AUMENTO AL SDI:");
+        cerca(dato_f64(&nom_val, 12, 12), 100.0);
+
+        // Fila 14: misma propuesta general Aumento(100)
+        assert_eq!(formula_str(&nom_frm, 14, 12), "IF(H14>0,H14+$M$12,0)");
+        cerca(dato_f64(&nom_val, 14, 12), 357.37);
+
+        // Fila 15: propia Aumento(50.00)
+        assert_eq!(formula_str(&nom_frm, 15, 12), "IF(H15>0,H15+50.00,0)");
+        cerca(dato_f64(&nom_val, 15, 12), 330.0);
+
+        // Fila 16: propia Fijo(400.00) como número editable (sin fórmula)
+        assert_eq!(formula_str(&nom_frm, 16, 12), "");
+        cerca(dato_f64(&nom_val, 16, 12), 400.0);
     }
 }

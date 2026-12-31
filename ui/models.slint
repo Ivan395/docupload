@@ -105,6 +105,17 @@ export struct MovimientoSinPersona {
     detalle: string,
 }
 
+// Persona en el panel «Salario por persona» del modal «Movimientos ASC/DESC».
+export struct MovimientoPersonaSdi {
+    nss: string,
+    persona: string,
+    sdi_cotizado: string,
+    propuesta: string,
+    sdi_resultante: string,
+    marcada: bool,
+    propia: bool,
+}
+
 // Fila del modal «Documentos» (de la revisión o del cliente).
 // Renglón de la lista de control del expediente (o encabezado de etapa si `encabezado`).
 export struct ItemControlUi {
@@ -1953,6 +1964,7 @@ export global AppData {
     in-out property <bool> papel_trabajo_mostrar: false;
     in-out property <string> papel_trabajo_subtitulo: "";
     in-out property <string> papel_trabajo_sdi_input: "";
+    in-out property <bool> papel_trabajo_sdi_sumar: false;
     in-out property <string> papel_trabajo_factor_input: "1.04931507";
     in-out property <string> papel_trabajo_dias_cedula_str: "0";
     in-out property <string> papel_trabajo_dias_nomina_str: "0";
@@ -2129,6 +2141,7 @@ export global AppData {
     in-out property <bool> mov_mostrar: false;
     in-out property <string> mov_subtitulo: "";
     in-out property <string> mov_sdi_input: "";
+    in-out property <bool> mov_sdi_sumar: false;
     in-out property <string> mov_guia_input: "";
     in-out property <bool> mov_ajustar: true;
     in-out property <string> mov_base_objetivo_str: "$0.00";
@@ -2147,6 +2160,15 @@ export global AppData {
     in-out property <string> mov_editar_materno: "";
     in-out property <string> mov_editar_nombres: "";
     in-out property <string> mov_editar_sdi_propio: "";
+    in-out property <bool> mov_editar_sumar: false;
+    in-out property <bool> mov_personas_abierto: false;
+    in-out property <[MovimientoPersonaSdi]> mov_personas: [];
+    in-out property <string> mov_personas_filtro: "";
+    in-out property <int> mov_personas_total: 0;
+    in-out property <int> mov_personas_marcadas: 0;
+    in-out property <int> mov_personas_modo: 0; // 0 fijar, 1 sumar, 2 usar el general
+    in-out property <string> mov_personas_monto: "";
+    in-out property <string> mov_personas_aviso: "";
     in-out property <bool> mov_confirmar_guardar: false;
     in-out property <string> mov_confirmar_mensaje: "";
     in-out property <bool> mov_tiene_membrete: false;
@@ -2724,6 +2746,7 @@ callback recargar_cedulas_view();
     callback papel_trabajo_abrir();
     callback papel_trabajo_cerrar();
     callback papel_trabajo_cambiar_sdi(string);
+    callback papel_trabajo_cambiar_modo_sdi(bool);
     callback papel_trabajo_cambiar_factor(string);
     callback papel_trabajo_exportar();
 
@@ -2790,12 +2813,19 @@ callback recargar_cedulas_view();
     callback movimientos_abrir();
     callback movimientos_cerrar();
     callback movimientos_cambiar_sdi(string);
+    callback movimientos_cambiar_modo_sdi(bool);
     callback movimientos_cambiar_guia(string);
     callback movimientos_toggle_ajustar();
     callback movimientos_toggle_incluir(string);
     callback movimientos_editar_abrir(string);
     callback movimientos_editar_cerrar();
     callback movimientos_editar_guardar();
+    callback movimientos_personas_abrir();
+    callback movimientos_personas_cerrar();
+    callback movimientos_personas_filtrar(string);
+    callback movimientos_personas_marcar(string);
+    callback movimientos_personas_marcar_todas(bool);
+    callback movimientos_personas_aplicar();
     callback movimientos_guardar_archivos();
     callback movimientos_exportar_escrito();
     callback movimientos_exportar_saiia();

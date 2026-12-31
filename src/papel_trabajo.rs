@@ -17,6 +17,7 @@ use crate::db::nominas_reporte::{clave_concepto, mes_reconocido, month_name_es, 
 use crate::db::prorrateo::{decimal_desde_f64, factor_prorrateo};
 use crate::db::reporte_liquidaciones::ReporteLiquidacionRowDb;
 use crate::integracion;
+use crate::propuesta_sdi::{self, PropuestaSdi};
 
 /// Factor de integración con prestaciones mínimas de ley en el primer año:
 /// 1 + (15 días de aguinaldo + 12 de vacaciones × 25 % de prima) ÷ 365.
@@ -64,6 +65,8 @@ pub struct LineaNomina {
     pub sdi: f64,
     /// Salario diario integrado propuesto usado en este renglón (0 si ninguno).
     pub sdi_propuesto: f64,
+    /// Propuesta de SDI aplicable a esta persona (propia o general).
+    pub propuesta: PropuestaSdi,
     pub dias_pagados: f64,
     pub dias_obra: f64,
     pub sueldo: f64,
@@ -105,6 +108,7 @@ pub struct PapelTrabajo {
     pub liquidaciones: Vec<LineaLiquidacion>,
     pub nominas: Vec<LineaNomina>,
     pub sdi_propuesto: f64,
+    pub propuesta_general: PropuestaSdi,
     pub factor_integracion: f64,
     pub dias_cedula: i32,
     pub dias_nomina: f64,
@@ -244,17 +248,6 @@ fn factor_de(l: &ReporteLiquidacionRowDb) -> Decimal {
     factor_prorrateo(true, i32::from(l.dias_cedula), i32::from(l.dias_obra), l.lic, l.inc, l.aus)
 }
 
-/// Devuelve el SDI propuesto aplicable al NSS: el propio si existe y es > 0; si no, el general.
-fn sdi_propuesto_de(nss: &str, general: f64, por_persona: &HashMap<String, f64>) -> f64 {
-    let propio = por_persona.get(nss.trim()).copied().or_else(|| {
-        let digitos: String = nss.chars().filter(|c| c.is_ascii_digit()).collect();
-        (digitos.len() == 11)
-            .then_some(digitos)
-            .and_then(|d| por_persona.get(&d).copied())
-    });
-    propio.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(general)
-}
-
 #[derive(Default)]
 struct PersonaHAcum {
     nss: String,
@@ -270,11 +263,20 @@ pub fn calcular(
     nominas: &[NominaReporteRowDb],
     encabezados: &[String],
     montos: &HashMap<Uuid, Vec<f64>>,
-    sdi_propuesto: f64,
-    sdi_por_persona: &HashMap<String, f64>,
+    sdi_propuesto: PropuestaSdi,
+    sdi_por_persona: &HashMap<String, PropuestaSdi>,
     factor_integracion: f64,
 ) -> PapelTrabajo {
-    let mut p = PapelTrabajo { sdi_propuesto, factor_integracion, ..Default::default() };
+    let monto_general = match sdi_propuesto {
+        PropuestaSdi::Ninguna => 0.0,
+        PropuestaSdi::Fijo(v) | PropuestaSdi::Aumento(v) => v.to_f64().unwrap_or(0.0),
+    };
+    let mut p = PapelTrabajo {
+        sdi_propuesto: monto_general,
+        propuesta_general: sdi_propuesto,
+        factor_integracion,
+        ..Default::default()
+    };
 
     let mut gps = Decimal::ZERO;
     let mut sdi_mes: BTreeMap<(Uuid, i32, u32), f64> = BTreeMap::new();
@@ -475,7 +477,8 @@ pub fn calcular(
                 None => 0.0,
             },
         };
-        let sdi_renglon = sdi_propuesto_de(&n.nss, sdi_propuesto, sdi_por_persona);
+        let propuesta = propuesta_sdi::de_persona(&n.nss, sdi_propuesto, sdi_por_persona);
+        let sdi_renglon = propuesta.para_f64(sdi);
         let sdi_renglon = if sdi_renglon > 0.0 { sdi_renglon } else { 0.0 };
         p.dias_nomina += dias_obra;
         p.nomina_obra += sueldo + septimo_dia;
@@ -493,6 +496,7 @@ pub fn calcular(
             salario_diario,
             sdi,
             sdi_propuesto: sdi_renglon,
+            propuesta,
             dias_pagados: n.num_dias_pagados,
             dias_obra,
             sueldo,
@@ -876,7 +880,7 @@ mod tests {
         gps: fn(i16) -> f64,
         primera_semana: NaiveDate,
         semanas: i64,
-        sdi_propuesto: f64,
+        sdi_propuesto: PropuestaSdi,
     }
 
     fn resolver(c: Caso) -> PapelTrabajo {
@@ -968,7 +972,7 @@ mod tests {
             gps: |d| if d == 31 { 102.48 } else { 99.17 },
             primera_semana: f(2026, 4, 13),
             semanas: 22,
-            sdi_propuesto: 350.0,
+            sdi_propuesto: PropuestaSdi::Fijo(Decimal::from(350)),
         });
         assert_eq!((p.dias_cedula, p.dias_nomina), (300, 300.0));
         cerca(p.base_pagada, 99_172.60);
@@ -1027,7 +1031,7 @@ mod tests {
             gps,
             primera_semana: f(2025, 5, 26),
             semanas: 26,
-            sdi_propuesto: 330.0,
+            sdi_propuesto: PropuestaSdi::Fijo(Decimal::from(330)),
         });
         assert_eq!((p.dias_cedula, p.dias_nomina), (321, 321.0));
         cerca(p.base_pagada, 93_906.00);
@@ -1047,7 +1051,7 @@ mod tests {
             gps,
             primera_semana: f(2025, 11, 3),
             semanas: 3,
-            sdi_propuesto: 330.0,
+            sdi_propuesto: PropuestaSdi::Fijo(Decimal::from(330)),
         });
         assert_eq!((p.dias_cedula, p.dias_nomina), (19, 19.0));
         cerca(p.nomina_obra, 5_297.20);
@@ -1067,7 +1071,7 @@ mod tests {
             gps: |_| 87.76,
             primera_semana: f(2025, 11, 3),
             semanas: 1,
-            sdi_propuesto: 0.0,
+            sdi_propuesto: PropuestaSdi::Ninguna,
         });
         assert_eq!(p.dias_nomina, 7.0);
         assert!(p.avisos().iter().any(|a| a.contains("7 días") && a.contains("15")));
@@ -1166,23 +1170,192 @@ mod tests {
         aplicar_calendario(&mut nominas, &cal, Some(rev));
 
         // Con SDI general en 0 y solo e1 con SDI propio 340.0
-        let propios = HashMap::from([(nss1.to_string(), 340.0)]);
-        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, 0.0, &propios, FACTOR_INTEGRACION_MINIMO);
+        let propios = HashMap::from([(nss1.to_string(), PropuestaSdi::Fijo(Decimal::from(340)))]);
+        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, PropuestaSdi::Ninguna, &propios, FACTOR_INTEGRACION_MINIMO);
         assert_eq!(p.sdi_propuesto, 0.0);
+        assert_eq!(p.propuesta_general, PropuestaSdi::Ninguna);
         cerca(p.diferencia_salario, 10.0 * (340.0 - 300.0));
         let l1 = p.nominas.iter().find(|n| n.nss == nss1).unwrap();
         let l2 = p.nominas.iter().find(|n| n.nss == nss2).unwrap();
         assert_eq!(l1.sdi_propuesto, 340.0);
+        assert_eq!(l1.propuesta, PropuestaSdi::Fijo(Decimal::from(340)));
         assert_eq!(l2.sdi_propuesto, 0.0);
+        assert_eq!(l2.propuesta, PropuestaSdi::Ninguna);
 
         // Con SDI general 320.0, e1 usa 340.0 y e2 usa 320.0
-        let p2 = calcular(&liquidaciones, &nominas, &encabezados, &montos, 320.0, &propios, FACTOR_INTEGRACION_MINIMO);
+        let general = PropuestaSdi::Fijo(Decimal::from(320));
+        let p2 = calcular(&liquidaciones, &nominas, &encabezados, &montos, general, &propios, FACTOR_INTEGRACION_MINIMO);
         assert_eq!(p2.sdi_propuesto, 320.0);
+        assert_eq!(p2.propuesta_general, general);
         cerca(p2.diferencia_salario, 10.0 * (340.0 - 300.0) + 10.0 * (320.0 - 300.0));
         let l1 = p2.nominas.iter().find(|n| n.nss == nss1).unwrap();
         let l2 = p2.nominas.iter().find(|n| n.nss == nss2).unwrap();
         assert_eq!(l1.sdi_propuesto, 340.0);
         assert_eq!(l2.sdi_propuesto, 320.0);
+    }
+
+    #[test]
+    fn aumento_general_y_propuestas_propias_por_persona_y_mes() {
+        let obra = Uuid::from_u128(915);
+        let (e1, e2) = (Uuid::from_u128(111), Uuid::from_u128(112));
+        let (nss1, nss2) = ("02000000001", "02000000002");
+
+        let liquidaciones = vec![
+            ReporteLiquidacionRowDb {
+                id_empleado: e1,
+                nss: nss1.into(),
+                nombre_trabajador: "SOLIS DEMO UNO".into(),
+                id_registro_obra: Some(obra),
+                anio_periodo: 2026,
+                mes_periodo_int: 6,
+                dias_cedula: 30,
+                dias_obra: 10,
+                sdi: 257.37,
+                gps_orig: 77.21,
+                ..Default::default()
+            },
+            ReporteLiquidacionRowDb {
+                id_empleado: e1,
+                nss: nss1.into(),
+                nombre_trabajador: "SOLIS DEMO UNO".into(),
+                id_registro_obra: Some(obra),
+                anio_periodo: 2026,
+                mes_periodo_int: 7,
+                dias_cedula: 31,
+                dias_obra: 12,
+                sdi: 280.00,
+                gps_orig: 86.80,
+                ..Default::default()
+            },
+            ReporteLiquidacionRowDb {
+                id_empleado: e2,
+                nss: nss2.into(),
+                nombre_trabajador: "VERA DEMO DOS".into(),
+                id_registro_obra: Some(obra),
+                anio_periodo: 2026,
+                mes_periodo_int: 6,
+                dias_cedula: 30,
+                dias_obra: 8,
+                sdi: 310.00,
+                gps_orig: 93.00,
+                ..Default::default()
+            },
+            ReporteLiquidacionRowDb {
+                id_empleado: e2,
+                nss: nss2.into(),
+                nombre_trabajador: "VERA DEMO DOS".into(),
+                id_registro_obra: Some(obra),
+                anio_periodo: 2026,
+                mes_periodo_int: 7,
+                dias_cedula: 31,
+                dias_obra: 10,
+                sdi: 330.00,
+                gps_orig: 102.30,
+                ..Default::default()
+            },
+        ];
+
+        let encabezados = vec!["Sueldo".to_string()];
+        let (r1, r2, r3, r4) = (
+            Uuid::from_u128(211),
+            Uuid::from_u128(212),
+            Uuid::from_u128(213),
+            Uuid::from_u128(214),
+        );
+        let montos = HashMap::from([
+            (r1, vec![2400.0]),
+            (r2, vec![3000.0]),
+            (r3, vec![2200.0]),
+            (r4, vec![2900.0]),
+        ]);
+        let nominas = vec![
+            NominaReporteRowDb {
+                id_nomina: r1,
+                id_empleado: e1,
+                nss: nss1.into(),
+                nombre_trabajador: "SOLIS DEMO UNO".into(),
+                anio_periodo: 2026,
+                mes_periodo: "JUNIO".into(),
+                fecha_inicial_pago: Some(f(2026, 6, 1)),
+                fecha_final_pago: Some(f(2026, 6, 10)),
+                num_dias_pagados: 10.0,
+                dias_obra: Some(10.0),
+                ..Default::default()
+            },
+            NominaReporteRowDb {
+                id_nomina: r2,
+                id_empleado: e1,
+                nss: nss1.into(),
+                nombre_trabajador: "SOLIS DEMO UNO".into(),
+                anio_periodo: 2026,
+                mes_periodo: "JULIO".into(),
+                fecha_inicial_pago: Some(f(2026, 7, 1)),
+                fecha_final_pago: Some(f(2026, 7, 12)),
+                num_dias_pagados: 12.0,
+                dias_obra: Some(12.0),
+                ..Default::default()
+            },
+            NominaReporteRowDb {
+                id_nomina: r3,
+                id_empleado: e2,
+                nss: nss2.into(),
+                nombre_trabajador: "VERA DEMO DOS".into(),
+                anio_periodo: 2026,
+                mes_periodo: "JUNIO".into(),
+                fecha_inicial_pago: Some(f(2026, 6, 1)),
+                fecha_final_pago: Some(f(2026, 6, 8)),
+                num_dias_pagados: 8.0,
+                dias_obra: Some(8.0),
+                ..Default::default()
+            },
+            NominaReporteRowDb {
+                id_nomina: r4,
+                id_empleado: e2,
+                nss: nss2.into(),
+                nombre_trabajador: "VERA DEMO DOS".into(),
+                anio_periodo: 2026,
+                mes_periodo: "JULIO".into(),
+                fecha_inicial_pago: Some(f(2026, 7, 1)),
+                fecha_final_pago: Some(f(2026, 7, 10)),
+                num_dias_pagados: 10.0,
+                dias_obra: Some(10.0),
+                ..Default::default()
+            },
+        ];
+
+        // General Aumento(100): diferencia_salario = 100 × (10 + 12 + 8 + 10) = 4,000.00
+        let aum_100 = PropuestaSdi::Aumento(Decimal::new(10000, 2));
+        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, aum_100, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
+        assert_eq!(p.propuesta_general, aum_100);
+        cerca(p.sdi_propuesto, 100.0);
+        cerca(p.diferencia_salario, 4_000.0);
+        let e1_jun = p.nominas.iter().find(|n| n.nss == nss1 && n.inicio == Some(f(2026, 6, 1))).unwrap();
+        let e1_jul = p.nominas.iter().find(|n| n.nss == nss1 && n.inicio == Some(f(2026, 7, 1))).unwrap();
+        let e2_jun = p.nominas.iter().find(|n| n.nss == nss2 && n.inicio == Some(f(2026, 6, 1))).unwrap();
+        let e2_jul = p.nominas.iter().find(|n| n.nss == nss2 && n.inicio == Some(f(2026, 7, 1))).unwrap();
+        cerca(e1_jun.sdi_propuesto, 357.37);
+        cerca(e1_jul.sdi_propuesto, 380.00);
+        cerca(e2_jun.sdi_propuesto, 410.00);
+        cerca(e2_jul.sdi_propuesto, 430.00);
+        assert!(p.nominas.iter().all(|n| n.propuesta == aum_100));
+
+        // Una persona con Fijo(400) propio y otra con Aumento(50) propio
+        let fijo_400 = PropuestaSdi::Fijo(Decimal::new(40000, 2));
+        let aum_50 = PropuestaSdi::Aumento(Decimal::new(5000, 2));
+        let propios = HashMap::from([
+            (nss1.to_string(), fijo_400),
+            (nss2.to_string(), aum_50),
+        ]);
+        let p2 = calcular(&liquidaciones, &nominas, &encabezados, &montos, aum_100, &propios, FACTOR_INTEGRACION_MINIMO);
+        let dif_esperada =
+            10.0 * (400.0 - 257.37) + 12.0 * (400.0 - 280.0) + 18.0 * 50.0;
+        cerca(p2.diferencia_salario, dif_esperada);
+        let l1_jun = p2.nominas.iter().find(|n| n.nss == nss1 && n.inicio == Some(f(2026, 6, 1))).unwrap();
+        let l2_jul = p2.nominas.iter().find(|n| n.nss == nss2 && n.inicio == Some(f(2026, 7, 1))).unwrap();
+        assert_eq!(l1_jun.propuesta, fijo_400);
+        cerca(l1_jun.sdi_propuesto, 400.0);
+        assert_eq!(l2_jul.propuesta, aum_50);
+        cerca(l2_jul.sdi_propuesto, 380.0);
     }
 
     #[test]
@@ -1334,7 +1507,7 @@ mod tests {
             },
         ];
 
-        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, 0.0, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
+        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, PropuestaSdi::Ninguna, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
         // Solo sueldo + séptimo día en nómina sin percepciones: misma base omitida.
         let sin_extras = HashMap::from([
             (n1, vec![3000.0, 500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
@@ -1342,7 +1515,7 @@ mod tests {
             (n3, vec![3000.0, 500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
             (n_fuera, vec![2000.0, 300.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         ]);
-        let p_sin = calcular(&liquidaciones, &nominas, &encabezados, &sin_extras, 0.0, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
+        let p_sin = calcular(&liquidaciones, &nominas, &encabezados, &sin_extras, PropuestaSdi::Ninguna, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
         cerca(p.base_omitida, p_sin.base_omitida);
 
         // Prima de vacaciones no entra en percepciones_no_integradas, pero sí sigue en otras_percepciones.
@@ -1403,7 +1576,7 @@ mod tests {
             ..Default::default()
         }];
 
-        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, 0.0, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
+        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, PropuestaSdi::Ninguna, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
         // otras_percepciones conserva el importe completo del recibo.
         cerca(p.otras_percepciones, 700.0);
         // percepciones_no_integradas se prorratea 3/7 -> 300.00.
@@ -1450,7 +1623,7 @@ mod tests {
                 dias_obra: Some(30.0),
                 ..Default::default()
             }];
-            calcular(&liquidaciones, &nominas, &encabezados, &montos, 0.0, &HashMap::new(), FACTOR_INTEGRACION_MINIMO)
+            calcular(&liquidaciones, &nominas, &encabezados, &montos, PropuestaSdi::Ninguna, &HashMap::new(), FACTOR_INTEGRACION_MINIMO)
         };
 
         // 1 concepto sin renglón -> 44
@@ -1535,7 +1708,7 @@ mod tests {
             dias_obra: Some(10.0),
             ..Default::default()
         }];
-        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, 0.0, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
+        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, PropuestaSdi::Ninguna, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
         let avisos = p.avisos();
         assert!(avisos.iter().any(|a| a.contains("Despensa") && a.contains("40 % de la UMA") && a.contains("sí integra")), "{avisos:?}");
         assert!(avisos.iter().any(|a| a.contains("Premio de asistencia") && a.contains("10 % del SBC") && a.contains("sí integra")), "{avisos:?}");
@@ -1554,7 +1727,7 @@ mod tests {
         nom_2027[0].mes_periodo = "FEBRERO".into();
         nom_2027[0].fecha_inicial_pago = Some(f(2027, 2, 1));
         nom_2027[0].fecha_final_pago = Some(f(2027, 2, 10));
-        let p_2027 = calcular(&liq_2027, &nom_2027, &encabezados, &montos, 0.0, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
+        let p_2027 = calcular(&liq_2027, &nom_2027, &encabezados, &montos, PropuestaSdi::Ninguna, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
         assert!(p_2027.avisos().iter().any(|a| a.contains("Falta la UMA diaria para 2027")));
         assert!(!p_2027.avisos().iter().any(|a| a.contains("40 % de la UMA")));
     }
@@ -1667,7 +1840,7 @@ mod tests {
             },
         ];
 
-        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, 0.0, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
+        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, PropuestaSdi::Ninguna, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
         let de = |nss: &str| p.percepciones_no_integradas.iter().find(|x| x.nss == nss).unwrap();
         assert_eq!((de("08000000001").anio, de("08000000001").mes), (2026, 4));
         assert_eq!((de("08000000002").anio, de("08000000002").mes), (2025, 12));
@@ -1721,7 +1894,7 @@ mod tests {
             });
         }
 
-        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, 350.0, &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
+        let p = calcular(&liquidaciones, &nominas, &encabezados, &montos, PropuestaSdi::Fijo(Decimal::from(350)), &HashMap::new(), FACTOR_INTEGRACION_MINIMO);
         assert_eq!(p.sdi_supuesto.get(&(2026, 4)).unwrap().len(), 7);
         // El cálculo usa el último SDI conocido (325.0).
         assert!(p.nominas.iter().all(|n| (n.sdi - 325.0).abs() < 1e-9));
