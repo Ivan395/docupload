@@ -22,11 +22,16 @@ pub const EXTENSIONES_CARGABLES: &[&str] = &["xml", "zip", "rar"];
 /// Extensiones que el flujo de cédulas efectivamente carga y procesa.
 pub const EXTENSIONES_CEDULAS: &[&str] = &["pdf", "zip", "rar"];
 
+/// Extensiones que el flujo de diferencias (CORP-02) efectivamente carga y procesa.
+pub const EXTENSIONES_DIFERENCIAS: &[&str] = &["pdf"];
+
 /// Extensiones que se cargan para cada flujo.
 fn extensiones_de(tipo: TipoCarpeta) -> &'static [&'static str] {
     match tipo {
         TipoCarpeta::Nominas => EXTENSIONES_CARGABLES,
         TipoCarpeta::Cedulas => EXTENSIONES_CEDULAS,
+        TipoCarpeta::Diferencias => EXTENSIONES_DIFERENCIAS,
+        TipoCarpeta::Destino => &[],
     }
 }
 
@@ -35,6 +40,8 @@ fn texto_contando(tipo: TipoCarpeta) -> &'static str {
     match tipo {
         TipoCarpeta::Nominas => "Contando archivos XML, ZIP y RAR en esta carpeta y sus subcarpetas...",
         TipoCarpeta::Cedulas => "Contando archivos PDF, ZIP y RAR en esta carpeta y sus subcarpetas...",
+        TipoCarpeta::Diferencias => "Contando archivos PDF en esta carpeta y sus subcarpetas...",
+        TipoCarpeta::Destino => "",
     }
 }
 
@@ -105,6 +112,11 @@ impl ConteoCarpeta {
                 "{} PDF, {} ZIP/RAR en esta carpeta y sus subcarpetas",
                 self.pdf, self.comprimidos
             ),
+            TipoCarpeta::Diferencias => format!(
+                "{} PDF en esta carpeta y sus subcarpetas",
+                self.pdf
+            ),
+            TipoCarpeta::Destino => return String::new(),
         };
         if self.directorios_sin_acceso > 0 {
             format!(
@@ -120,6 +132,8 @@ impl ConteoCarpeta {
         let nombres = match self.tipo {
             TipoCarpeta::Nominas => "XML, ZIP ni RAR",
             TipoCarpeta::Cedulas => "PDF, ZIP ni RAR",
+            TipoCarpeta::Diferencias => "PDF",
+            TipoCarpeta::Destino => return String::new(),
         };
         if self.total_cargables() > 0 {
             String::new()
@@ -227,6 +241,11 @@ pub fn listar_carpeta_tipo(dir: &Path, tipo: TipoCarpeta) -> Result<Vec<EntradaL
             continue;
         }
 
+        // En modo destino solo se muestran subcarpetas; los archivos se omiten.
+        if tipo == TipoCarpeta::Destino {
+            continue;
+        }
+
         let es_archivo = if ft.is_file() {
             true
         } else if ft.is_symlink() {
@@ -314,6 +333,82 @@ pub fn escanear_y_contar_carpeta_tipo(dir: &Path, tipo: TipoCarpeta) -> (Resulta
     let escaneo = escanear_archivos_por_extension(dir, extensiones_de(tipo));
     let conteo = contar_desde_escaneo_tipo(&escaneo, tipo);
     (escaneo, conteo)
+}
+
+/// Valida el nombre de una nueva subcarpeta antes de crearla en disco.
+/// Función pura compartida entre la interfaz y las pruebas unitarias.
+pub fn validar_nombre_carpeta(nombre: &str) -> Result<String, String> {
+    let limpio = nombre.trim();
+    if limpio.is_empty() {
+        return Err("Escribe un nombre para la carpeta.".to_string());
+    }
+    if limpio == "." || limpio == ".." {
+        return Err("El nombre de la carpeta no puede ser «.» ni «..».".to_string());
+    }
+    if limpio.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            )
+    }) {
+        return Err(
+            "El nombre no puede contener \\ / : * ? \" < > | ni caracteres de control.".to_string(),
+        );
+    }
+    if limpio.ends_with('.') || limpio.ends_with(' ') {
+        return Err("El nombre no puede terminar en punto ni en espacio.".to_string());
+    }
+    let base = limpio
+        .split('.')
+        .next()
+        .unwrap_or(limpio)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let es_reservado = matches!(
+        base.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if es_reservado {
+        return Err(format!("«{}» es un nombre reservado en Windows.", limpio));
+    }
+    Ok(limpio.to_string())
+}
+
+/// Valida `nombre`, crea la subcarpeta dentro de `base` con `fs::create_dir` y devuelve su ruta.
+pub fn crear_subcarpeta(base: &Path, nombre: &str) -> Result<PathBuf, String> {
+    let limpio = validar_nombre_carpeta(nombre)?;
+    let base_limpia = strip_windows_verbatim_prefix(base);
+    let destino = base_limpia.join(&limpio);
+    fs::create_dir(&destino).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("Ya existe un archivo o carpeta llamado «{}».", limpio)
+        } else {
+            format!("No se pudo crear la carpeta «{}»: {}", limpio, e)
+        }
+    })?;
+    Ok(destino)
 }
 
 /// Normaliza y valida una ruta escrita o pegada por el usuario (elimina comillas de
@@ -463,8 +558,8 @@ pub fn construir_accesos_rapidos(
 }
 
 /// Accesos rápidos reales del sistema actual.
-fn accesos_rapidos_sistema() -> Vec<AccesoRapido> {
-    let ultima = crate::file_dialog::ultima_carpeta_recordada();
+fn accesos_rapidos_sistema(tipo: TipoCarpeta) -> Vec<AccesoRapido> {
+    let ultima = crate::file_dialog::ultima_carpeta_por_tipo(tipo);
     let descargas = crate::file_dialog::downloads_dir();
     let escritorio = crate::file_dialog::desktop_dir();
     let documentos = crate::paths::documents_dir();
@@ -545,10 +640,22 @@ fn navegar_a_carpeta(win: &MainWindow, dir: PathBuf) {
 
     let d = win.global::<AppData>();
     d.set_explorador_error("".into());
+    d.set_explorador_creando_carpeta(false);
+    d.set_explorador_nueva_carpeta_nombre("".into());
     d.set_explorador_ruta_actual(ruta_txt.as_str().into());
     d.set_explorador_ruta_input(ruta_txt.as_str().into());
     d.set_explorador_puede_subir(dir_limpia.parent().is_some());
     d.set_explorador_entradas(ModelRc::new(VecModel::from(entradas_slint)));
+
+    // En modo destino no se escanean archivos ni se lanza el hilo de conteo.
+    if tipo == TipoCarpeta::Destino {
+        d.set_explorador_contando(false);
+        d.set_explorador_total_cargables(0);
+        d.set_explorador_resumen(format!("Se guardará en: {}", ruta_txt).into());
+        d.set_explorador_motivo_deshabilitado("".into());
+        return;
+    }
+
     d.set_explorador_contando(true);
     d.set_explorador_total_cargables(0);
     d.set_explorador_resumen(texto_contando(tipo).into());
@@ -567,7 +674,8 @@ fn navegar_a_carpeta(win: &MainWindow, dir: PathBuf) {
 
         if conteo.total_cargables() == 0 {
             log::info!(
-                "Explorador de carpetas: sin XML/ZIP/RAR en '{}' ({} subcarpeta(s) sin acceso)",
+                "Explorador de carpetas ({:?}): sin archivos cargables en '{}' ({} subcarpeta(s) sin acceso)",
+                tipo,
                 ruta_hilo.display(),
                 conteo.directorios_sin_acceso
             );
@@ -612,7 +720,7 @@ pub fn abrir_explorador_carpeta(
     al_confirmar: impl FnOnce(&MainWindow, PathBuf, ResultadoEscaneo) + Send + 'static,
     al_cancelar: impl FnOnce(&MainWindow, Option<PathBuf>) + Send + 'static,
 ) {
-    let accesos = accesos_rapidos_sistema();
+    let accesos = accesos_rapidos_sistema(tipo);
     let inicio = crate::file_dialog::directorio_inicial_por_tipo(tipo)
         .or_else(crate::file_dialog::home_dir)
         .or_else(|| accesos.first().map(|a| a.ruta.clone()))
@@ -631,6 +739,9 @@ pub fn abrir_explorador_carpeta(
     let accesos_slint: Vec<EntradaCarpeta> = accesos.iter().map(AccesoRapido::a_slint).collect();
     let d = win.global::<AppData>();
     d.set_explorador_titulo(titulo.into());
+    d.set_explorador_modo_destino(tipo == TipoCarpeta::Destino);
+    d.set_explorador_creando_carpeta(false);
+    d.set_explorador_nueva_carpeta_nombre("".into());
     d.set_explorador_ayuda(
         match tipo {
             TipoCarpeta::Nominas => {
@@ -639,6 +750,10 @@ pub fn abrir_explorador_carpeta(
             TipoCarpeta::Cedulas => {
                 "Navega hasta la carpeta con tus cédulas. Se cargarán todos los PDF, ZIP y RAR de la carpeta actual y sus subcarpetas."
             }
+            TipoCarpeta::Diferencias => {
+                "Navega hasta la carpeta con los resúmenes de diferencias. Se leerán todos los PDF de la carpeta actual y sus subcarpetas."
+            }
+            TipoCarpeta::Destino => "Navega hasta la carpeta donde quieres guardar.",
         }
         .into(),
     );
@@ -729,13 +844,43 @@ pub fn wire_callbacks(main_window: &MainWindow) {
         win.global::<AppData>().set_show_explorador_carpeta(false);
 
         let Some(ruta) = ruta_opt else { return };
-        let escaneo = escaneo_cache
-            .unwrap_or_else(|| escanear_archivos_por_extension(&ruta, extensiones_de(tipo)));
-        if !escaneo.archivos.is_empty() {
+        let escaneo = if tipo == TipoCarpeta::Destino {
             crate::file_dialog::recordar_carpeta_por_tipo(tipo, &ruta);
-        }
+            ResultadoEscaneo::default()
+        } else {
+            let esc = escaneo_cache
+                .unwrap_or_else(|| escanear_archivos_por_extension(&ruta, extensiones_de(tipo)));
+            if !esc.archivos.is_empty() {
+                crate::file_dialog::recordar_carpeta_por_tipo(tipo, &ruta);
+            }
+            esc
+        };
         if let Some(cb) = cb_opt {
             cb(&win, ruta, escaneo);
+        }
+    });
+
+    // Crear nueva subcarpeta y navegar a ella (solo modo destino)
+    let w = main_window.as_weak();
+    app_logic.on_explorador_crear_carpeta(move |nombre| {
+        let Some(win) = w.upgrade() else { return };
+        let base_opt = ESTADO.lock().ok().and_then(|st| {
+            if st.abierto && st.tipo == TipoCarpeta::Destino {
+                st.ruta_actual.clone()
+            } else {
+                None
+            }
+        });
+        let Some(base) = base_opt else {
+            win.global::<AppData>()
+                .set_explorador_error("Primero navega a una carpeta existente.".into());
+            return;
+        };
+        match crear_subcarpeta(&base, nombre.as_str()) {
+            Ok(nueva) => navegar_a_carpeta(&win, nueva),
+            Err(msg) => {
+                win.global::<AppData>().set_explorador_error(msg.into());
+            }
         }
     });
 
@@ -987,5 +1132,95 @@ mod tests {
         assert_eq!(unidades, vec![PathBuf::from(r"C:\"), PathBuf::from(r"D:\")]);
         assert_eq!(etiqueta_unidad(Path::new(r"c:\")), "Disco C:");
         assert_eq!(etiqueta_unidad(Path::new(r"D:\")), "Disco D:");
+    }
+
+    #[test]
+    fn validar_nombre_carpeta_rechaza_invalidos_y_reservados_windows() {
+        assert_eq!(
+            validar_nombre_carpeta("  Entregables 2026  ").as_deref(),
+            Ok("Entregables 2026")
+        );
+        assert_eq!(validar_nombre_carpeta("lpt0").as_deref(), Ok("lpt0"));
+        assert_eq!(validar_nombre_carpeta("com10").as_deref(), Ok("com10"));
+        assert_eq!(validar_nombre_carpeta("console").as_deref(), Ok("console"));
+
+        for invalido in [
+            "",
+            "   ",
+            ".",
+            "..",
+            r"a\b",
+            "a/b",
+            "a:b",
+            "a*b",
+            "a?b",
+            "a\"b",
+            "a<b",
+            "a>b",
+            "a|b",
+            "con\nsalto",
+            "carpeta.",
+            "carpeta. ",
+            "CON",
+            "con",
+            "PRN.txt",
+            "Aux.bak",
+            "nul",
+            "COM1",
+            "com9.zip",
+            "LPT1",
+            "lpt9.pdf",
+        ] {
+            assert!(
+                validar_nombre_carpeta(invalido).is_err(),
+                "debió rechazarse: {invalido:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modo_destino_lista_solo_carpetas_y_crea_subcarpeta_para_navegar() {
+        let tmp = carpeta_mixta();
+        let entradas = listar_carpeta_tipo(tmp.path(), TipoCarpeta::Destino).expect("listado");
+        let nombres: Vec<&str> = entradas.iter().map(|e| e.nombre.as_str()).collect();
+        assert_eq!(nombres, vec!["sub"]);
+        assert!(entradas[0].es_carpeta);
+
+        let nueva = crear_subcarpeta(tmp.path(), "  Respaldo_Pruebas  ").expect("crear");
+        assert_eq!(nueva, tmp.path().join("Respaldo_Pruebas"));
+        assert!(nueva.is_dir());
+
+        let dentro = listar_carpeta_tipo(&nueva, TipoCarpeta::Destino).expect("navegar");
+        assert!(dentro.is_empty());
+
+        // Duplicada o reservada -> error sin alterar el disco
+        assert!(crear_subcarpeta(tmp.path(), "Respaldo_Pruebas").is_err());
+        assert!(crear_subcarpeta(tmp.path(), "CON").is_err());
+
+        let vacio_destino = ConteoCarpeta { tipo: TipoCarpeta::Destino, ..Default::default() };
+        assert!(vacio_destino.texto_resumen().is_empty());
+        assert!(vacio_destino.motivo_deshabilitado().is_empty());
+    }
+
+    #[test]
+    fn diferencias_cuenta_y_lista_solo_pdf() {
+        let tmp = carpeta_mixta();
+        let (escaneo, conteo) = escanear_y_contar_carpeta_tipo(tmp.path(), TipoCarpeta::Diferencias);
+        assert_eq!(escaneo.archivos.len(), 2);
+        assert_eq!(conteo.pdf, 2);
+        assert_eq!(conteo.comprimidos, 0);
+        assert_eq!(conteo.xml, 0);
+        assert_eq!(conteo.total_cargables(), 2);
+        assert_eq!(conteo.texto_resumen(), "2 PDF en esta carpeta y sus subcarpetas");
+        assert!(conteo.motivo_deshabilitado().is_empty());
+
+        let entradas = listar_carpeta_tipo(tmp.path(), TipoCarpeta::Diferencias).expect("listado");
+        let nombres: Vec<&str> = entradas.iter().map(|e| e.nombre.as_str()).collect();
+        assert_eq!(nombres, vec!["sub", "cedula_marzo.pdf"]);
+        assert!(entradas[1].cargable);
+
+        let vacio = ConteoCarpeta { tipo: TipoCarpeta::Diferencias, ..Default::default() };
+        assert_eq!(vacio.texto_resumen(), "0 PDF en esta carpeta y sus subcarpetas");
+        assert_eq!(vacio.motivo_deshabilitado(), "No hay archivos PDF en esta carpeta ni en sus subcarpetas.");
     }
 }

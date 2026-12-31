@@ -1633,13 +1633,13 @@ pub fn build_cedulas_audit_from_businesses(
                 nombre_trabajador: nombre_val,
                 dias: dias_final,
                 sdi: sdi_val,
-                sdi_str: format!("${:.2}", sdi_val),
+                sdi_str: crate::nominas_view_logic::fmt_money(sdi_val),
                 cuota_patronal: pat_final,
-                cuota_patronal_str: format!("${:.2}", pat_final),
+                cuota_patronal_str: crate::nominas_view_logic::fmt_money(pat_final),
                 cuota_obrera: obr_final,
-                cuota_obrera_str: format!("${:.2}", obr_final),
+                cuota_obrera_str: crate::nominas_view_logic::fmt_money(obr_final),
                 total: tot_val,
-                total_str: format!("${:.2}", tot_val),
+                total_str: crate::nominas_view_logic::fmt_money(tot_val),
                 anio: anio_num,
                 mes_num: valid_m as i32,
             };
@@ -1701,11 +1701,11 @@ pub fn build_cedulas_audit_from_businesses(
                 trabajadores_count: val.workers_set.len() as i32,
                 total_dias: val.total_dias,
                 cuota_patronal: val.patronal,
-                cuota_patronal_str: format!("${:.2}", val.patronal),
+                cuota_patronal_str: crate::nominas_view_logic::fmt_money(val.patronal),
                 cuota_obrera: val.obrera,
-                cuota_obrera_str: format!("${:.2}", val.obrera),
+                cuota_obrera_str: crate::nominas_view_logic::fmt_money(val.obrera),
                 total_liquidacion: val.total,
-                total_liquidacion_str: format!("${:.2}", val.total),
+                total_liquidacion_str: crate::nominas_view_logic::fmt_money(val.total),
             });
         }
     }
@@ -1802,11 +1802,11 @@ pub fn build_cedulas_audit_from_businesses(
         periodo_sub_str: format!("Meses con cédula: {}", meses_con_cedula.len()),
         mensuales_count: meses_con_cedula.len(),
 
-        sbc_promedio_str: format!("${:.2} MXN / día", avg_sbc),
+        sbc_promedio_str: format!("{} MXN / día", crate::nominas_view_logic::fmt_money(avg_sbc)),
         // Solo datos calculados de los documentos cargados; sin validaciones fijas.
         sbc_sub_str: String::new(),
-        sbc_min_str: format!("Mínimo: ${:.2}", min_sbc),
-        sbc_max_str: format!("Máximo: ${:.2}", max_sbc),
+        sbc_min_str: format!("Mínimo: {}", crate::nominas_view_logic::fmt_money(min_sbc)),
+        sbc_max_str: format!("Máximo: {}", crate::nominas_view_logic::fmt_money(max_sbc)),
 
         ramas_rt_str: prima_rt_str,
         ramas_sub_str: String::new(),

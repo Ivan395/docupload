@@ -234,6 +234,9 @@ fn update_nominas_ui(ui: &MainWindow, entries: &[SelectedFileEntry]) {
 }
 
 thread_local! {
+    /// Lista de archivos de la carga de nóminas, visible desde el callback del explorador de
+    /// carpetas (que se ejecuta en el hilo de la interfaz pero debe ser `Send`).
+    static LISTA_NOMINAS_CARGA: RefCell<Option<Rc<RefCell<Vec<SelectedFileEntry>>>>> = const { RefCell::new(None) };
     /// Lista de archivos de la carga de cédulas, visible desde el callback del explorador de
     /// carpetas (que se ejecuta en el hilo de la interfaz pero debe ser `Send`).
     static LISTA_CEDULAS_CARGA: RefCell<Option<Rc<RefCell<Vec<SelectedFileEntry>>>>> = const { RefCell::new(None) };
@@ -1008,7 +1011,7 @@ fn load_empleados_ui(ui: &MainWindow, pool: &DbPool, client_id: &str) {
         })
         .map(|emp| {
             let sbc_str = if emp.sbc_diario > 0.0 {
-                format!("${:.2}", emp.sbc_diario)
+                crate::nominas_view_logic::fmt_money(emp.sbc_diario)
             } else {
                 "$0.00".to_string()
             };
@@ -2491,8 +2494,8 @@ fn handle_cedulas_upload_and_inspect(
             Err(_) => crate::temporales::dir(),
         };
 
-        let items = match crate::archives::collect_prepared_upload_items(&paths, "pdf", &temp_dir) {
-            Ok(it) => it,
+        let (items, comprimidos_omitidos) = match crate::archives::collect_prepared_upload_items_con_omitidos(&paths, "pdf", &temp_dir) {
+            Ok(res) => (res.items, res.skipped_archives),
             Err(e) => {
                 log::error!("Error preparando archivos para subida: {}", e);
                 let _ = slint::invoke_from_event_loop(move || {
@@ -2547,7 +2550,7 @@ fn handle_cedulas_upload_and_inspect(
         let id_rp_dedupe: Option<Uuid> = Uuid::parse_str(&rp_id).ok();
         let mut conn_dedupe = pool_clone.as_ref().and_then(|p| p.get().ok());
         let mut hashes_lote: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut omitidos: Vec<String> = Vec::new();
+        let mut omitidos: Vec<String> = comprimidos_omitidos;
         let mut pendientes: Vec<ArchivoPendienteCedula> = Vec::new();
         let mut staged_local_paths: Vec<PathBuf> = Vec::new();
         let mut overwrite_months: Vec<(String, String)> = Vec::new();
@@ -4905,19 +4908,21 @@ fn main() -> Result<(), slint::PlatformError> {
             crate::app_logger::log_ui_event(
                 "Carga Nóminas",
                 "Sección Carpetas",
-                "Abrir Diálogo Seleccionar Carpeta",
-                "Mostrando selector de carpetas para búsqueda recursiva",
+                "Abrir Explorador Carpeta Nóminas",
+                "Mostrando explorador de carpetas propio para búsqueda recursiva (XML, ZIP, RAR)",
             );
-            match crate::file_dialog::pick_folder(
-                "Seleccionar Carpeta con Nóminas (Búsqueda Recursiva XML, ZIP, RAR)",
-            ) {
-                crate::file_dialog::DialogResult::Seleccionado(folder_path) => {
-                    let escaneo = crate::file_dialog::escanear_archivos_por_extension(
-                        &folder_path,
-                        &["xml", "zip", "rar"],
-                    );
+            // El explorador exige callbacks Send; la lista de la vista vive en el hilo de la interfaz,
+            // así que se entrega por un registro local a ese hilo (el callback corre en él).
+            LISTA_NOMINAS_CARGA.with(|c| *c.borrow_mut() = Some(nominas_list_clone.clone()));
+            let Some(ui) = ui_weak.upgrade() else { return; };
+            crate::explorador_carpeta::abrir_explorador_carpeta(
+                &ui,
+                "Seleccionar Carpeta con Nóminas (XML, ZIP o RAR)",
+                crate::file_dialog::TipoCarpeta::Nominas,
+                move |ui, folder_path, escaneo| {
+                    let Some(lista_rc) = LISTA_NOMINAS_CARGA.with(|c| c.borrow().clone()) else { return; };
 
-                    let mut list = nominas_list_clone.borrow_mut();
+                    let mut list = lista_rc.borrow_mut();
                     let initial_len = list.len();
                     // Deduplicación O(1) por ruta (antes era O(n²) con 'any' sobre la lista)
                     let mut existentes: std::collections::HashSet<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
@@ -4938,31 +4943,23 @@ fn main() -> Result<(), slint::PlatformError> {
                             escaneo.directorios_sin_acceso
                         ),
                     );
-                    if let Some(ui) = ui_weak.upgrade() {
-                        update_nominas_ui(&ui, &list);
-                        if added > 0 {
-                            show_toast_message(&ui, &format!("Se agregaron {} archivos de nómina encontrados recursivamente.", added));
-                        } else if escaneo.directorios_sin_acceso > 0 {
-                            show_toast_message(
-                                &ui,
-                                &format!(
-                                    "No se encontraron nóminas (XML, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s).",
-                                    escaneo.directorios_sin_acceso
-                                ),
-                            );
-                        } else {
-                            show_toast_message(&ui, "No se encontraron archivos de nómina (XML, ZIP o RAR) en la carpeta.");
-                        }
+                    update_nominas_ui(ui, &list);
+                    if added > 0 {
+                        show_toast_message(ui, &format!("Se agregaron {} archivos de nómina encontrados recursivamente.", added));
+                    } else if escaneo.directorios_sin_acceso > 0 {
+                        show_toast_message(
+                            ui,
+                            &format!(
+                                "No se encontraron nóminas (XML, ZIP o RAR) y no se pudo acceder a {} carpeta(s) restringida(s).",
+                                escaneo.directorios_sin_acceso
+                            ),
+                        );
+                    } else {
+                        show_toast_message(ui, "No se encontraron archivos de nómina (XML, ZIP o RAR) en la carpeta.");
                     }
-                }
-                crate::file_dialog::DialogResult::Cancelado => {}
-                crate::file_dialog::DialogResult::Error(msg) => {
-                    log::warn!("Error al seleccionar carpeta de nóminas: {}", msg);
-                    if let Some(ui) = ui_weak.upgrade() {
-                        show_toast_message(&ui, &msg);
-                    }
-                }
-            }
+                },
+                |_ui, _ruta| {},
+            );
         });
     }
 
@@ -8332,7 +8329,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 app_data.set_emp_edit_nss(emp.nss.clone().into());
                                 app_data.set_emp_edit_esta_activo(emp.esta_activo);
                                 let sbc_str = if emp.sbc_diario > 0.0 {
-                                    format!("${:.2}", emp.sbc_diario)
+                                    crate::nominas_view_logic::fmt_money(emp.sbc_diario)
                                 } else {
                                     "$0.00".to_string()
                                 };

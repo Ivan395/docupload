@@ -490,8 +490,7 @@ fn fmt_fecha(d: NaiveDate) -> String {
 }
 
 fn fmt_monto(d: Decimal) -> String {
-    let r = d.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
-    format!("${r:.2}")
+    crate::mano_obra::formatear_pesos(d)
 }
 
 fn normalizar_encabezado(s: &str) -> String {

@@ -86,7 +86,7 @@ fn fila_ui(previa: &FilaPrevia) -> ObraLoteFilaUi {
         inicio: SharedString::from(fmt(previa.fila.fecha_inicio)),
         fin: SharedString::from(fmt(previa.fila.fecha_fin)),
         monto: SharedString::from(
-            previa.fila.monto.map(|m| format!("{:.2}", m)).unwrap_or_else(|| "—".to_string()),
+            previa.fila.monto.map(crate::nominas_view_logic::fmt_money).unwrap_or_else(|| "—".to_string()),
         ),
         estado: SharedString::from(etiqueta_estado(previa.estado)),
         es_error: previa.estado == EstadoFila::Error,

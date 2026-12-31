@@ -20,6 +20,7 @@ pub use crate::db::corp02_datos::NombrePartido;
 use crate::db::prorrateo::decimal_desde_f64;
 use crate::db::reporte_liquidaciones::{MovementKind, ReporteLiquidacionRowDb};
 use crate::db::topes::movimientos_de;
+use crate::mano_obra::formatear_pesos as pesos;
 use crate::papel_trabajo::PapelTrabajo;
 use crate::sua_export::{clean_ascii_sua, parse_mexican_name, sanitize_nss, sanitize_rp};
 
@@ -387,7 +388,8 @@ pub fn calcular(
                 .collect();
             if menores_o_iguales.len() == cotizados_meses.len() {
                 avisos.push(format!(
-                    "{nom}: el SDI propuesto ({sdi_prop:.2}) es menor o igual al cotizado en todos sus meses; no se generan movimientos."
+                    "{nom}: el SDI propuesto ({p_sdi_prop}) es menor o igual al cotizado en todos sus meses; no se generan movimientos.",
+                    p_sdi_prop = pesos(sdi_prop)
                 ));
                 continue;
             }
@@ -398,7 +400,8 @@ pub fn calcular(
                     .collect::<Vec<_>>()
                     .join(", ");
                 avisos.push(format!(
-                    "{nom}: el SDI propuesto ({sdi_prop:.2}) es menor o igual al cotizado en {lista}."
+                    "{nom}: el SDI propuesto ({p_sdi_prop}) es menor o igual al cotizado en {lista}.",
+                    p_sdi_prop = pesos(sdi_prop)
                 ));
             }
         }
@@ -587,12 +590,13 @@ pub fn calcular(
                         }
                         let detalle_nec = if dias_totales > 0 {
                             let sdi_nec = r2((suma_cot + objetivo) / Decimal::from(dias_totales));
-                            format!(" SDI necesario por persona: {sdi_nec:.2}.")
+                            format!(" SDI necesario por persona: {p_sdi_nec}.", p_sdi_nec = pesos(sdi_nec))
                         } else {
                             String::new()
                         };
                         avisos.push(format!(
-                            "{nom}: no se pudo ajustar la base (diferencia {diferencia:.2}, SDI resultante {sdi_ajustado:.2}, cotizado {cot_ultimo:.2}).{detalle_nec}"
+                            "{nom}: no se pudo ajustar la base (diferencia {p_diferencia}, SDI resultante {p_sdi_ajustado}, cotizado {p_cot_ultimo}).{detalle_nec}",
+                            p_diferencia = pesos(diferencia), p_sdi_ajustado = pesos(sdi_ajustado), p_cot_ultimo = pesos(cot_ultimo)
                         ));
                         ajuste_base_fallo = true;
                     } else {
@@ -684,8 +688,8 @@ pub fn calcular(
                         let delta = r2(sdi_final - sdi_prop_cand);
                         if delta.abs() > limite_20 {
                             avisos.push(format!(
-                                "{nom_cand}: tras el ajuste al SUA, el salario (${sdi_final:.2}) se aleja ${:.2} del propuesto (${sdi_prop_cand:.2}), rebasando el tope de 20 % (${limite_20:.2}).",
-                                delta.abs()
+                                "{nom_cand}: tras el ajuste al SUA, el salario ({}) se aleja {} del propuesto ({}), rebasando el tope de 20 % ({}).",
+                                pesos(sdi_final), pesos(delta.abs()), pesos(sdi_prop_cand), pesos(limite_20)
                             ));
                         }
                     }
@@ -698,7 +702,8 @@ pub fn calcular(
                         }
                     }
                     avisos.push(format!(
-                        "{nom_cand}: aun subiendo el ajuste hasta ${TOLERANCIA_BASE_PAGADA:.2}, el SUA no alcanza la base omitida (${objetivo:.2}). Se conserva el ajuste original."
+                        "{nom_cand}: aun subiendo el ajuste hasta {p_tolerancia_base_pagada}, el SUA no alcanza la base omitida ({p_objetivo}). Se conserva el ajuste original.",
+                        p_tolerancia_base_pagada = pesos(TOLERANCIA_BASE_PAGADA), p_objetivo = pesos(objetivo)
                     ));
                 }
             }
@@ -714,7 +719,8 @@ pub fn calcular(
                 if sdi_aj < r2(t_aj.sdi_propuesto) {
                     let nom_aj = nombre_legible(&t_aj.nombre);
                     avisos.push(format!(
-                        "El ajuste de {nom_aj} baja el salario a ${sdi_aj:.2}; revisa el movimiento antes de enviarlo."
+                        "El ajuste de {nom_aj} baja el salario a {p_sdi_aj}; revisa el movimiento antes de enviarlo.",
+                        p_sdi_aj = pesos(sdi_aj)
                     ));
                 }
             }
@@ -728,12 +734,14 @@ pub fn calcular(
     if movimientos.iter().any(|m| m.incluido) {
         if base_sua < objetivo {
             avisos.push(format!(
-                "Con estos movimientos el SUA daría una base de ${base_sua:.2}, menor que la omitida (${objetivo:.2}). Falta subir el salario de algún día."
+                "Con estos movimientos el SUA daría una base de {p_base_sua}, menor que la omitida ({p_objetivo}). Falta subir el salario de algún día.",
+                p_base_sua = pesos(base_sua), p_objetivo = pesos(objetivo)
             ));
         } else if base_sua - objetivo > TOLERANCIA_BASE_PAGADA {
             let exceso = r2(base_sua - objetivo);
             avisos.push(format!(
-                "Con estos movimientos el SUA daría una base de ${base_sua:.2}, que supera por ${exceso:.2} a la omitida (${objetivo:.2}); lo aceptable es hasta ${TOLERANCIA_BASE_PAGADA:.2}."
+                "Con estos movimientos el SUA daría una base de {p_base_sua}, que supera por {p_exceso} a la omitida ({p_objetivo}); lo aceptable es hasta {p_tolerancia_base_pagada}.",
+                p_base_sua = pesos(base_sua), p_exceso = pesos(exceso), p_objetivo = pesos(objetivo), p_tolerancia_base_pagada = pesos(TOLERANCIA_BASE_PAGADA)
             ));
         }
     }
@@ -1116,7 +1124,8 @@ pub fn avisos_de_sdi_duplicado(liquidaciones: &[ReporteLiquidacionRowDb]) -> Vec
     for ((_, anio, mes), (nombre, ultimo, prev_opt)) in sdi_por_emp_mes {
         if let Some(prev) = prev_opt {
             avisos.push(format!(
-                "{nombre} tiene más de un salario en la cédula de {mes:02}/{anio} (${prev:.2} y ${ultimo:.2}); se usó ${ultimo:.2}."
+                "{nombre} tiene más de un salario en la cédula de {mes:02}/{anio} ({p_prev} y {p_ultimo}); se usó {p_ultimo}.",
+                p_prev = pesos(prev), p_ultimo = pesos(ultimo)
             ));
         }
     }

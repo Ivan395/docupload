@@ -13,7 +13,7 @@ component AstBoton inherits Rectangle {
     property <bool> activo: root.habilitado && !AppData.asig_procesando;
 
     height: 32px;
-    min-width: 110px;
+    min-width: max(110px, etiqueta.preferred-width + 24px);
     border-radius: 6px;
     background: root.variante == 1
         ? (boton_touch.has-hover ? #1e40af : #1d4ed8)
@@ -22,7 +22,7 @@ component AstBoton inherits Rectangle {
     border-color: root.variante == 1 ? #1d4ed8 : #cbd5e1;
     opacity: root.activo ? 1 : 0.5;
 
-    Text {
+    etiqueta := Text {
         text: root.texto;
         font-size: 12px;
         font-weight: 700;

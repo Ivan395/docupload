@@ -82,7 +82,7 @@ fn formatear_patron_filtro(extensiones: &[String]) -> String {
 }
 
 /// Tiempo máximo que se espera la comprobación de la carpeta «Red» antes de abrir el selector clásico.
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const LIMITE_ESPERA_RED: Duration = Duration::from_millis(1500);
 
 /// Estado global del vigilante que comprueba si la carpeta «Red» de Windows responde.
@@ -91,18 +91,19 @@ const LIMITE_ESPERA_RED: Duration = Duration::from_millis(1500);
 enum EstadoRed {
     SinMedir,
     Midiendo { inicio: Instant },
-    Respondio,
+    Rapida,
+    Lenta,
 }
 
 /// Decisión sobre qué selector abrir según el estado de la sonda de «Red».
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecisionSelector {
-    /// La carpeta «Red» respondió: usar el selector moderno (`IFileOpenDialog`).
+    /// La carpeta «Red» respondió a tiempo: usar el selector moderno (`IFileOpenDialog`).
     Moderno,
     /// Aún no ha terminado (o no ha iniciado): esperar hasta `Duration` antes de decidir.
     Esperar(Duration),
-    /// Se agotó el plazo sin respuesta: usar el selector clásico de Windows.
+    /// La carpeta «Red» es lenta o se agotó el plazo: usar el selector clásico de Windows.
     Clasico,
 }
 
@@ -110,7 +111,8 @@ enum DecisionSelector {
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 fn decidir_selector(estado: EstadoRed, ahora: Instant, limite: Duration) -> DecisionSelector {
     match estado {
-        EstadoRed::Respondio => DecisionSelector::Moderno,
+        EstadoRed::Rapida => DecisionSelector::Moderno,
+        EstadoRed::Lenta => DecisionSelector::Clasico,
         EstadoRed::SinMedir => DecisionSelector::Esperar(limite),
         EstadoRed::Midiendo { inicio } => {
             let transcurrido = ahora.saturating_duration_since(inicio);
@@ -120,6 +122,27 @@ fn decidir_selector(estado: EstadoRed, ahora: Instant, limite: Duration) -> Deci
                 DecisionSelector::Esperar(limite - transcurrido)
             }
         }
+    }
+}
+
+/// Función pura que calcula el nuevo estado de «Red» al terminar una sonda.
+/// `Lenta` es definitivo durante la sesión: una sonda tardía o posterior nunca lo revierte.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn estado_tras_sonda(
+    actual: EstadoRed,
+    ok: bool,
+    tardo: Duration,
+    limite: Duration,
+) -> EstadoRed {
+    if actual == EstadoRed::Lenta {
+        return EstadoRed::Lenta;
+    }
+    if !ok {
+        EstadoRed::SinMedir
+    } else if tardo > limite {
+        EstadoRed::Lenta
+    } else {
+        EstadoRed::Rapida
     }
 }
 
@@ -163,9 +186,10 @@ fn unir_ruta_ofn(carpeta: &str, nombre: &str) -> PathBuf {
 /// Lee el búfer UTF-16 devuelto por `GetOpenFileNameW` / `GetSaveFileNameW`:
 /// - Una ruta completa terminada en NUL (o doble NUL) -> `vec![ruta]`.
 /// - Selección múltiple (`carpeta\0archivo1\0archivo2\0\0`) -> `vec![carpeta\archivo1, ...]`.
+/// Sin `multiple` solo vale la primera ruta: tras su NUL quedan restos del nombre sugerido.
 /// En ambos casos quita el prefijo verbatim `\\?\`.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-fn leer_buffer_ofn(buffer: &[u16]) -> Vec<PathBuf> {
+fn leer_buffer_ofn(buffer: &[u16], multiple: bool) -> Vec<PathBuf> {
     let mut partes = Vec::new();
     let mut inicio = 0usize;
     while inicio < buffer.len() {
@@ -176,6 +200,9 @@ fn leer_buffer_ofn(buffer: &[u16]) -> Vec<PathBuf> {
             break;
         }
         partes.push(String::from_utf16_lossy(&buffer[inicio..inicio + rel_fin]));
+        if !multiple {
+            break;
+        }
         inicio += rel_fin + 1;
     }
 
@@ -651,6 +678,8 @@ pub enum TipoCarpeta {
     #[default]
     Nominas,
     Cedulas,
+    Diferencias,
+    Destino,
 }
 
 impl TipoCarpeta {
@@ -658,6 +687,8 @@ impl TipoCarpeta {
         match self {
             Self::Nominas => "ultima_carpeta_nominas.txt",
             Self::Cedulas => "ultima_carpeta_cedulas.txt",
+            Self::Diferencias => "ultima_carpeta_diferencias.txt",
+            Self::Destino => "ultima_carpeta_destino.txt",
         }
     }
 }
@@ -851,31 +882,8 @@ pub fn save_file(
     res
 }
 
-/// Abre el selector nativo de carpeta.
-pub fn pick_folder(titulo: &str) -> DialogResult<PathBuf> {
-    log::info!("Abriendo selector de carpeta: '{}'", titulo);
-    let res = platform::pick_folder(titulo);
-    match &res {
-        DialogResult::Seleccionado(path) => {
-            log::info!(
-                "Selector de carpeta '{}': seleccionada '{}'",
-                titulo,
-                path.display()
-            );
-            recordar_carpeta(path);
-        }
-        DialogResult::Cancelado => {
-            log::info!("Selector de carpeta '{}': cancelado por el usuario", titulo);
-        }
-        DialogResult::Error(msg) => {
-            log::error!("Selector de carpeta '{}' falló: {}", titulo, msg);
-        }
-    }
-    res
-}
-
 /// Inicia en segundo plano la medición de la carpeta «Red» en Windows para evitar que los
-/// selectores de archivos y carpetas congelen la interfaz. No hace nada fuera de Windows.
+/// selectores de archivos congelen la interfaz. No hace nada fuera de Windows.
 pub fn preparar() {
     platform::preparar();
 }
@@ -911,23 +919,21 @@ mod platform {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows_sys::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
     use windows_sys::Win32::UI::Shell::{
-        FileOpenDialog, SHBindToObject, SHBrowseForFolderW, SHCreateItemFromParsingName,
-        SHGetDesktopFolder, SHGetKnownFolderIDList, SHGetPathFromIDListEx, SHGetPathFromIDListW,
-        SHParseDisplayName, BFFM_INITIALIZED, BFFM_SETSELECTIONW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
-        BIF_RETURNONLYFSDIRS, BROWSEINFOW, FDAP, FILEOPENDIALOGOPTIONS, FOLDERID_ComputerFolder,
+        FileOpenDialog, SHBindToObject, SHCreateItemFromParsingName, SHGetDesktopFolder,
+        SHGetKnownFolderIDList, SHParseDisplayName, FDAP, FILEOPENDIALOGOPTIONS,
         FOLDERID_NetworkFolder, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-        FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SIGDN,
+        FOS_PATHMUSTEXIST, SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SIGDN,
         SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId, SendMessageW,
+        GetForegroundWindow, GetWindowThreadProcessId,
     };
 
     use super::{
         construir_cadena_filtros_ofn, copiar_nombre_en_buffer, decidir_selector,
-        directorio_inicial, formatear_patron_filtro, leer_buffer_ofn, parece_ruta_fisica_windows,
-        primera_extension_filtro, sanear_nombre_archivo_clasico, save_file_rfd, DecisionSelector,
-        DialogResult, EstadoRed, FiltroArchivo, LIMITE_ESPERA_RED,
+        directorio_inicial, estado_tras_sonda, formatear_patron_filtro, leer_buffer_ofn,
+        parece_ruta_fisica_windows, primera_extension_filtro, sanear_nombre_archivo_clasico,
+        save_file_rfd, DecisionSelector, DialogResult, EstadoRed, FiltroArchivo, LIMITE_ESPERA_RED,
     };
     use crate::paths::strip_windows_verbatim_prefix;
 
@@ -1374,16 +1380,6 @@ mod platform {
             unsafe { (self.fd_vtbl().base.Show)(self.0.cast(), owner) }
         }
 
-        fn get_result(&self) -> Result<IShellItem, HRESULT> {
-            let mut item = MaybeUninit::<IShellItem>::uninit();
-            let hr = unsafe { (self.fd_vtbl().GetResult)(self.0.cast(), item.as_mut_ptr()) };
-            if hr >= 0 {
-                Ok(unsafe { item.assume_init() })
-            } else {
-                Err(hr)
-            }
-        }
-
         fn get_results(&self) -> Result<IShellItemArray, HRESULT> {
             let mut arr = MaybeUninit::<IShellItemArray>::uninit();
             let hr = unsafe { ((*self.0).vtbl().GetResults)(self.0.cast(), arr.as_mut_ptr()) };
@@ -1541,18 +1537,7 @@ mod platform {
         }
     }
 
-    fn fallback_rfd_folder(titulo: &str) -> DialogResult<PathBuf> {
-        let mut dlg = rfd::FileDialog::new().set_title(titulo);
-        if let Some(dir) = directorio_inicial() {
-            dlg = dlg.set_directory(dir);
-        }
-        match dlg.pick_folder() {
-            Some(path) => DialogResult::Seleccionado(strip_windows_verbatim_prefix(&path)),
-            None => DialogResult::Cancelado,
-        }
-    }
-
-    /// Flujo común a archivos y carpetas: crea el diálogo COM, aplica opciones, título, filtros
+    /// Flujo común de selección de archivos: crea el diálogo COM, aplica opciones, título, filtros
     /// y carpeta inicial, lo muestra con `owner` como ventana dueña y delega la lectura del
     /// resultado en `leer`. Si no se puede crear el diálogo COM se usa `fallback` (rfd).
     fn mostrar_dialogo<T>(
@@ -1675,28 +1660,6 @@ mod platform {
         DialogResult::Seleccionado(rutas)
     }
 
-    /// Lee la carpeta elegida de un diálogo ya mostrado.
-    fn leer_carpeta(dialog: &IFileOpenDialog) -> DialogResult<PathBuf> {
-        let item = match dialog.get_result() {
-            Ok(it) => it,
-            Err(hr) => {
-                log::error!(
-                    "IFileOpenDialog::GetResult (carpeta) falló con HRESULT=0x{:08X}",
-                    hr as u32
-                );
-                return DialogResult::Error(format!(
-                    "No se pudo leer la carpeta seleccionada (HRESULT=0x{:08X}).",
-                    hr as u32
-                ));
-            }
-        };
-
-        match item.get_filesystem_path() {
-            Ok(path) => DialogResult::Seleccionado(path),
-            Err(msg) => DialogResult::Error(msg),
-        }
-    }
-
     /// Sondea en un hilo STA la carpeta «Red» del Explorador enumerando sus elementos.
     /// Devuelve `true` si respondió (aunque esté vacía) y `false` si falló COM o la obtención.
     fn sondear_red_sta() -> bool {
@@ -1809,22 +1772,28 @@ mod platform {
     }
 
     /// Lanza el hilo nombrado que sondea «Red». Devuelve `false` si no se pudo crear el hilo.
-    fn lanzar_hilo_sonda_red() -> bool {
+    fn lanzar_hilo_sonda_red(inicio: Instant) -> bool {
         let res = std::thread::Builder::new()
             .name("vigilante-red-win32".to_string())
-            .spawn(|| {
+            .spawn(move || {
                 let ok = std::panic::catch_unwind(sondear_red_sta).unwrap_or_else(|_| {
                     log::warn!("Vigilante de «Red»: el hilo terminó con un error inesperado");
                     false
                 });
-                let nuevo_estado = if ok {
-                    EstadoRed::Respondio
-                } else {
-                    EstadoRed::SinMedir
-                };
+                let tardo = inicio.elapsed();
                 let mut guard = ESTADO_RED.lock().unwrap_or_else(|e| e.into_inner());
+                let antes = *guard;
+                let nuevo_estado = estado_tras_sonda(antes, ok, tardo, LIMITE_ESPERA_RED);
                 *guard = nuevo_estado;
                 AVISO_RED.notify_all();
+                drop(guard);
+                if antes != EstadoRed::Lenta && nuevo_estado == EstadoRed::Lenta {
+                    log::warn!(
+                        "La carpeta «Red» de Windows tardó {} ms (límite {} ms); usando el selector clásico durante esta sesión.",
+                        tardo.as_millis(),
+                        LIMITE_ESPERA_RED.as_millis()
+                    );
+                }
             });
         match res {
             Ok(_) => true,
@@ -1835,74 +1804,65 @@ mod platform {
         }
     }
 
-    /// Inicia una medición de «Red» solo si no hay ya un hilo midiendo.
+    /// Inicia una medición de «Red» solo si no hay ya un hilo midiendo ni se marcó como lenta.
     pub fn preparar() {
         let mut guard = ESTADO_RED.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(*guard, EstadoRed::Midiendo { .. }) {
+        if matches!(*guard, EstadoRed::Midiendo { .. } | EstadoRed::Lenta) {
             return;
         }
-        *guard = EstadoRed::Midiendo {
-            inicio: Instant::now(),
-        };
-        if !lanzar_hilo_sonda_red() {
+        let inicio = Instant::now();
+        *guard = EstadoRed::Midiendo { inicio };
+        if !lanzar_hilo_sonda_red(inicio) {
             *guard = EstadoRed::SinMedir;
             AVISO_RED.notify_all();
         }
     }
 
     /// Comprueba si conviene usar el selector clásico antes de abrir un diálogo.
-    /// - Si «Red» ya respondió: usa el moderno sin esperar y lanza otra medición para la próxima.
-    /// - Si sigue midiendo (o no se ha medido): espera solo lo que falte hasta 1.5 s desde el inicio.
-    /// - Si no terminó en ese plazo: registra `log::warn!` y devuelve `true` para usar el clásico.
+    /// - Si «Red» ya se marcó como `Lenta`: usa el clásico sin esperar ni lanzar más sondas.
+    /// - Si está en `SinMedir` o `Rapida`: lanza una medición nueva y la espera hasta `LIMITE_ESPERA_RED`.
+    /// - Si ya hay una medición en curso: espera solo lo que falte hasta `LIMITE_ESPERA_RED`.
+    /// - Solo abre el moderno si esa medición terminó a tiempo (dejando el estado en `Rapida`).
+    /// - Si vence el plazo sin respuesta: marca `Lenta` de forma definitiva durante la sesión.
     fn debe_usar_selector_clasico() -> bool {
         let mut guard = ESTADO_RED.lock().unwrap_or_else(|e| e.into_inner());
-        let primera = decidir_selector(*guard, Instant::now(), LIMITE_ESPERA_RED);
-        match primera {
-            DecisionSelector::Moderno => {
-                *guard = EstadoRed::Midiendo {
-                    inicio: Instant::now(),
-                };
-                if !lanzar_hilo_sonda_red() {
-                    *guard = EstadoRed::SinMedir;
-                    AVISO_RED.notify_all();
-                }
-                return false;
-            }
-            DecisionSelector::Clasico => {
+        match *guard {
+            EstadoRed::Lenta => {
                 drop(guard);
-                log::warn!(
-                    "La carpeta «Red» de Windows no respondió en {} ms; usando el selector clásico para no bloquear la interfaz.",
-                    LIMITE_ESPERA_RED.as_millis()
-                );
+                log::info!("Carpeta «Red» lenta en esta sesión; usando selector clásico.");
                 return true;
             }
-            DecisionSelector::Esperar(_) => {
-                if matches!(*guard, EstadoRed::SinMedir) {
-                    *guard = EstadoRed::Midiendo {
-                        inicio: Instant::now(),
-                    };
-                    if !lanzar_hilo_sonda_red() {
-                        *guard = EstadoRed::SinMedir;
-                        AVISO_RED.notify_all();
-                        drop(guard);
-                        log::warn!(
-                            "No se pudo iniciar el vigilante de «Red»; usando el selector clásico."
-                        );
-                        return true;
-                    }
+            EstadoRed::SinMedir | EstadoRed::Rapida => {
+                let inicio = Instant::now();
+                *guard = EstadoRed::Midiendo { inicio };
+                if !lanzar_hilo_sonda_red(inicio) {
+                    *guard = EstadoRed::SinMedir;
+                    AVISO_RED.notify_all();
+                    drop(guard);
+                    log::warn!(
+                        "No se pudo iniciar el vigilante de «Red»; usando el selector clásico."
+                    );
+                    return true;
                 }
             }
+            EstadoRed::Midiendo { .. } => {}
         }
 
         loop {
             match decidir_selector(*guard, Instant::now(), LIMITE_ESPERA_RED) {
                 DecisionSelector::Moderno => return false,
                 DecisionSelector::Clasico => {
+                    let paso_a_lenta = *guard != EstadoRed::Lenta;
+                    *guard = EstadoRed::Lenta;
                     drop(guard);
-                    log::warn!(
-                        "La carpeta «Red» de Windows no respondió en {} ms; usando el selector clásico para no bloquear la interfaz.",
-                        LIMITE_ESPERA_RED.as_millis()
-                    );
+                    if paso_a_lenta {
+                        log::warn!(
+                            "La carpeta «Red» de Windows no respondió en {} ms; usando el selector clásico durante esta sesión.",
+                            LIMITE_ESPERA_RED.as_millis()
+                        );
+                    } else {
+                        log::info!("Carpeta «Red» lenta en esta sesión; usando selector clásico.");
+                    }
                     return true;
                 }
                 DecisionSelector::Esperar(restante) => {
@@ -2008,7 +1968,7 @@ mod platform {
             return DialogResult::Error(format!("{msg_error_prefijo} (código 0x{:04X}).", err));
         }
 
-        let rutas = leer_buffer_ofn(&buffer);
+        let rutas = leer_buffer_ofn(&buffer, flags & OFN_ALLOWMULTISELECT != 0);
         if rutas.is_empty() {
             DialogResult::Cancelado
         } else {
@@ -2088,89 +2048,6 @@ mod platform {
         }
     }
 
-    /// Función de aviso de `SHBrowseForFolderW`: selecciona la carpeta inicial al abrirse.
-    unsafe extern "system" fn aviso_carpeta_clasica(
-        hwnd: HWND,
-        umsg: u32,
-        _lparam: LPARAM,
-        lpdata: LPARAM,
-    ) -> i32 {
-        if umsg == BFFM_INITIALIZED && lpdata != 0 {
-            unsafe {
-                SendMessageW(hwnd, BFFM_SETSELECTIONW, 1, lpdata);
-            }
-        }
-        0
-    }
-
-    /// Selector clásico de carpeta mediante `SHBrowseForFolderW` con raíz en «Este equipo»
-    /// para evitar tocar la carpeta «Red».
-    fn pick_folder_clasico(titulo: &str, owner: isize) -> DialogResult<PathBuf> {
-        let mut pidl_raiz_raw: *mut ITEMIDLIST = null_mut();
-        let hr_raiz = unsafe {
-            SHGetKnownFolderIDList(&FOLDERID_ComputerFolder, 0, null_mut(), &mut pidl_raiz_raw)
-        };
-        if hr_raiz < 0 || pidl_raiz_raw.is_null() {
-            log::warn!(
-                "SHGetKnownFolderIDList(FOLDERID_ComputerFolder) falló (HRESULT=0x{:08X}); usando raíz predeterminada",
-                hr_raiz as u32
-            );
-            pidl_raiz_raw = null_mut();
-        }
-        let pidl_raiz = if pidl_raiz_raw.is_null() {
-            None
-        } else {
-            Some(PidlGuard(pidl_raiz_raw))
-        };
-
-        let titulo_w = str_to_wide(titulo);
-        let dir_w =
-            directorio_inicial().map(|d| os_to_wide(strip_windows_verbatim_prefix(&d).as_os_str()));
-        let mut nombre_mostrar = [0u16; 260];
-
-        let mut bi: BROWSEINFOW = unsafe { std::mem::zeroed() };
-        bi.hwndOwner = owner as HWND;
-        bi.pidlRoot = pidl_raiz.as_ref().map_or(null_mut(), |g| g.0);
-        bi.pszDisplayName = nombre_mostrar.as_mut_ptr();
-        bi.lpszTitle = titulo_w.as_ptr();
-        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
-        bi.lpfn = Some(aviso_carpeta_clasica);
-        bi.lParam = dir_w.as_ref().map_or(0, |v| v.as_ptr() as LPARAM);
-
-        let pidl_elegido = unsafe { SHBrowseForFolderW(&bi) };
-        if pidl_elegido.is_null() {
-            return DialogResult::Cancelado;
-        }
-        let pidl_elegido = PidlGuard(pidl_elegido);
-
-        let mut ruta_buf: Vec<u16> = vec![0u16; 32_768];
-        let ok_ex = unsafe {
-            SHGetPathFromIDListEx(pidl_elegido.0, ruta_buf.as_mut_ptr(), ruta_buf.len() as u32, 0)
-        };
-        let ok = if ok_ex != 0 {
-            true
-        } else {
-            ruta_buf.truncate(260);
-            ruta_buf.fill(0);
-            unsafe { SHGetPathFromIDListW(pidl_elegido.0, ruta_buf.as_mut_ptr()) != 0 }
-        };
-        if !ok {
-            return DialogResult::Error(
-                "La ubicación seleccionada no es una carpeta física en disco. Elige una carpeta real en tu equipo."
-                    .to_string(),
-            );
-        }
-
-        let len = ruta_buf.iter().position(|&c| c == 0).unwrap_or(ruta_buf.len());
-        let path =
-            strip_windows_verbatim_prefix(&PathBuf::from(OsString::from_wide(&ruta_buf[..len])));
-        if path.as_os_str().is_empty() {
-            DialogResult::Error("Windows devolvió una ruta de carpeta vacía.".to_string())
-        } else {
-            DialogResult::Seleccionado(path)
-        }
-    }
-
     /// Selector de archivos; `multiple` activa `FOS_ALLOWMULTISELECT` / `OFN_ALLOWMULTISELECT`.
     fn seleccion_archivos(
         titulo: &str,
@@ -2242,27 +2119,6 @@ mod platform {
             save_file_rfd(titulo, nombre_sugerido, carpeta, filtros)
         }
     }
-
-    pub fn pick_folder(titulo: &str) -> DialogResult<PathBuf> {
-        let titulo_owned = titulo.to_string();
-        let usar_clasico = debe_usar_selector_clasico();
-
-        ejecutar_en_sta(move |owner| {
-            if usar_clasico {
-                pick_folder_clasico(&titulo_owned, owner)
-            } else {
-                mostrar_dialogo(
-                    "carpetas",
-                    &titulo_owned,
-                    FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_PICKFOLDERS,
-                    &[],
-                    owner,
-                    leer_carpeta,
-                    || fallback_rfd_folder(&titulo_owned),
-                )
-            }
-        })
-    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -2316,17 +2172,6 @@ mod platform {
     ) -> DialogResult<PathBuf> {
         save_file_rfd(titulo, nombre_sugerido, carpeta, filtros)
     }
-
-    pub fn pick_folder(titulo: &str) -> DialogResult<PathBuf> {
-        let mut dlg = rfd::FileDialog::new().set_title(titulo);
-        if let Some(dir) = directorio_inicial() {
-            dlg = dlg.set_directory(dir);
-        }
-        match dlg.pick_folder() {
-            Some(path) => DialogResult::Seleccionado(strip_windows_verbatim_prefix(&path)),
-            None => DialogResult::Cancelado,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -2339,12 +2184,20 @@ mod tests {
         let base = Instant::now();
 
         assert_eq!(
-            decidir_selector(EstadoRed::Respondio, base, limite),
+            decidir_selector(EstadoRed::Rapida, base, limite),
             DecisionSelector::Moderno
         );
         assert_eq!(
-            decidir_selector(EstadoRed::Respondio, base + Duration::from_secs(60), limite),
+            decidir_selector(EstadoRed::Rapida, base + Duration::from_secs(60), limite),
             DecisionSelector::Moderno
+        );
+        assert_eq!(
+            decidir_selector(EstadoRed::Lenta, base, limite),
+            DecisionSelector::Clasico
+        );
+        assert_eq!(
+            decidir_selector(EstadoRed::Lenta, base + Duration::from_secs(60), limite),
+            DecisionSelector::Clasico
         );
         assert_eq!(
             decidir_selector(EstadoRed::SinMedir, base, limite),
@@ -2384,6 +2237,47 @@ mod tests {
                 DecisionSelector::Esperar(limite)
             );
         }
+    }
+
+    #[test]
+    fn estado_tras_sonda_respeta_rapida_tardia_fallida_y_lenta_definitiva() {
+        let limite = Duration::from_millis(1500);
+        let midiendo = EstadoRed::Midiendo {
+            inicio: Instant::now(),
+        };
+
+        assert_eq!(
+            estado_tras_sonda(midiendo, true, Duration::from_millis(120), limite),
+            EstadoRed::Rapida
+        );
+        assert_eq!(
+            estado_tras_sonda(midiendo, true, Duration::from_millis(1500), limite),
+            EstadoRed::Rapida
+        );
+        assert_eq!(
+            estado_tras_sonda(midiendo, true, Duration::from_millis(1501), limite),
+            EstadoRed::Lenta
+        );
+        assert_eq!(
+            estado_tras_sonda(midiendo, true, Duration::from_millis(30_739), limite),
+            EstadoRed::Lenta
+        );
+        assert_eq!(
+            estado_tras_sonda(midiendo, false, Duration::from_millis(50), limite),
+            EstadoRed::SinMedir
+        );
+        assert_eq!(
+            estado_tras_sonda(EstadoRed::Lenta, true, Duration::from_millis(10), limite),
+            EstadoRed::Lenta
+        );
+        assert_eq!(
+            estado_tras_sonda(EstadoRed::Lenta, true, Duration::from_millis(30_739), limite),
+            EstadoRed::Lenta
+        );
+        assert_eq!(
+            estado_tras_sonda(EstadoRed::Lenta, false, Duration::from_millis(10), limite),
+            EstadoRed::Lenta
+        );
     }
 
     #[test]
@@ -2457,16 +2351,16 @@ mod tests {
     fn leer_buffer_ofn_soporta_unico_multiple_y_verbatim() {
         let a_utf16 = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
 
-        assert!(leer_buffer_ofn(&[]).is_empty());
-        assert!(leer_buffer_ofn(&[0, 0, 0]).is_empty());
-        assert!(leer_buffer_ofn(&a_utf16(r"C:\sin_terminar")).is_empty());
+        assert!(leer_buffer_ofn(&[], true).is_empty());
+        assert!(leer_buffer_ofn(&[0, 0, 0], true).is_empty());
+        assert!(leer_buffer_ofn(&a_utf16(r"C:\sin_terminar"), true).is_empty());
 
         // Un solo archivo con prefijo verbatim y basura tras el doble NUL.
         let mut buf_uno = a_utf16(r"\\?\C:\Users\demo\Nominas\nomina_01.xml");
         buf_uno.extend([0, 0]);
         buf_uno.extend(a_utf16("basura"));
         assert_eq!(
-            leer_buffer_ofn(&buf_uno),
+            leer_buffer_ofn(&buf_uno, true),
             vec![PathBuf::from(r"C:\Users\demo\Nominas\nomina_01.xml")]
         );
 
@@ -2474,14 +2368,14 @@ mod tests {
         let mut buf_unico_corto = a_utf16(r"C:\Users\demo\Cedulas\cedula_01.pdf");
         buf_unico_corto.push(0);
         assert_eq!(
-            leer_buffer_ofn(&buf_unico_corto),
+            leer_buffer_ofn(&buf_unico_corto, true),
             vec![PathBuf::from(r"C:\Users\demo\Cedulas\cedula_01.pdf")]
         );
 
         // Varios archivos en carpeta normal (incluyendo prefijo verbatim).
         let buf_multi = a_utf16("\\\\?\\C:\\Users\\demo\\Nominas\0lote_a.xml\0lote_b.zip\0\0");
         assert_eq!(
-            leer_buffer_ofn(&buf_multi),
+            leer_buffer_ofn(&buf_multi, true),
             vec![
                 PathBuf::from(r"C:\Users\demo\Nominas\lote_a.xml"),
                 PathBuf::from(r"C:\Users\demo\Nominas\lote_b.zip"),
@@ -2491,11 +2385,21 @@ mod tests {
         // Varios archivos en raíz de unidad (no debe duplicar la barra invertida).
         let buf_raiz = a_utf16("D:\\\0recibo_1.xml\0recibo_2.xml\0\0");
         assert_eq!(
-            leer_buffer_ofn(&buf_raiz),
+            leer_buffer_ofn(&buf_raiz, true),
             vec![
                 PathBuf::from(r"D:\recibo_1.xml"),
                 PathBuf::from(r"D:\recibo_2.xml"),
             ]
+        );
+
+        // Guardar con un nombre más corto que el sugerido: lo que sobra en el búfer se ignora.
+        let mut buf_restos = a_utf16(r"C:\sal\liq_v1.xlsx");
+        buf_restos.push(0);
+        buf_restos.extend(a_utf16("sx"));
+        buf_restos.extend([0, 0]);
+        assert_eq!(
+            leer_buffer_ofn(&buf_restos, false),
+            vec![PathBuf::from(r"C:\sal\liq_v1.xlsx")]
         );
     }
 
@@ -2517,15 +2421,28 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ruta_nominas = tmp.path().join(TipoCarpeta::Nominas.archivo_recordado());
         let ruta_cedulas = tmp.path().join(TipoCarpeta::Cedulas.archivo_recordado());
-        assert_ne!(ruta_nominas, ruta_cedulas, "cada tipo tiene su propio archivo");
+        let ruta_diferencias = tmp.path().join(TipoCarpeta::Diferencias.archivo_recordado());
+        let ruta_destino = tmp.path().join(TipoCarpeta::Destino.archivo_recordado());
+        let rutas = [&ruta_nominas, &ruta_cedulas, &ruta_diferencias, &ruta_destino];
+        for i in 0..rutas.len() {
+            for j in (i + 1)..rutas.len() {
+                assert_ne!(rutas[i], rutas[j], "cada tipo tiene su propio archivo");
+            }
+        }
 
         let carpeta_nominas = tmp.path().join("nominas_junio");
         let carpeta_cedulas = tmp.path().join("cedulas_sua");
+        let carpeta_diferencias = tmp.path().join("diferencias_pdf");
+        let carpeta_destino = tmp.path().join("salida_archivos");
         guardar_ultima_carpeta_en(&ruta_nominas, &carpeta_nominas);
         guardar_ultima_carpeta_en(&ruta_cedulas, &carpeta_cedulas);
+        guardar_ultima_carpeta_en(&ruta_diferencias, &carpeta_diferencias);
+        guardar_ultima_carpeta_en(&ruta_destino, &carpeta_destino);
 
         assert_eq!(leer_ultima_carpeta_en(&ruta_nominas), Some(carpeta_nominas));
         assert_eq!(leer_ultima_carpeta_en(&ruta_cedulas), Some(carpeta_cedulas));
+        assert_eq!(leer_ultima_carpeta_en(&ruta_diferencias), Some(carpeta_diferencias));
+        assert_eq!(leer_ultima_carpeta_en(&ruta_destino), Some(carpeta_destino));
     }
 
     #[test]

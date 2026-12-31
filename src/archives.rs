@@ -409,15 +409,64 @@ pub struct PreparedUploadItem {
     pub rel_path: String,
 }
 
+/// Resultado de preparar archivos para carga: elementos válidos y comprimidos omitidos con su motivo.
+#[derive(Debug, Clone, Default)]
+pub struct PreparedUploadResult {
+    pub items: Vec<PreparedUploadItem>,
+    pub skipped_archives: Vec<String>,
+}
+
 /// Recorre archivos, carpetas o paquetes ZIP/RAR y extrae los archivos correspondientes (por ej. "pdf"),
-/// preservando la estructura interna de subdirectorios relativa para su carga en RustFS.
-pub fn collect_prepared_upload_items(
+/// preservando la estructura interna de subdirectorios relativa para su carga en RustFS,
+/// y devuelve también la lista de comprimidos omitidos con su motivo.
+pub fn collect_prepared_upload_items_con_omitidos(
     input_paths: &[PathBuf],
     target_extension: &str,
     temp_dir: &Path,
-) -> Result<Vec<PreparedUploadItem>, String> {
+) -> Result<PreparedUploadResult, String> {
     let mut items = Vec::new();
+    let mut skipped_archives = Vec::new();
     let target_ext_lower = target_extension.to_lowercase();
+    let target_ext_upper = target_extension.to_uppercase();
+
+    let registrar_extraidos = |archive_path: &Path,
+                               parent_rel: Option<&str>,
+                               resultado: Result<(PathBuf, Vec<PathBuf>), String>,
+                               items: &mut Vec<PreparedUploadItem>,
+                               skipped_archives: &mut Vec<String>| {
+        let nombre = archive_path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        match resultado {
+            Ok((dest_folder, extracted)) => {
+                if extracted.is_empty() {
+                    skipped_archives.push(format!(
+                        "{}: no contiene archivos {}",
+                        nombre, target_ext_upper
+                    ));
+                    return;
+                }
+                for f in extracted {
+                    if let Ok(internal) = f.strip_prefix(&dest_folder) {
+                        let internal_str = internal.to_string_lossy().replace('\\', "/");
+                        let full_rel = match parent_rel {
+                            Some(pr) => format!("{}/{}", pr, internal_str),
+                            None => internal_str,
+                        };
+                        items.push(PreparedUploadItem {
+                            local_path: f,
+                            rel_path: full_rel,
+                        });
+                    }
+                }
+            }
+            Err(e) => {
+                skipped_archives.push(format!("{}: no se pudo abrir: {}", nombre, e));
+            }
+        }
+    };
 
     for path in input_paths {
         if !path.exists() {
@@ -441,45 +490,33 @@ pub fn collect_prepared_upload_items(
                                 rel_path: rel,
                             });
                         } else if ext_lower == "zip" {
-                            if let Ok((dest_folder, extracted)) = extract_zip_with_dest(p, &target_ext_lower, temp_dir, None) {
-                                let parent_rel = p.parent()
-                                    .and_then(|pr| pr.strip_prefix(base_dir).ok())
-                                    .map(|pr| pr.to_string_lossy().replace('\\', "/"))
-                                    .filter(|s| !s.is_empty());
-                                for f in extracted {
-                                    if let Ok(internal) = f.strip_prefix(&dest_folder) {
-                                        let internal_str = internal.to_string_lossy().replace('\\', "/");
-                                        let full_rel = match &parent_rel {
-                                            Some(pr) => format!("{}/{}", pr, internal_str),
-                                            None => internal_str,
-                                        };
-                                        items.push(PreparedUploadItem {
-                                            local_path: f,
-                                            rel_path: full_rel,
-                                        });
-                                    }
-                                }
-                            }
+                            let parent_rel = p
+                                .parent()
+                                .and_then(|pr| pr.strip_prefix(base_dir).ok())
+                                .map(|pr| pr.to_string_lossy().replace('\\', "/"))
+                                .filter(|s| !s.is_empty());
+                            let res = extract_zip_with_dest(p, &target_ext_lower, temp_dir, None);
+                            registrar_extraidos(
+                                p,
+                                parent_rel.as_deref(),
+                                res,
+                                &mut items,
+                                &mut skipped_archives,
+                            );
                         } else if ext_lower == "rar" {
-                            if let Ok((dest_folder, extracted)) = extract_rar_with_dest(p, &target_ext_lower, temp_dir) {
-                                let parent_rel = p.parent()
-                                    .and_then(|pr| pr.strip_prefix(base_dir).ok())
-                                    .map(|pr| pr.to_string_lossy().replace('\\', "/"))
-                                    .filter(|s| !s.is_empty());
-                                for f in extracted {
-                                    if let Ok(internal) = f.strip_prefix(&dest_folder) {
-                                        let internal_str = internal.to_string_lossy().replace('\\', "/");
-                                        let full_rel = match &parent_rel {
-                                            Some(pr) => format!("{}/{}", pr, internal_str),
-                                            None => internal_str,
-                                        };
-                                        items.push(PreparedUploadItem {
-                                            local_path: f,
-                                            rel_path: full_rel,
-                                        });
-                                    }
-                                }
-                            }
+                            let parent_rel = p
+                                .parent()
+                                .and_then(|pr| pr.strip_prefix(base_dir).ok())
+                                .map(|pr| pr.to_string_lossy().replace('\\', "/"))
+                                .filter(|s| !s.is_empty());
+                            let res = extract_rar_with_dest(p, &target_ext_lower, temp_dir);
+                            registrar_extraidos(
+                                p,
+                                parent_rel.as_deref(),
+                                res,
+                                &mut items,
+                                &mut skipped_archives,
+                            );
                         }
                     }
                 }
@@ -493,32 +530,98 @@ pub fn collect_prepared_upload_items(
                     rel_path: rel,
                 });
             } else if ext == "zip" {
-                if let Ok((dest_folder, extracted)) = extract_zip_with_dest(path, &target_ext_lower, temp_dir, None) {
-                    for f in extracted {
-                        if let Ok(internal) = f.strip_prefix(&dest_folder) {
-                            let rel = internal.to_string_lossy().replace('\\', "/");
-                            items.push(PreparedUploadItem {
-                                local_path: f,
-                                rel_path: rel,
-                            });
-                        }
-                    }
-                }
+                let res = extract_zip_with_dest(path, &target_ext_lower, temp_dir, None);
+                registrar_extraidos(path, None, res, &mut items, &mut skipped_archives);
             } else if ext == "rar" {
-                if let Ok((dest_folder, extracted)) = extract_rar_with_dest(path, &target_ext_lower, temp_dir) {
-                    for f in extracted {
-                        if let Ok(internal) = f.strip_prefix(&dest_folder) {
-                            let rel = internal.to_string_lossy().replace('\\', "/");
-                            items.push(PreparedUploadItem {
-                                local_path: f,
-                                rel_path: rel,
-                            });
-                        }
-                    }
-                }
+                let res = extract_rar_with_dest(path, &target_ext_lower, temp_dir);
+                registrar_extraidos(path, None, res, &mut items, &mut skipped_archives);
             }
         }
     }
 
-    Ok(items)
+    Ok(PreparedUploadResult {
+        items,
+        skipped_archives,
+    })
+}
+
+/// Recorre archivos, carpetas o paquetes ZIP/RAR y extrae los archivos correspondientes (por ej. "pdf"),
+/// preservando la estructura interna de subdirectorios relativa para su carga en RustFS.
+pub fn collect_prepared_upload_items(
+    input_paths: &[PathBuf],
+    target_extension: &str,
+    temp_dir: &Path,
+) -> Result<Vec<PreparedUploadItem>, String> {
+    collect_prepared_upload_items_con_omitidos(input_paths, target_extension, temp_dir)
+        .map(|res| res.items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    #[test]
+    fn zip_sin_pdf_se_reporta_como_omitido_junto_a_pdf_suelto() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let temp_extract = tmp.path().join("extract");
+        fs::create_dir_all(&temp_extract).unwrap();
+
+        let pdf_suelto = tmp.path().join("cedula_ejemplo.pdf");
+        fs::write(&pdf_suelto, b"%PDF-1.4 ejemplo").unwrap();
+
+        let zip_sin_pdf = tmp.path().join("solo_xml.zip");
+        {
+            let archivo = File::create(&zip_sin_pdf).unwrap();
+            let mut zip = ZipWriter::new(archivo);
+            zip.start_file("recibo_ejemplo.xml", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"<cfdi/>").unwrap();
+            zip.finish().unwrap();
+        }
+
+        let res = collect_prepared_upload_items_con_omitidos(
+            &[pdf_suelto.clone(), zip_sin_pdf],
+            "pdf",
+            &temp_extract,
+        )
+        .expect("no debe fallar la recolección");
+
+        assert_eq!(res.items.len(), 1);
+        assert_eq!(res.items[0].local_path, pdf_suelto);
+        assert_eq!(res.items[0].rel_path, "cedula_ejemplo.pdf");
+        assert_eq!(
+            res.skipped_archives,
+            vec!["solo_xml.zip: no contiene archivos PDF".to_string()]
+        );
+
+        let solo_items =
+            collect_prepared_upload_items(&[pdf_suelto.clone()], "pdf", &temp_extract)
+                .expect("la firma previa sigue funcionando");
+        assert_eq!(solo_items.len(), 1);
+        assert_eq!(solo_items[0].local_path, pdf_suelto);
+    }
+
+    #[test]
+    fn zip_invalido_se_reporta_como_omitido_con_motivo() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let temp_extract = tmp.path().join("extract");
+        fs::create_dir_all(&temp_extract).unwrap();
+
+        let zip_roto = tmp.path().join("danado.zip");
+        fs::write(&zip_roto, b"no es un zip valido").unwrap();
+
+        let res = collect_prepared_upload_items_con_omitidos(&[zip_roto], "pdf", &temp_extract)
+            .expect("no debe abortar la recolección");
+
+        assert!(res.items.is_empty());
+        assert_eq!(res.skipped_archives.len(), 1);
+        assert!(
+            res.skipped_archives[0].starts_with("danado.zip: no se pudo abrir:"),
+            "mensaje inesperado: {}",
+            res.skipped_archives[0]
+        );
+    }
 }

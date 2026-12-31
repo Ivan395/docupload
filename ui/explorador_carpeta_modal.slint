@@ -138,7 +138,16 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
     alto-contenido: 640px;
     cerrar-con-fondo: false;
 
-    private property <bool> puede_cargar: !AppData.explorador_contando && AppData.explorador_total_cargables > 0;
+    private property <bool> puede_confirmar: AppData.explorador_modo_destino
+        ? (AppData.explorador_ruta_actual != "")
+        : (!AppData.explorador_contando && AppData.explorador_total_cargables > 0);
+    private property <bool> creando_carpeta: AppData.explorador_creando_carpeta;
+
+    changed creando_carpeta => {
+        if !self.creando_carpeta {
+            scope.focus();
+        }
+    }
 
     init => {
         scope.focus();
@@ -150,7 +159,14 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
 
         key-pressed(event) => {
             if event.text == Key.Escape {
-                AppLogic.explorador_cancelar();
+                if AppData.explorador_creando_carpeta {
+                    AppData.explorador_creando_carpeta = false;
+                    AppData.explorador_nueva_carpeta_nombre = "";
+                    AppData.explorador_error = "";
+                    scope.focus();
+                } else {
+                    AppLogic.explorador_cancelar();
+                }
                 return EventResult.accept;
             }
             EventResult.reject
@@ -277,6 +293,42 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                     }
                 }
 
+                if AppData.explorador_modo_destino : Rectangle {
+                    height: 34px;
+                    cross-axis-self-alignment: center;
+                    border-radius: 6px;
+                    background: AppData.explorador_ruta_actual != ""
+                        ? (btn_nueva.has-hover ? #eff6ff : #ffffff)
+                        : #f8fafc;
+                    border-width: 1px;
+                    border-color: AppData.explorador_ruta_actual != "" ? #cbd5e1 : #e2e8f0;
+                    opacity: AppData.explorador_ruta_actual != "" ? 1.0 : 0.5;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: center;
+
+                        Text {
+                            text: "Nueva carpeta";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: #1e3a8a;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    btn_nueva := TouchArea {
+                        enabled: AppData.explorador_ruta_actual != "";
+                        mouse-cursor: AppData.explorador_ruta_actual != "" ? pointer : default;
+                        clicked => {
+                            AppData.explorador_nueva_carpeta_nombre = "";
+                            AppData.explorador_error = "";
+                            AppData.explorador_creando_carpeta = true;
+                        }
+                    }
+                }
+
                 LineEdit {
                     horizontal-stretch: 1;
                     min-width: 0px;
@@ -311,6 +363,103 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                     btn_ir := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { AppLogic.explorador_ir_a(AppData.explorador_ruta_input); }
+                    }
+                }
+            }
+
+            // Campo en línea para crear una subcarpeta (solo modo destino)
+            if AppData.explorador_modo_destino && AppData.explorador_creando_carpeta : Rectangle {
+                border-radius: 6px;
+                background: #f8fafc;
+                border-width: 1px;
+                border-color: #bfdbfe;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "Nombre:";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #1e3a8a;
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        height: 32px;
+                        cross-axis-self-alignment: center;
+                        font-size: 12px;
+                        placeholder-text: "Nombre de la nueva carpeta...";
+                        text <=> AppData.explorador_nueva_carpeta_nombre;
+                        init => { self.focus(); }
+                        accepted(texto) => { AppLogic.explorador_crear_carpeta(texto); }
+                    }
+
+                    Rectangle {
+                        height: 32px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: btn_crear_cancelar.has-hover ? #f1f5f9 : #ffffff;
+                        border-width: 1px;
+                        border-color: #cbd5e1;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: center;
+
+                            Text {
+                                text: "Cancelar";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: #475569;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        btn_crear_cancelar := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                AppData.explorador_creando_carpeta = false;
+                                AppData.explorador_nueva_carpeta_nombre = "";
+                                AppData.explorador_error = "";
+                                scope.focus();
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 32px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 6px;
+                        background: btn_crear_ok.has-hover ? #1d4ed8 : #1e3a8a;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: center;
+
+                            Text {
+                                text: "Crear";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: #ffffff;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        btn_crear_ok := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                AppLogic.explorador_crear_carpeta(AppData.explorador_nueva_carpeta_nombre);
+                            }
+                        }
                     }
                 }
             }
@@ -406,7 +555,7 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                             padding-right: 4px;
 
                             Text {
-                                text: "SUBCARPETAS Y ARCHIVOS";
+                                text: AppData.explorador_modo_destino ? "SUBCARPETAS" : "SUBCARPETAS Y ARCHIVOS";
                                 font-size: 10px;
                                 font-weight: 800;
                                 color: #64748b;
@@ -433,7 +582,9 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                                 spacing: 6px;
 
                                 Text {
-                                    text: "No hay subcarpetas ni archivos XML, ZIP, RAR o PDF directamente aquí.";
+                                    text: AppData.explorador_modo_destino
+                                        ? "No hay subcarpetas directamente aquí."
+                                        : "No hay subcarpetas ni archivos XML, ZIP, RAR o PDF directamente aquí.";
                                     font-size: 12px;
                                     font-weight: 600;
                                     color: #64748b;
@@ -453,14 +604,16 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                 }
             }
 
-            // Resumen recursivo de archivos cargables y motivo si está deshabilitado
+            // Resumen recursivo de archivos cargables (o ruta de destino) y motivo si está deshabilitado
             Rectangle {
                 border-radius: 8px;
-                background: AppData.explorador_contando ? #eff6ff
-                    : (root.puede_cargar ? #f0fdf4 : #fffbeb);
+                background: AppData.explorador_modo_destino ? #f0fdf4
+                    : (AppData.explorador_contando ? #eff6ff
+                        : (root.puede_confirmar ? #f0fdf4 : #fffbeb));
                 border-width: 1px;
-                border-color: AppData.explorador_contando ? #bfdbfe
-                    : (root.puede_cargar ? #bbf7d0 : #fde68a);
+                border-color: AppData.explorador_modo_destino ? #bbf7d0
+                    : (AppData.explorador_contando ? #bfdbfe
+                        : (root.puede_confirmar ? #bbf7d0 : #fde68a));
 
                 VerticalLayout {
                     padding-left: 12px;
@@ -473,12 +626,13 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                         text: AppData.explorador_resumen;
                         font-size: 12px;
                         font-weight: 800;
-                        color: AppData.explorador_contando ? #1e40af
-                            : (root.puede_cargar ? #065f46 : #92400e);
+                        color: AppData.explorador_modo_destino ? #065f46
+                            : (AppData.explorador_contando ? #1e40af
+                                : (root.puede_confirmar ? #065f46 : #92400e));
                         wrap: word-wrap;
                     }
 
-                    if !root.puede_cargar && AppData.explorador_motivo_deshabilitado != "" : Text {
+                    if !root.puede_confirmar && AppData.explorador_motivo_deshabilitado != "" : Text {
                         text: AppData.explorador_motivo_deshabilitado;
                         font-size: 11px;
                         font-weight: 600;
@@ -525,7 +679,7 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                     height: 36px;
                     cross-axis-self-alignment: center;
                     border-radius: 6px;
-                    background: root.puede_cargar
+                    background: root.puede_confirmar
                         ? (btn_cargar.has-hover ? #022c22 : #064e3b)
                         : #cbd5e1;
 
@@ -536,19 +690,21 @@ export component ExploradorCarpetaModal inherits ModalOverlay {
                         alignment: center;
 
                         Text {
-                            text: "Cargar esta carpeta (" + AppData.explorador_total_cargables + ")";
+                            text: AppData.explorador_modo_destino
+                                ? "Elegir esta carpeta"
+                                : ("Cargar esta carpeta (" + AppData.explorador_total_cargables + ")");
                             font-size: 12px;
                             font-weight: 800;
-                            color: root.puede_cargar ? #ffffff : #64748b;
+                            color: root.puede_confirmar ? #ffffff : #64748b;
                             vertical-alignment: center;
                         }
                     }
 
                     btn_cargar := TouchArea {
-                        enabled: root.puede_cargar;
-                        mouse-cursor: root.puede_cargar ? pointer : default;
+                        enabled: root.puede_confirmar;
+                        mouse-cursor: root.puede_confirmar ? pointer : default;
                         clicked => {
-                            if root.puede_cargar {
+                            if root.puede_confirmar {
                                 AppLogic.explorador_confirmar();
                             }
                         }
