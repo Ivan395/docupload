@@ -80,6 +80,7 @@ mod papel_trabajo;
 mod papel_trabajo_excel;
 mod papel_trabajo_ioq;
 mod papel_trabajo_view_logic;
+mod propuesta_sdi;
 pub mod movimientos_salario;
 mod movimientos_view_logic;
 pub mod movafil_escrito;

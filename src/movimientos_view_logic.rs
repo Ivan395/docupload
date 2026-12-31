@@ -5,13 +5,13 @@
 //! en el hilo de la interfaz, permite editar nombres y SDI propio por persona y guarda los
 //! archivos ASCII tipo 07 sin sobrescribir archivos existentes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::{Decimal, RoundingStrategy};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -37,11 +37,12 @@ use crate::movimientos_salario::{self, Resultado, Tipo, Trabajador};
 use crate::nominas_view_logic::fmt_money;
 use crate::operacion_ui::ejecutar_con_avance;
 use crate::papel_trabajo::{self, PapelTrabajo, FACTOR_INTEGRACION_MINIMO};
-use crate::papel_trabajo_view_logic::{
-    parsear_factor_integracion, parsear_sdi_por_persona, parsear_sdi_propuesto,
-};
+use crate::papel_trabajo_view_logic::{normalizar_entrada_sdi, parsear_factor_integracion};
+use crate::propuesta_sdi::{self, clave_nss, PropuestaSdi};
 use crate::temporales;
-use crate::{AppData, AppLogic, MainWindow, MovimientoFila, MovimientoSinPersona};
+use crate::{
+    AppData, AppLogic, MainWindow, MovimientoFila, MovimientoPersonaSdi, MovimientoSinPersona,
+};
 
 const FILTRO_PDF: (&str, &[&str]) = ("Documento PDF (*.pdf)", &["pdf"]);
 const FILTRO_WORD: (&str, &[&str]) = ("Documento de Word (*.docx)", &["docx"]);
@@ -78,6 +79,9 @@ struct MovimientosSessionState {
     ajustar: bool,
     nombres: BTreeMap<String, NombrePartido>,
     cambios: BTreeMap<String, bool>,
+    marcadas: BTreeSet<String>,
+    filtro: String,
+    trabajadores_vista: Vec<Trabajador>,
 }
 
 struct DatosMovimientosDb {
@@ -119,15 +123,6 @@ fn fmt_dec_con_signo(v: Decimal) -> String {
     }
 }
 
-fn clave_nss(nss: &str) -> String {
-    let digitos: String = nss.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digitos.len() == 11 {
-        digitos
-    } else {
-        nss.trim().to_string()
-    }
-}
-
 fn nombre_legible(n: &NombrePartido) -> String {
     [n.paterno.trim(), n.materno.trim(), n.nombres.trim()]
         .into_iter()
@@ -150,14 +145,15 @@ fn construir_subtitulo(meta: &ReporteFinalHeaderMeta) -> String {
     partes.join(" · ")
 }
 
-/// Interpreta el SDI propio de una persona: vacío equivale a usar el SDI general (`Ok(None)`).
+/// Interpreta el SDI propio de una persona: vacío o `+` equivale a usar el SDI general (`Ok(None)`).
+/// Un cero escrito (`0`, `+0`, `0.00`) es error.
 pub fn validar_sdi_propio(texto: &str) -> Result<Option<String>, String> {
     let t = texto.trim();
-    if t.is_empty() {
+    if t.is_empty() || t == "+" {
         return Ok(None);
     }
-    let val = parsear_sdi_propuesto(t)?;
-    if val <= 0.0 {
+    let prop = propuesta_sdi::parsear(t)?;
+    if prop.es_ninguna() {
         return Err(
             "El SDI propio debe ser mayor a cero (o déjalo vacío para usar el general)."
                 .to_string(),
@@ -300,6 +296,15 @@ fn persistir_estado(pool: &Option<Arc<DbPool>>, st: &MovimientosSessionState) {
 }
 
 fn motivo_sin_movimientos(t: &Trabajador) -> String {
+    if let Some(aum) = t.aumento {
+        if aum <= Decimal::ZERO {
+            return "Sin SDI propuesto.".to_string();
+        }
+        if !t.sdi_mes.values().any(|v| *v > Decimal::ZERO) {
+            return "Sin SDI cotizado en las cédulas.".to_string();
+        }
+        return "Sin movimientos generados.".to_string();
+    }
     if t.sdi_propuesto <= Decimal::ZERO {
         return "Sin SDI propuesto.".to_string();
     }
@@ -319,20 +324,192 @@ fn motivo_sin_movimientos(t: &Trabajador) -> String {
     "Sin movimientos generados.".to_string()
 }
 
+fn texto_rango(valores: impl IntoIterator<Item = Decimal>) -> String {
+    let mut min: Option<Decimal> = None;
+    let mut max: Option<Decimal> = None;
+    for v in valores {
+        if v <= Decimal::ZERO {
+            continue;
+        }
+        let r = v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+        min = Some(min.map_or(r, |m| m.min(r)));
+        max = Some(max.map_or(r, |m| m.max(r)));
+    }
+    match (min, max) {
+        (None, _) => "—".to_string(),
+        (Some(a), Some(b)) if a == b => fmt_dec(a),
+        (Some(a), Some(b)) => format!("{} a {}", fmt_dec(a), fmt_dec(b)),
+        (Some(a), None) => fmt_dec(a),
+    }
+}
+
+fn sdi_cotizado_rango(t: &Trabajador) -> String {
+    texto_rango(
+        t.dias
+            .iter()
+            .filter_map(|d| t.sdi_mes.get(&(d.year(), d.month())).copied()),
+    )
+}
+
+fn sdi_resultante_rango(t: &Trabajador) -> String {
+    texto_rango(t.dias.iter().map(|&d| t.propuesto_en(d)))
+}
+
+fn texto_propuesta(
+    nss: &str,
+    general: PropuestaSdi,
+    por_persona: &HashMap<String, PropuestaSdi>,
+) -> (String, bool) {
+    let clave = clave_nss(nss);
+    let propia_opt = por_persona.get(&clave).copied().filter(|p| !p.es_ninguna());
+    let (prop, propia) = match propia_opt {
+        Some(p) => (p, true),
+        None => (general, false),
+    };
+    let base = match prop {
+        PropuestaSdi::Ninguna => return ("Sin cambio".to_string(), false),
+        PropuestaSdi::Fijo(v) => format!("Fijo {}", fmt_dec(v)),
+        PropuestaSdi::Aumento(a) => format!("+{}", fmt_dec(a)),
+    };
+    if propia {
+        (base, true)
+    } else {
+        (format!("{base} (general)"), false)
+    }
+}
+
+fn normalizar_filtro(s: &str) -> String {
+    unidecode::unidecode(s).to_uppercase().trim().to_string()
+}
+
+fn coincide_persona(nombre: &str, nss: &str, filtro: &str) -> bool {
+    let q = normalizar_filtro(filtro);
+    if q.is_empty() {
+        return true;
+    }
+    let nombre_norm = normalizar_filtro(nombre);
+    if q.split_whitespace().all(|tok| nombre_norm.contains(tok)) {
+        return true;
+    }
+    let digitos_q: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
+    if !digitos_q.is_empty() {
+        let digitos_nss: String = nss.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digitos_nss.contains(&digitos_q) {
+            return true;
+        }
+    }
+    false
+}
+
+fn filtrar_trabajadores<'a>(trabajadores: &'a [Trabajador], filtro: &str) -> Vec<&'a Trabajador> {
+    trabajadores
+        .iter()
+        .filter(|t| coincide_persona(&nombre_legible(&t.nombre), &t.nss, filtro))
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ErrorAplicarPersonas {
+    General(String),
+    Monto(String),
+}
+
+fn texto_personas(n: usize) -> String {
+    if n == 1 {
+        "1 persona".to_string()
+    } else {
+        format!("{n} personas")
+    }
+}
+
+fn aplicar_a_marcadas(
+    sdi_por_persona: &mut BTreeMap<String, String>,
+    marcadas: &BTreeSet<String>,
+    modo: i32,
+    monto_raw: &str,
+) -> Result<String, ErrorAplicarPersonas> {
+    if marcadas.is_empty() {
+        return Err(ErrorAplicarPersonas::General(
+            "Marca al menos a una persona.".to_string(),
+        ));
+    }
+    let quitar_claves_viejas = |mapa: &mut BTreeMap<String, String>, clave_obj: &str| {
+        let viejas: Vec<String> = mapa
+            .keys()
+            .filter(|k| k.as_str() != clave_obj && clave_nss(k) == clave_obj)
+            .cloned()
+            .collect();
+        for v in viejas {
+            mapa.remove(&v);
+        }
+    };
+
+    match modo {
+        2 => {
+            for clave_raw in marcadas {
+                let clave = clave_nss(clave_raw);
+                quitar_claves_viejas(sdi_por_persona, &clave);
+                sdi_por_persona.remove(&clave);
+            }
+            let n = marcadas.len();
+            Ok(if n == 1 {
+                "1 persona usa ahora el salario general.".to_string()
+            } else {
+                format!("{n} personas usan ahora el salario general.")
+            })
+        }
+        0 | 1 => {
+            let sumar = modo == 1;
+            let canonico = propuesta_sdi::componer(sumar, monto_raw);
+            let prop = propuesta_sdi::parsear(&canonico).map_err(ErrorAplicarPersonas::Monto)?;
+            let valor = match prop {
+                PropuestaSdi::Fijo(v) | PropuestaSdi::Aumento(v) if v > Decimal::ZERO => v,
+                _ => {
+                    return Err(ErrorAplicarPersonas::Monto(if sumar {
+                        "La cantidad que se suma debe ser mayor a cero.".to_string()
+                    } else {
+                        "El SDI debe ser mayor a cero.".to_string()
+                    }));
+                }
+            };
+            let guardado = if sumar {
+                format!("+{valor:.2}")
+            } else {
+                format!("{valor:.2}")
+            };
+            for clave_raw in marcadas {
+                let clave = clave_nss(clave_raw);
+                quitar_claves_viejas(sdi_por_persona, &clave);
+                sdi_por_persona.insert(clave, guardado.clone());
+            }
+            let n = marcadas.len();
+            let monto_fmt = fmt_dec(valor);
+            Ok(if sumar {
+                format!("Se sumaron {monto_fmt} al SDI de {}.", texto_personas(n))
+            } else {
+                format!("El SDI de {} quedó en {monto_fmt}.", texto_personas(n))
+            })
+        }
+        _ => Err(ErrorAplicarPersonas::General(
+            "Elige una opción válida.".to_string(),
+        )),
+    }
+}
+
 fn calcular_en_vivo(st: &MovimientosSessionState) -> Option<CalculoVista> {
     let id_rev = st.id_revision?;
     let mut avisos_captura = Vec::new();
-    let sdi_general = match parsear_sdi_propuesto(&st.sdi_input) {
+    let sdi_general = match propuesta_sdi::parsear(&st.sdi_input) {
         Ok(v) => v,
         Err(_) => {
             avisos_captura.push(
                 "El salario propuesto no es un número válido: las cifras no lo toman en cuenta."
                     .to_string(),
             );
-            0.0
+            PropuestaSdi::Ninguna
         }
     };
-    let sdi_por_persona = parsear_sdi_por_persona(&st.sdi_por_persona);
+    let sdi_por_persona = propuesta_sdi::parsear_por_persona(&st.sdi_por_persona);
     let factor = parsear_factor_integracion(&st.factor_input).unwrap_or(FACTOR_INTEGRACION_MINIMO);
 
     let papel = papel_trabajo::calcular(
@@ -363,6 +540,31 @@ fn calcular_en_vivo(st: &MovimientosSessionState) -> Option<CalculoVista> {
         resultado,
         avisos_captura,
     })
+}
+
+fn publicar_personas_ui(win: &MainWindow, st: &MovimientosSessionState) {
+    let d = win.global::<AppData>();
+    let general = propuesta_sdi::parsear(&st.sdi_input).unwrap_or(PropuestaSdi::Ninguna);
+    let por_persona = propuesta_sdi::parsear_por_persona(&st.sdi_por_persona);
+    let filas: Vec<MovimientoPersonaSdi> = filtrar_trabajadores(&st.trabajadores_vista, &st.filtro)
+        .into_iter()
+        .map(|t| {
+            let clave = clave_nss(&t.nss);
+            let (propuesta, propia) = texto_propuesta(&t.nss, general, &por_persona);
+            MovimientoPersonaSdi {
+                nss: t.nss.as_str().into(),
+                persona: nombre_legible(&t.nombre).into(),
+                sdi_cotizado: sdi_cotizado_rango(t).into(),
+                propuesta: propuesta.into(),
+                sdi_resultante: sdi_resultante_rango(t).into(),
+                marcada: st.marcadas.contains(&clave),
+                propia,
+            }
+        })
+        .collect();
+    d.set_mov_personas(ModelRc::new(VecModel::from(filas)));
+    d.set_mov_personas_total(st.trabajadores_vista.len() as i32);
+    d.set_mov_personas_marcadas(st.marcadas.len() as i32);
 }
 
 fn publicar_ui(win: &MainWindow, st: &MovimientosSessionState, calc: &CalculoVista) {
@@ -416,10 +618,10 @@ fn publicar_ui(win: &MainWindow, st: &MovimientosSessionState, calc: &CalculoVis
         .map(|t| MovimientoSinPersona {
             nss: t.nss.as_str().into(),
             persona: nombre_legible(&t.nombre).into(),
-            sdi_propuesto: if t.sdi_propuesto > Decimal::ZERO {
-                fmt_dec(t.sdi_propuesto).into()
-            } else {
-                "—".into()
+            sdi_propuesto: match t.aumento {
+                Some(a) if a > Decimal::ZERO => format!("+{}", fmt_dec(a)).into(),
+                _ if t.sdi_propuesto > Decimal::ZERO => fmt_dec(t.sdi_propuesto).into(),
+                _ => "—".into(),
             },
             detalle: motivo_sin_movimientos(t).into(),
         })
@@ -455,6 +657,7 @@ fn publicar_ui(win: &MainWindow, st: &MovimientosSessionState, calc: &CalculoVis
     d.set_mov_avisos(ModelRc::new(VecModel::from(avisos)));
     d.set_mov_filas(ModelRc::new(VecModel::from(filas)));
     d.set_mov_sin_movimientos(ModelRc::new(VecModel::from(sin_mov)));
+    publicar_personas_ui(win, st);
 }
 
 #[derive(Debug)]
@@ -483,11 +686,8 @@ fn preparar_archivos(st: &MovimientosSessionState) -> Result<ArchivosPreparados,
             String::new()
         }
     };
-    if parsear_sdi_propuesto(&st.sdi_input).is_err() {
-        errs.agregar(
-            "mov_sdi_propuesto",
-            "Formato inválido: escribe un número, por ejemplo 350 o 350.50.",
-        );
+    if let Err(msg) = propuesta_sdi::parsear(&st.sdi_input) {
+        errs.agregar("mov_sdi_propuesto", msg);
     }
     if !errs.is_empty() {
         return Err(ErrorPreparacion::Campos(errs));
@@ -780,6 +980,8 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
                         movimientos_salario::guia_sugerida(&datos.codigo_subdelegacion)
                     };
 
+                    let (sdi_sumar, sdi_visible) = propuesta_sdi::separar(&sdi_init);
+                    let sdi_canonico = propuesta_sdi::componer(sdi_sumar, &sdi_visible);
                     let (subtitulo, calc) = {
                         let Ok(mut st) = sess.lock() else { return };
                         st.id_revision = Some(datos.id_revision);
@@ -794,22 +996,37 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
                         st.calendario = datos.calendario;
                         st.fin_revision = datos.fin_revision;
                         st.fin_obras = datos.fin_obras;
-                        st.sdi_input = sdi_init.clone();
+                        st.sdi_input = sdi_canonico;
                         st.factor_input = factor_init;
                         st.sdi_por_persona = sdi_por_persona_init;
                         st.guia = guia_init.clone();
                         st.ajustar = mov_g.ajustar;
                         st.nombres = mov_g.nombres;
                         st.cambios = mov_g.cambios;
-                        (construir_subtitulo(&st.meta), calcular_en_vivo(&st))
+                        st.marcadas.clear();
+                        st.filtro.clear();
+                        let calc = calcular_en_vivo(&st);
+                        st.trabajadores_vista = calc
+                            .as_ref()
+                            .map(|c| c.trabajadores.clone())
+                            .unwrap_or_default();
+                        (construir_subtitulo(&st.meta), calc)
                     };
 
                     form_errors::limpiar(win);
                     let d = win.global::<AppData>();
                     d.set_mov_subtitulo(subtitulo.into());
-                    d.set_mov_sdi_input(sdi_init.into());
+                    d.set_mov_sdi_sumar(sdi_sumar);
+                    d.set_mov_sdi_input(sdi_visible.into());
                     d.set_mov_guia_input(guia_init.into());
+                    d.set_mov_editar_sumar(false);
                     d.set_mov_editar_abierto(false);
+                    d.set_mov_personas_abierto(false);
+                    d.set_mov_personas_filtro("".into());
+                    d.set_mov_personas_modo(0);
+                    d.set_mov_personas_monto("".into());
+                    d.set_mov_personas_aviso("".into());
+                    d.set_mov_personas_marcadas(0);
                     d.set_mov_confirmar_guardar(false);
                     d.set_mov_tiene_membrete(datos.tiene_membrete);
                     d.set_mov_usar_membrete(true);
@@ -834,27 +1051,63 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
     let pool_close = db_pool.clone();
     let sess_close = session.clone();
     app_logic.on_movimientos_cerrar(move || {
-        if let Ok(st) = sess_close.lock() {
+        if let Ok(mut st) = sess_close.lock() {
             persistir_estado(&pool_close, &st);
+            st.marcadas.clear();
+            st.filtro.clear();
+            st.trabajadores_vista.clear();
         }
         if let Some(win) = ui_weak_close.upgrade() {
             form_errors::limpiar(&win);
             let d = win.global::<AppData>();
             d.set_mov_confirmar_guardar(false);
             d.set_mov_editar_abierto(false);
+            d.set_mov_editar_sumar(false);
+            d.set_mov_personas_abierto(false);
+            d.set_mov_personas(ModelRc::default());
+            d.set_mov_personas_filtro("".into());
+            d.set_mov_personas_total(0);
+            d.set_mov_personas_marcadas(0);
+            d.set_mov_personas_modo(0);
+            d.set_mov_personas_monto("".into());
+            d.set_mov_personas_aviso("".into());
             d.set_mov_mostrar(false);
         }
     });
 
-    // Cambiar SDI general: recalcula en vivo sin tocar BD
+    // Cambiar SDI general: recalcula en vivo sin tocar BD (un `+` inicial activa «Sumar al SDI»)
     let ui_weak_sdi = main_window.as_weak();
     let sess_sdi = session.clone();
     app_logic.on_movimientos_cambiar_sdi(move |txt| {
         let Some(win) = ui_weak_sdi.upgrade() else { return };
+        let sumar_actual = win.global::<AppData>().get_mov_sdi_sumar();
+        let (sumar_nuevo, visible, canonico) = normalizar_entrada_sdi(sumar_actual, txt.as_str());
         let Ok(mut st) = sess_sdi.lock() else { return };
-        st.sdi_input = txt.to_string();
-        win.global::<AppData>().set_mov_sdi_input(txt);
+        st.sdi_input = canonico;
+        let d = win.global::<AppData>();
+        if sumar_nuevo != sumar_actual {
+            d.set_mov_sdi_sumar(sumar_nuevo);
+        }
+        d.set_mov_sdi_input(visible.into());
         if let Some(c) = calcular_en_vivo(&st) {
+            st.trabajadores_vista = c.trabajadores.clone();
+            publicar_ui(&win, &st, &c);
+        }
+    });
+
+    // Cambiar modo del SDI general (fijar vs sumar): conserva la cantidad y recalcula
+    let ui_weak_modo = main_window.as_weak();
+    let sess_modo = session.clone();
+    app_logic.on_movimientos_cambiar_modo_sdi(move |sumar| {
+        let Some(win) = ui_weak_modo.upgrade() else { return };
+        let Ok(mut st) = sess_modo.lock() else { return };
+        let (_, monto) = propuesta_sdi::separar(&st.sdi_input);
+        st.sdi_input = propuesta_sdi::componer(sumar, &monto);
+        let d = win.global::<AppData>();
+        d.set_mov_sdi_sumar(sumar);
+        d.set_mov_sdi_input(monto.into());
+        if let Some(c) = calcular_en_vivo(&st) {
+            st.trabajadores_vista = c.trabajadores.clone();
             publicar_ui(&win, &st, &c);
         }
     });
@@ -912,6 +1165,7 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
             st.cambios.insert(clave_s, !actual);
         }
         if let Some(c) = calcular_en_vivo(&st) {
+            st.trabajadores_vista = c.trabajadores.clone();
             publicar_ui(&win, &st, &c);
         }
     });
@@ -931,12 +1185,13 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
             .find(|t| t.nss == nss_s || clave_nss(&t.nss) == nss_k)
             .map(|t| t.nombre.clone())
             .unwrap_or_default();
-        let sdi_propio = st
+        let sdi_guardado = st
             .sdi_por_persona
             .get(&nss_s)
             .or_else(|| st.sdi_por_persona.get(&nss_k))
             .cloned()
             .unwrap_or_default();
+        let (editar_sumar, editar_visible) = propuesta_sdi::separar(&sdi_guardado);
 
         form_errors::limpiar(&win);
         let d = win.global::<AppData>();
@@ -944,7 +1199,8 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
         d.set_mov_editar_paterno(nombre.paterno.into());
         d.set_mov_editar_materno(nombre.materno.into());
         d.set_mov_editar_nombres(nombre.nombres.into());
-        d.set_mov_editar_sdi_propio(sdi_propio.into());
+        d.set_mov_editar_sumar(editar_sumar);
+        d.set_mov_editar_sdi_propio(editar_visible.into());
         d.set_mov_editar_abierto(true);
     });
 
@@ -970,6 +1226,8 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
         let materno = d.get_mov_editar_materno().to_string();
         let nombres = d.get_mov_editar_nombres().to_string();
         let sdi_raw = d.get_mov_editar_sdi_propio().to_string();
+        let editar_sumar = d.get_mov_editar_sumar() || sdi_raw.trim().starts_with('+');
+        let sdi_canonico = propuesta_sdi::componer(editar_sumar, &sdi_raw);
 
         let mut errs = ErroresFormulario::new();
         let nombre_ok = match validar_nombre_editado(&paterno, &materno, &nombres) {
@@ -981,7 +1239,7 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
                 None
             }
         };
-        let sdi_ok = match validar_sdi_propio(&sdi_raw) {
+        let sdi_ok = match validar_sdi_propio(&sdi_canonico) {
             Ok(v) => Some(v),
             Err(msg) => {
                 errs.agregar("mov_edit_sdi_propio", msg);
@@ -1008,9 +1266,134 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
         }
         persistir_estado(&pool_eds, &st);
         if let Some(c) = calcular_en_vivo(&st) {
+            st.trabajadores_vista = c.trabajadores.clone();
             publicar_ui(&win, &st, &c);
         }
         d.set_mov_editar_abierto(false);
+    });
+
+    // Panel «Salario por persona»
+    let ui_weak_pa = main_window.as_weak();
+    let sess_pa = session.clone();
+    app_logic.on_movimientos_personas_abrir(move || {
+        let Some(win) = ui_weak_pa.upgrade() else { return };
+        form_errors::limpiar(&win);
+        let d = win.global::<AppData>();
+        let Ok(mut st) = sess_pa.lock() else { return };
+        st.marcadas.clear();
+        st.filtro.clear();
+        if st.trabajadores_vista.is_empty() && st.id_revision.is_some() {
+            if let Some(c) = calcular_en_vivo(&st) {
+                st.trabajadores_vista = c.trabajadores;
+            }
+        }
+        d.set_mov_personas_filtro("".into());
+        d.set_mov_personas_modo(0);
+        d.set_mov_personas_monto("".into());
+        d.set_mov_personas_aviso("".into());
+        publicar_personas_ui(&win, &st);
+        d.set_mov_personas_abierto(true);
+    });
+
+    let ui_weak_pc = main_window.as_weak();
+    let sess_pc = session.clone();
+    app_logic.on_movimientos_personas_cerrar(move || {
+        if let Ok(mut st) = sess_pc.lock() {
+            st.marcadas.clear();
+            st.filtro.clear();
+        }
+        if let Some(win) = ui_weak_pc.upgrade() {
+            form_errors::limpiar(&win);
+            let d = win.global::<AppData>();
+            d.set_mov_personas_filtro("".into());
+            d.set_mov_personas_monto("".into());
+            d.set_mov_personas_aviso("".into());
+            d.set_mov_personas_marcadas(0);
+            d.set_mov_personas_abierto(false);
+        }
+    });
+
+    let ui_weak_pf = main_window.as_weak();
+    let sess_pf = session.clone();
+    app_logic.on_movimientos_personas_filtrar(move |txt| {
+        let Some(win) = ui_weak_pf.upgrade() else { return };
+        let Ok(mut st) = sess_pf.lock() else { return };
+        st.filtro = txt.to_string();
+        win.global::<AppData>().set_mov_personas_filtro(txt);
+        publicar_personas_ui(&win, &st);
+    });
+
+    let ui_weak_pm = main_window.as_weak();
+    let sess_pm = session.clone();
+    app_logic.on_movimientos_personas_marcar(move |nss| {
+        let Some(win) = ui_weak_pm.upgrade() else { return };
+        let clave = clave_nss(nss.as_str());
+        let Ok(mut st) = sess_pm.lock() else { return };
+        if !st.marcadas.remove(&clave) {
+            st.marcadas.insert(clave);
+        }
+        publicar_personas_ui(&win, &st);
+    });
+
+    let ui_weak_pt = main_window.as_weak();
+    let sess_pt = session.clone();
+    app_logic.on_movimientos_personas_marcar_todas(move |marcar| {
+        let Some(win) = ui_weak_pt.upgrade() else { return };
+        let Ok(mut st) = sess_pt.lock() else { return };
+        let claves: Vec<String> = filtrar_trabajadores(&st.trabajadores_vista, &st.filtro)
+            .into_iter()
+            .map(|t| clave_nss(&t.nss))
+            .collect();
+        for c in claves {
+            if marcar {
+                st.marcadas.insert(c);
+            } else {
+                st.marcadas.remove(&c);
+            }
+        }
+        publicar_personas_ui(&win, &st);
+    });
+
+    let ui_weak_pap = main_window.as_weak();
+    let pool_pap = db_pool.clone();
+    let sess_pap = session.clone();
+    app_logic.on_movimientos_personas_aplicar(move || {
+        let Some(win) = ui_weak_pap.upgrade() else { return };
+        let d = win.global::<AppData>();
+        let modo = d.get_mov_personas_modo();
+        let monto_raw = d.get_mov_personas_monto().to_string();
+
+        let Ok(mut guarda) = sess_pap.lock() else { return };
+        let st = &mut *guarda;
+        let aviso = match aplicar_a_marcadas(&mut st.sdi_por_persona, &st.marcadas, modo, &monto_raw)
+        {
+            Ok(msg) => msg,
+            Err(ErrorAplicarPersonas::General(msg)) => {
+                form_errors::limpiar(&win);
+                form_errors::mostrar_error_general(&win, "Revisa tu selección", &msg);
+                d.set_mov_personas_aviso("".into());
+                return;
+            }
+            Err(ErrorAplicarPersonas::Monto(msg)) => {
+                let mut errs = ErroresFormulario::new();
+                errs.agregar("mov_personas_monto", msg);
+                form_errors::mostrar_errores(&win, &errs);
+                d.set_mov_personas_aviso("".into());
+                return;
+            }
+        };
+
+        st.marcadas.clear();
+        persistir_estado(&pool_pap, st);
+        if let Some(c) = calcular_en_vivo(st) {
+            st.trabajadores_vista = c.trabajadores.clone();
+            publicar_ui(&win, st, &c);
+        } else {
+            publicar_personas_ui(&win, st);
+        }
+        form_errors::limpiar(&win);
+        d.set_mov_personas_monto("".into());
+        d.set_mov_personas_aviso(aviso.into());
     });
 
     // Guardar archivos (valida y pide confirmación si la base no cuadra)
@@ -1285,15 +1668,189 @@ mod tests {
     fn interpreta_sdi_propio_y_guia() {
         assert_eq!(validar_sdi_propio("").unwrap(), None);
         assert_eq!(validar_sdi_propio("   ").unwrap(), None);
+        assert_eq!(validar_sdi_propio("+").unwrap(), None);
+        assert_eq!(validar_sdi_propio(" + ").unwrap(), None);
         assert_eq!(validar_sdi_propio("365.50").unwrap(), Some("365.50".into()));
+        assert_eq!(validar_sdi_propio("+100.00").unwrap(), Some("+100.00".into()));
         assert_eq!(validar_sdi_propio(" $1,250.00 ").unwrap(), Some("$1,250.00".into()));
         assert!(validar_sdi_propio("0").is_err());
+        assert!(validar_sdi_propio("+0.00").is_err());
         assert!(validar_sdi_propio("-10").is_err());
+        assert!(validar_sdi_propio("+-10").is_err());
         assert!(validar_sdi_propio("abc").is_err());
 
         assert_eq!(validar_guia("03405").unwrap(), "03405");
         assert!(validar_guia("3405").is_err());
         assert!(validar_guia("0340A").is_err());
+    }
+
+    fn trabajador_prueba(
+        nss: &str,
+        paterno: &str,
+        materno: &str,
+        nombres: &str,
+        dias: Vec<NaiveDate>,
+        sdi_mes: BTreeMap<(i32, u32), Decimal>,
+        sdi_propuesto: Decimal,
+        aumento: Option<Decimal>,
+    ) -> Trabajador {
+        Trabajador {
+            nss: nss.into(),
+            nombre: NombrePartido {
+                paterno: paterno.into(),
+                materno: materno.into(),
+                nombres: nombres.into(),
+            },
+            dias,
+            sdi_mes,
+            sdi_propuesto,
+            aumento,
+            bajas: Vec::new(),
+            altas: Vec::new(),
+            otras: Vec::new(),
+            fin_obra: None,
+        }
+    }
+
+    #[test]
+    fn filtra_trabajadores_sin_mayusculas_ni_acentos() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+        let lista = vec![
+            trabajador_prueba("10-00-00-0001-1", "PÉREZ", "GÓMEZ", "LUIS ÁNGEL", vec![d1], BTreeMap::new(), Decimal::ZERO, None),
+            trabajador_prueba("10000000022", "HERNÁNDEZ", "LÓPEZ", "SOFÍA", vec![d1], BTreeMap::new(), Decimal::ZERO, None),
+            trabajador_prueba("10000000033", "RAMÍREZ", "TORRES", "DIEGO", vec![d1], BTreeMap::new(), Decimal::ZERO, None),
+        ];
+
+        assert_eq!(filtrar_trabajadores(&lista, "").len(), 3);
+        let por_nombre = filtrar_trabajadores(&lista, "angel perez");
+        assert_eq!(por_nombre.len(), 1);
+        assert_eq!(por_nombre[0].nss, "10-00-00-0001-1");
+        let por_nss = filtrar_trabajadores(&lista, "00022");
+        assert_eq!(por_nss.len(), 1);
+        assert_eq!(por_nss[0].nss, "10000000022");
+        let por_nss_guiones = filtrar_trabajadores(&lista, "10-00-00-0001");
+        assert_eq!(por_nss_guiones.len(), 1);
+        assert!(filtrar_trabajadores(&lista, "inexistente").is_empty());
+    }
+
+    #[test]
+    fn aplica_a_marcadas_sumar_fijar_y_volver_al_general() {
+        let mut mapa = BTreeMap::from([
+            ("10-00-00-0001-1".to_string(), "310.00".to_string()),
+            ("10000000022".to_string(), "320.00".to_string()),
+        ]);
+
+        // Sin marcadas
+        assert_eq!(
+            aplicar_a_marcadas(&mut mapa, &BTreeSet::new(), 1, "100"),
+            Err(ErrorAplicarPersonas::General("Marca al menos a una persona.".into()))
+        );
+
+        // Sumar 100 a dos personas (reemplaza la clave vieja con guiones)
+        let dos = BTreeSet::from(["10000000011".to_string(), "10000000022".to_string()]);
+        assert_eq!(
+            aplicar_a_marcadas(&mut mapa, &dos, 1, "100").unwrap(),
+            "Se sumaron $100.00 al SDI de 2 personas."
+        );
+        assert!(!mapa.contains_key("10-00-00-0001-1"));
+        assert_eq!(mapa.get("10000000011").map(String::as_str), Some("+100.00"));
+        assert_eq!(mapa.get("10000000022").map(String::as_str), Some("+100.00"));
+
+        // Sumar 50 a otra (singular)
+        let tres = BTreeSet::from(["10000000033".to_string()]);
+        assert_eq!(
+            aplicar_a_marcadas(&mut mapa, &tres, 1, "50").unwrap(),
+            "Se sumaron $50.00 al SDI de 1 persona."
+        );
+        assert_eq!(mapa.get("10000000033").map(String::as_str), Some("+50.00"));
+
+        // Fijar 350 a otra (singular)
+        let cuatro = BTreeSet::from(["10000000044".to_string()]);
+        assert_eq!(
+            aplicar_a_marcadas(&mut mapa, &cuatro, 0, "350").unwrap(),
+            "El SDI de 1 persona quedó en $350.00."
+        );
+        assert_eq!(mapa.get("10000000044").map(String::as_str), Some("350.00"));
+
+        // Fijar 380 a dos (plural)
+        assert_eq!(
+            aplicar_a_marcadas(&mut mapa, &dos, 0, "380").unwrap(),
+            "El SDI de 2 personas quedó en $380.00."
+        );
+
+        // Volver al general (plural y singular)
+        assert_eq!(
+            aplicar_a_marcadas(&mut mapa, &dos, 2, "").unwrap(),
+            "2 personas usan ahora el salario general."
+        );
+        assert!(!mapa.contains_key("10000000011"));
+        assert!(!mapa.contains_key("10000000022"));
+        assert_eq!(
+            aplicar_a_marcadas(&mut mapa, &tres, 2, "").unwrap(),
+            "1 persona usa ahora el salario general."
+        );
+        assert!(!mapa.contains_key("10000000033"));
+
+        // Monto inválido o cero
+        assert!(matches!(
+            aplicar_a_marcadas(&mut mapa, &cuatro, 1, "0"),
+            Err(ErrorAplicarPersonas::Monto(_))
+        ));
+        assert!(matches!(
+            aplicar_a_marcadas(&mut mapa, &cuatro, 0, "abc"),
+            Err(ErrorAplicarPersonas::Monto(_))
+        ));
+    }
+
+    #[test]
+    fn textos_de_rango_propuesta_y_motivo_con_aumento() {
+        let d = |s: &str| s.parse::<Decimal>().unwrap();
+        let may = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+        let jun = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+
+        assert_eq!(texto_rango([]), "—");
+        assert_eq!(texto_rango([Decimal::ZERO]), "—");
+        assert_eq!(texto_rango([d("257.37"), d("257.37")]), "$257.37");
+        assert_eq!(texto_rango([d("257.37"), d("280.00")]), "$257.37 a $280.00");
+
+        let t_aum = trabajador_prueba(
+            "10000000011",
+            "PEREZ",
+            "GOMEZ",
+            "LUIS",
+            vec![may, jun],
+            BTreeMap::from([((2026, 5), d("257.37")), ((2026, 6), d("280.00"))]),
+            Decimal::ZERO,
+            Some(d("100.00")),
+        );
+        assert_eq!(sdi_cotizado_rango(&t_aum), "$257.37 a $280.00");
+        assert_eq!(sdi_resultante_rango(&t_aum), "$357.37 a $380.00");
+        assert!(!motivo_sin_movimientos(&t_aum).contains("menor o igual"));
+
+        let t_fijo = trabajador_prueba(
+            "10000000022",
+            "LOPEZ",
+            "RUIZ",
+            "ANA",
+            vec![may],
+            BTreeMap::from([((2026, 5), d("320.00"))]),
+            d("300.00"),
+            None,
+        );
+        assert!(motivo_sin_movimientos(&t_fijo).contains("menor o igual al cotizado ($320.00)"));
+
+        let por_per = HashMap::from([
+            ("10000000011".to_string(), PropuestaSdi::Aumento(d("100"))),
+            ("10000000022".to_string(), PropuestaSdi::Fijo(d("350"))),
+        ]);
+        let general = PropuestaSdi::Aumento(d("50"));
+        assert_eq!(texto_propuesta("10-00-00-0001-1", general, &por_per), ("+$100.00".into(), true));
+        assert_eq!(texto_propuesta("10000000022", general, &por_per), ("Fijo $350.00".into(), true));
+        assert_eq!(texto_propuesta("10000000033", general, &por_per), ("+$50.00 (general)".into(), false));
+        assert_eq!(
+            texto_propuesta("10000000033", PropuestaSdi::Ninguna, &por_per),
+            ("Sin cambio".into(), false)
+        );
     }
 
     #[test]

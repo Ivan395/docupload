@@ -306,6 +306,8 @@ export component MainWindow inherits Window {
                 AppLogic.movimientos_confirmar_guardar_no();
             } else if (AppData.mov_editar_abierto) {
                 AppLogic.movimientos_editar_cerrar();
+            } else if (AppData.mov_personas_abierto) {
+                AppLogic.movimientos_personas_cerrar();
             } else {
                 AppLogic.movimientos_cerrar();
             }

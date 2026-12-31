@@ -1,0 +1,44 @@
+// Selector segmentado de dos o tres opciones para el modo de propuesta de SDI.
+export component SelectorModoSdi inherits Rectangle {
+    in property <[string]> opciones;
+    in property <int> elegido: 0;
+    callback elegir(int);
+
+    height: 30px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: #cbd5e1;
+    background: #f8fafc;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        for opcion[i] in root.opciones : Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 4px;
+            background: i == root.elegido ? #1e3a8a : (ta_opcion.has-hover ? #e2e8f0 : transparent);
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: center;
+
+                Text {
+                    text: opcion;
+                    font-size: 11.5px;
+                    font-weight: i == root.elegido ? 700 : 600;
+                    color: i == root.elegido ? #ffffff : #334155;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    cross-axis-self-alignment: center;
+                }
+            }
+
+            ta_opcion := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.elegir(i); }
+            }
+        }
+    }
+}

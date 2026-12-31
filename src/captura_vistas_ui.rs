@@ -112,6 +112,8 @@ const ESCENAS: &[Escena] = &[
     Escena { nombre: "movimientos", vista: 9, preparar: escena_movimientos },
     Escena { nombre: "movimientos_pocos", vista: 9, preparar: escena_movimientos_pocos },
     Escena { nombre: "movimientos_editar", vista: 9, preparar: escena_movimientos_editar },
+    Escena { nombre: "movimientos_sumar", vista: 9, preparar: escena_movimientos_sumar },
+    Escena { nombre: "movimientos_personas", vista: 9, preparar: escena_movimientos_personas },
     Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
     Escena { nombre: "explorador_destino", vista: 3, preparar: escena_explorador_destino },
@@ -639,8 +641,19 @@ fn limpiar_escena(a: &AppData) {
     a.set_doc_cambiar_tipo_idx(0);
     a.set_doc_confirmar_grande_visible(false);
     a.set_doc_confirmar_grande_texto("".into());
+    a.set_papel_trabajo_sdi_sumar(false);
     a.set_mov_mostrar(false);
+    a.set_mov_sdi_sumar(false);
     a.set_mov_editar_abierto(false);
+    a.set_mov_editar_sumar(false);
+    a.set_mov_personas_abierto(false);
+    a.set_mov_personas(ModelRc::default());
+    a.set_mov_personas_filtro("".into());
+    a.set_mov_personas_total(0);
+    a.set_mov_personas_marcadas(0);
+    a.set_mov_personas_modo(0);
+    a.set_mov_personas_monto("".into());
+    a.set_mov_personas_aviso("".into());
     a.set_mov_confirmar_guardar(false);
     a.set_selected_revision_id("".into());
     a.set_show_asig_asistente(false);
@@ -2492,6 +2505,83 @@ fn escena_movimientos_editar(a: &AppData) {
     a.set_mov_mostrar(true);
 }
 
+fn escena_movimientos_sumar(a: &AppData) {
+    preparar_movimientos_base(a);
+    a.set_mov_sdi_sumar(true);
+    a.set_mov_sdi_input("100.00".into());
+    a.set_mov_mostrar(true);
+}
+
+fn escena_movimientos_personas(a: &AppData) {
+    preparar_movimientos_base(a);
+    a.set_mov_sdi_sumar(true);
+    a.set_mov_sdi_input("50.00".into());
+    a.set_mov_personas(ModelRc::new(VecModel::from(vec![
+        MovimientoPersonaSdi {
+            nss: "10000000011".into(),
+            persona: "PEREZ GOMEZ LUIS".into(),
+            sdi_cotizado: "$257.37".into(),
+            propuesta: "+$100.00".into(),
+            sdi_resultante: "$357.37".into(),
+            marcada: true,
+            propia: true,
+        },
+        MovimientoPersonaSdi {
+            nss: "10000000022".into(),
+            persona: "HERNANDEZ LOPEZ SOFIA".into(),
+            sdi_cotizado: "$257.37 a $280.00".into(),
+            propuesta: "+$100.00".into(),
+            sdi_resultante: "$357.37 a $380.00".into(),
+            marcada: true,
+            propia: true,
+        },
+        MovimientoPersonaSdi {
+            nss: "10000000033".into(),
+            persona: "RAMIREZ TORRES DIEGO".into(),
+            sdi_cotizado: "$290.00".into(),
+            propuesta: "Fijo $400.00".into(),
+            sdi_resultante: "$400.00".into(),
+            marcada: false,
+            propia: true,
+        },
+        MovimientoPersonaSdi {
+            nss: "10000000044".into(),
+            persona: "DE LA CRUZ SOTO MATEO".into(),
+            sdi_cotizado: "$265.10".into(),
+            propuesta: "+$50.00 (general)".into(),
+            sdi_resultante: "$315.10".into(),
+            marcada: true,
+            propia: false,
+        },
+        MovimientoPersonaSdi {
+            nss: "10000000055".into(),
+            persona: "MENDOZA RUIZ CLARA".into(),
+            sdi_cotizado: "$270.00".into(),
+            propuesta: "+$50.00 (general)".into(),
+            sdi_resultante: "$320.00".into(),
+            marcada: false,
+            propia: false,
+        },
+        MovimientoPersonaSdi {
+            nss: "10000000066".into(),
+            persona: "VEGA CASTRO TOMAS".into(),
+            sdi_cotizado: "$257.37".into(),
+            propuesta: "+$50.00 (general)".into(),
+            sdi_resultante: "$307.37".into(),
+            marcada: false,
+            propia: false,
+        },
+    ])));
+    a.set_mov_personas_filtro("".into());
+    a.set_mov_personas_total(6);
+    a.set_mov_personas_marcadas(3);
+    a.set_mov_personas_modo(1);
+    a.set_mov_personas_monto("100.00".into());
+    a.set_mov_personas_aviso("Se sumaron $100.00 al SDI de 2 personas.".into());
+    a.set_mov_personas_abierto(true);
+    a.set_mov_mostrar(true);
+}
+
 const ASIG_OBRA_LARGA_NUM: &str = "C0000101";
 const ASIG_OBRA_LARGA_DESC: &str =
     "EDIFICACION COMERCIAL Y ESTACIONAMIENTO SUBTERRANEO DE PRUEBA ETAPA DOS";
@@ -4206,6 +4296,52 @@ fn escape_tras_el_explorador() {
     assert_eq!(*cierres.borrow(), ["explorador", "movimientos"]);
 }
 
+/// Escape cierra primero el panel «Salario por persona» y después el modal de movimientos.
+#[test]
+#[ignore]
+fn escape_cierra_personas_y_despues_movimientos() {
+    use slint::platform::Key;
+
+    let win = MainWindow::new().expect("no se pudo crear MainWindow");
+    win.window().set_size(slint::LogicalSize::new(1536.0, 816.0));
+    llenar_datos(&win);
+    escena_movimientos_personas(&win.global::<AppData>());
+
+    let cierres = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let (w, c) = (win.as_weak(), cierres.clone());
+    win.global::<AppLogic>().on_movimientos_personas_cerrar(move || {
+        c.borrow_mut().push("personas");
+        if let Some(win) = w.upgrade() {
+            win.global::<AppData>().set_mov_personas_abierto(false);
+        }
+    });
+    let (w, c) = (win.as_weak(), cierres.clone());
+    win.global::<AppLogic>().on_movimientos_cerrar(move || {
+        c.borrow_mut().push("movimientos");
+        if let Some(win) = w.upgrade() {
+            win.global::<AppData>().set_mov_mostrar(false);
+        }
+    });
+    win.show().expect("no se pudo mostrar la ventana");
+
+    let timer = slint::Timer::default();
+    let w = win.as_weak();
+    let fase = Cell::new(0usize);
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
+        let Some(win) = w.upgrade() else { return };
+        match fase.get() {
+            0 | 1 => pulsar(&win, Key::Escape, false),
+            _ => {
+                let _ = slint::quit_event_loop();
+            }
+        }
+        fase.set(fase.get() + 1);
+    });
+    slint::run_event_loop().expect("event loop");
+    drop(timer);
+    assert_eq!(*cierres.borrow(), ["personas", "movimientos"]);
+}
+
 /// Escribe y borra en un campo de fecha real: la máscara no debe volver a poner la «/» que se borra.
 #[test]
 #[ignore]
@@ -5564,4 +5700,15 @@ fn escenas_dialogos_cedulas_abren_y_limpian() {
     assert_eq!(a.get_cedulas_view_progress_fraction(), 0.0);
     assert!(a.get_current_file_name().is_empty());
     assert!(a.get_cedulas_view_progress_text().is_empty());
+}
+
+#[test]
+fn escenas_movimientos_sumar_y_personas_registradas() {
+    for nombre in ["movimientos_sumar", "movimientos_personas"] {
+        let escena = ESCENAS
+            .iter()
+            .find(|e| e.nombre == nombre)
+            .unwrap_or_else(|| panic!("falta la escena {nombre}"));
+        assert_eq!(escena.vista, 9, "vista incorrecta en {nombre}");
+    }
 }
