@@ -1253,6 +1253,9 @@ export global AppData {
     in-out property <string> explorador_resumen: "";
     in-out property <string> explorador_motivo_deshabilitado: "";
     in-out property <string> explorador_error: "";
+    in-out property <bool> explorador_modo_destino: false;
+    in-out property <bool> explorador_creando_carpeta: false;
+    in-out property <string> explorador_nueva_carpeta_nombre: "";
 
     // Modal: historial de fases de una revisión
     in-out property <bool> show_historial_fases_modal: false;
@@ -2439,6 +2442,7 @@ export global AppLogic {
     callback explorador_subir();
     callback explorador_confirmar();
     callback explorador_cancelar();
+    callback explorador_crear_carpeta(string); // nombre de la nueva subcarpeta
     // Fases de la revisión (avance, retroceso e historial)
     callback pedir_cambio_fase(string, string, bool); // id_revision, tipo ("revision" | "imss"), es_retroceso
     callback confirmar_cambio_fase();

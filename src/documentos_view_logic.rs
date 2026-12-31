@@ -1272,72 +1272,73 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                 return;
             }
 
-            let destino = match file_dialog::pick_folder("Elegir carpeta donde armar el expediente") {
-                DialogResult::Seleccionado(dir) => dir,
-                DialogResult::Cancelado => return,
-                DialogResult::Error(e) => {
-                    win.global::<AppData>().set_doc_error(
-                        format!("No se pudo abrir el selector de carpetas: {e}").into(),
-                    );
-                    return;
-                }
-            };
-
-            let filas = expediente::evaluar(&rev, &cli, &marcas);
-            let sess_w = sess_exp.clone();
-
-            ejecutar_con_avance(
+            let sess_exp_cb = sess_exp.clone();
+            crate::explorador_carpeta::abrir_explorador_carpeta(
                 &win,
-                "Armando expediente",
-                "Copiando documentos y generando relación de anexos…",
-                move || {
-                    expediente::armar_expediente(
-                        &destino,
-                        &titulo,
-                        &filas,
-                        &rev,
-                        &cli,
-                        |doc| {
-                            documentos::leer(&doc.clave)
-                                .map_err(|e| mensaje_error_lectura(&e, doc.local_present))
-                        },
-                        |_, _| {},
-                    )
-                },
-                move |win, res| {
-                    if !sigue_vigente(&sess_w, win, generacion, id_revision, id_cliente) {
+                "Elegir carpeta donde armar el expediente",
+                file_dialog::TipoCarpeta::Destino,
+                move |win, destino, _escaneo| {
+                    if !sigue_vigente(&sess_exp_cb, win, generacion, id_revision, id_cliente) {
                         return;
                     }
-                    let d = win.global::<AppData>();
-                    match res {
-                        Ok(resultado) => {
-                            let n = resultado.copiados;
-                            let aviso = if n == 1 {
-                                "Expediente armado: 1 documento".to_string()
-                            } else {
-                                format!("Expediente armado: {n} documentos")
-                            };
-                            d.set_doc_error("".into());
-                            d.set_doc_aviso(aviso.into());
-                            if resultado.fallidos.is_empty() {
-                                d.set_doc_resultados(ModelRc::default());
-                            } else {
-                                let items: Vec<SharedString> = resultado
-                                    .fallidos
-                                    .iter()
-                                    .map(|(nombre, motivo)| format!("«{nombre}»: {motivo}").into())
-                                    .collect();
-                                d.set_doc_resultados(ModelRc::new(VecModel::from(items)));
+                    let filas = expediente::evaluar(&rev, &cli, &marcas);
+                    let sess_w = sess_exp_cb.clone();
+
+                    ejecutar_con_avance(
+                        win,
+                        "Armando expediente",
+                        "Copiando documentos y generando relación de anexos…",
+                        move || {
+                            expediente::armar_expediente(
+                                &destino,
+                                &titulo,
+                                &filas,
+                                &rev,
+                                &cli,
+                                |doc| {
+                                    documentos::leer(&doc.clave)
+                                        .map_err(|e| mensaje_error_lectura(&e, doc.local_present))
+                                },
+                                |_, _| {},
+                            )
+                        },
+                        move |win, res| {
+                            if !sigue_vigente(&sess_w, win, generacion, id_revision, id_cliente) {
+                                return;
                             }
-                            if let Err(e) = abrir_archivo_en_sistema(&resultado.carpeta) {
-                                log::warn!("No se pudo abrir la carpeta del expediente: {e}");
+                            let d = win.global::<AppData>();
+                            match res {
+                                Ok(resultado) => {
+                                    let n = resultado.copiados;
+                                    let aviso = if n == 1 {
+                                        "Expediente armado: 1 documento".to_string()
+                                    } else {
+                                        format!("Expediente armado: {n} documentos")
+                                    };
+                                    d.set_doc_error("".into());
+                                    d.set_doc_aviso(aviso.into());
+                                    if resultado.fallidos.is_empty() {
+                                        d.set_doc_resultados(ModelRc::default());
+                                    } else {
+                                        let items: Vec<SharedString> = resultado
+                                            .fallidos
+                                            .iter()
+                                            .map(|(nombre, motivo)| format!("«{nombre}»: {motivo}").into())
+                                            .collect();
+                                        d.set_doc_resultados(ModelRc::new(VecModel::from(items)));
+                                    }
+                                    if let Err(e) = abrir_archivo_en_sistema(&resultado.carpeta) {
+                                        log::warn!("No se pudo abrir la carpeta del expediente: {e}");
+                                    }
+                                }
+                                Err(e) => {
+                                    d.set_doc_error(e.into());
+                                }
                             }
-                        }
-                        Err(e) => {
-                            d.set_doc_error(e.into());
-                        }
-                    }
+                        },
+                    );
                 },
+                |_win, _ruta| {},
             );
         });
     }

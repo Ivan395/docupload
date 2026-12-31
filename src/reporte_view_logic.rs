@@ -6153,69 +6153,63 @@ pub fn wire_reporte_liquidaciones_callbacks(
                     return;
                 }
 
-                // Selección de carpeta de destino
-                let folder = match crate::file_dialog::pick_folder(
+                // Selección de carpeta de destino con el explorador propio
+                let pool_sua_cb = pool_sua.clone();
+                crate::explorador_carpeta::abrir_explorador_carpeta(
+                    &ui,
                     "Seleccionar Carpeta para Guardar Archivos SUA",
-                ) {
-                    crate::file_dialog::DialogResult::Seleccionado(f) => f,
-                    crate::file_dialog::DialogResult::Cancelado => return,
-                    crate::file_dialog::DialogResult::Error(e) => {
-                        crate::form_errors::mostrar_error_general(
-                            &ui,
-                            "No se pudo abrir el selector de carpetas",
-                            &e,
-                        );
-                        return;
-                    }
-                };
-
-                // CP del registro patronal de la revisión para 2_AFIL (vacío si no está capturado)
-                let cp_patronal: String = {
-                    let rev_id = ui.global::<AppData>().get_selected_revision_id().to_string();
-                    match (Uuid::parse_str(&rev_id), pool_sua.as_ref().and_then(|p| p.get().ok())) {
-                        (Ok(rev_uuid), Some(mut client)) => client
-                            .query_opt(
-                                "SELECT COALESCE(BTRIM(rp.codigo_postal), '') FROM revisiones r \
-                                 JOIN registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
-                                &[&rev_uuid],
-                            )
-                            .ok()
-                            .flatten()
-                            .map(|r| r.get::<_, String>(0))
-                            .unwrap_or_default(),
-                        _ => String::new(),
-                    }
-                };
-
-                match sua_export::export_sua_files(&folder, &folio_rev, &filtered_rows, &all_obras, &cp_patronal) {
-                    Ok(res) => {
-                        let msg = format!(
-                            "Archivos SUA exportados exitosamente en:\n{}\n• 1. ASEG: {} trabajadores\n• 2. AFIL: {} afiliados\n• 3. MovObra: {} vinculaciones a obra\n• 4. MOVT: {} movimientos\n• 5. CRED: {}\n• 6. INCAP: {} incapacidades",
-                            res.folder.display(),
-                            res.aseg_count,
-                            res.afil_count,
-                            res.mov_obra_count,
-                            res.movt_count,
-                            res.cred_filename,
-                            res.incap_count
-                        );
-                        let msg = if res.advertencias.is_empty() {
-                            msg
-                        } else {
-                            for advertencia in &res.advertencias {
-                                log::warn!("Advertencia SUA: {}", advertencia);
+                    crate::file_dialog::TipoCarpeta::Destino,
+                    move |ui, folder, _escaneo| {
+                        // CP del registro patronal de la revisión para 2_AFIL (vacío si no está capturado)
+                        let cp_patronal: String = {
+                            let rev_id = ui.global::<AppData>().get_selected_revision_id().to_string();
+                            match (Uuid::parse_str(&rev_id), pool_sua_cb.as_ref().and_then(|p| p.get().ok())) {
+                                (Ok(rev_uuid), Some(mut client)) => client
+                                    .query_opt(
+                                        "SELECT COALESCE(BTRIM(rp.codigo_postal), '') FROM revisiones r \
+                                         JOIN registros_patronales rp ON rp.id = r.id_registro_patronal WHERE r.id = $1",
+                                        &[&rev_uuid],
+                                    )
+                                    .ok()
+                                    .flatten()
+                                    .map(|r| r.get::<_, String>(0))
+                                    .unwrap_or_default(),
+                                _ => String::new(),
                             }
-                            format!("{msg} · {} advertencia(s) (ver log)", res.advertencias.len())
                         };
-                        crate::show_toast_message(&ui, &msg);
-                        crate::open_folder_in_os(&folder);
-                        ui.global::<AppData>().set_show_reporte_export_sua_modal(false);
-                    }
-                    Err(e) => {
-                        log::error!("Error exportando archivos SUA: {}", e);
-                        crate::form_errors::mostrar_error_general(&ui, "No se pudo exportar al SUA", &e.to_string());
-                    }
-                }
+
+                        match sua_export::export_sua_files(&folder, &folio_rev, &filtered_rows, &all_obras, &cp_patronal) {
+                            Ok(res) => {
+                                let msg = format!(
+                                    "Archivos SUA exportados exitosamente en:\n{}\n• 1. ASEG: {} trabajadores\n• 2. AFIL: {} afiliados\n• 3. MovObra: {} vinculaciones a obra\n• 4. MOVT: {} movimientos\n• 5. CRED: {}\n• 6. INCAP: {} incapacidades",
+                                    res.folder.display(),
+                                    res.aseg_count,
+                                    res.afil_count,
+                                    res.mov_obra_count,
+                                    res.movt_count,
+                                    res.cred_filename,
+                                    res.incap_count
+                                );
+                                let msg = if res.advertencias.is_empty() {
+                                    msg
+                                } else {
+                                    for advertencia in &res.advertencias {
+                                        log::warn!("Advertencia SUA: {}", advertencia);
+                                    }
+                                    format!("{msg} · {} advertencia(s) (ver log)", res.advertencias.len())
+                                };
+                                crate::show_toast_message(ui, &msg);
+                                crate::open_folder_in_os(&folder);
+                                ui.global::<AppData>().set_show_reporte_export_sua_modal(false);
+                            }
+                            Err(e) => {
+                                log::error!("Error exportando archivos SUA: {}", e);
+                                crate::form_errors::mostrar_error_general(ui, "No se pudo exportar al SUA", &e.to_string());
+                            }
+                        }
+                    },
+                    |_ui, _ruta| {},
+                );
             }
         });
     }

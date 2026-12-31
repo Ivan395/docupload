@@ -114,6 +114,7 @@ const ESCENAS: &[Escena] = &[
     Escena { nombre: "movimientos_editar", vista: 9, preparar: escena_movimientos_editar },
     Escena { nombre: "asistente_previa", vista: 7, preparar: escena_asistente_previa },
     Escena { nombre: "explorador_carpeta", vista: 3, preparar: escena_explorador_carpeta },
+    Escena { nombre: "explorador_destino", vista: 3, preparar: escena_explorador_destino },
     Escena { nombre: "asig_obra", vista: 7, preparar: escena_asig_obra },
     Escena { nombre: "cedulas_detalle", vista: 6, preparar: escena_cedulas_detalle },
     Escena { nombre: "cedulas_omitidos", vista: 6, preparar: escena_cedulas_omitidos },
@@ -590,6 +591,9 @@ fn limpiar_escena(a: &AppData) {
     a.set_show_historial_fases_modal(false);
     a.set_show_confirmar_fase_modal(false);
     a.set_show_explorador_carpeta(false);
+    a.set_explorador_modo_destino(false);
+    a.set_explorador_creando_carpeta(false);
+    a.set_explorador_nueva_carpeta_nombre("".into());
     a.set_papel_trabajo_mostrar(false);
     a.set_corp02_mostrar(false);
     a.set_corp02_tiene_membrete(false);
@@ -2574,9 +2578,9 @@ fn escena_cedulas_detalle(a: &AppData) {
             nombre_trabajador: NOMBRES_EMPLEADOS[i].into(),
             dias: 30,
             sdi_str: "$330.57".into(),
-            cuota_patronal_str: "$1533.36".into(),
+            cuota_patronal_str: "$1,533.36".into(),
             cuota_obrera_str: "$97.96".into(),
-            total_str: "$1631.32".into(),
+            total_str: "$1,631.32".into(),
         })
         .collect();
     a.set_cedulas_detalle_list(ModelRc::new(VecModel::from(filas)));
@@ -3572,6 +3576,50 @@ fn escena_explorador_carpeta(a: &AppData) {
     a.set_explorador_entradas(ModelRc::new(VecModel::from(entradas)));
     a.set_explorador_total_cargables(53);
     a.set_explorador_resumen("52 XML, 1 ZIP/RAR en esta carpeta y sus subcarpetas".into());
+    a.set_show_explorador_carpeta(true);
+}
+
+/// Explorador de carpetas en modo destino (solo subcarpetas, botón «Nueva carpeta»).
+fn escena_explorador_destino(a: &AppData) {
+    let carpeta = |nombre: &str| crate::EntradaCarpeta {
+        nombre: nombre.into(),
+        ruta: format!(r"C:\Users\analista\Documentos\Entregables\{nombre}").into(),
+        es_carpeta: true,
+        cargable: true,
+        detalle: "Carpeta".into(),
+    };
+    let acceso = |nombre: &str, ruta: &str, detalle: &str| crate::EntradaCarpeta {
+        nombre: nombre.into(),
+        ruta: ruta.into(),
+        es_carpeta: true,
+        cargable: true,
+        detalle: detalle.into(),
+    };
+    a.set_explorador_titulo("Elegir carpeta para guardar los archivos ASC y DESC".into());
+    a.set_explorador_ayuda("Navega hasta la carpeta donde quieres guardar.".into());
+    a.set_explorador_modo_destino(true);
+    a.set_explorador_creando_carpeta(false);
+    a.set_explorador_nueva_carpeta_nombre("".into());
+    a.set_explorador_accesos(ModelRc::new(VecModel::from(vec![
+        acceso("Última carpeta usada", r"C:\Users\analista\Documentos\Entregables", "Entregables"),
+        acceso("Descargas", r"C:\Users\analista\Downloads", ""),
+        acceso("Escritorio", r"C:\Users\analista\OneDrive\Escritorio", ""),
+        acceso("Documentos", r"C:\Users\analista\OneDrive\Documentos", ""),
+        acceso("Disco C:", r"C:\", r"C:\"),
+    ])));
+    a.set_explorador_ruta_actual(r"C:\Users\analista\Documentos\Entregables".into());
+    a.set_explorador_ruta_input(r"C:\Users\analista\Documentos\Entregables".into());
+    a.set_explorador_puede_subir(true);
+    a.set_explorador_entradas(ModelRc::new(VecModel::from(vec![
+        carpeta("2026_Enero"),
+        carpeta("2026_Febrero"),
+        carpeta("Expedientes"),
+    ])));
+    a.set_explorador_contando(false);
+    a.set_explorador_total_cargables(0);
+    a.set_explorador_resumen(r"Se guardará en: C:\Users\analista\Documentos\Entregables".into());
+    a.set_explorador_motivo_deshabilitado("".into());
+    a.set_explorador_error("".into());
     a.set_show_explorador_carpeta(true);
 }
 

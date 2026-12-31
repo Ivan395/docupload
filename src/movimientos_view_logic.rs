@@ -30,7 +30,6 @@ use crate::db::reporte_liquidaciones::{
     fetch_reporte_liquidaciones, ReporteFinalHeaderMeta, ReporteLiquidacionRowDb,
 };
 use crate::db::DbPool;
-use crate::file_dialog::{self, DialogResult};
 use crate::form_errors::{self, ErroresFormulario};
 use crate::movafil_escrito::{self, DatosMovAfil};
 use crate::saiia01_pdf::{self, DatosSaiia};
@@ -557,57 +556,58 @@ fn ejecutar_guardado_en_carpeta(
     sess: &Arc<Mutex<MovimientosSessionState>>,
     prep: ArchivosPreparados,
 ) {
-    let dir = match file_dialog::pick_folder("Elegir carpeta para guardar los archivos ASC y DESC") {
-        DialogResult::Seleccionado(d) => d,
-        DialogResult::Cancelado => return,
-        DialogResult::Error(e) => {
-            crate::show_toast_message(win, &format!("No se pudo abrir la carpeta: {e}"));
-            return;
-        }
-    };
+    let pool_cb = pool.clone();
+    let sess_cb = sess.clone();
+    crate::explorador_carpeta::abrir_explorador_carpeta(
+        win,
+        "Elegir carpeta para guardar los archivos ASC y DESC",
+        crate::file_dialog::TipoCarpeta::Destino,
+        move |win, dir, _escaneo| {
+            let mut partes_msg = Vec::new();
+            match prep.asc {
+                Some(contenido) => match escribir_sin_sobrescribir(&dir, &prep.nombre_asc, contenido.as_bytes()) {
+                    Ok(ruta) => {
+                        let nom = ruta
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| prep.nombre_asc.clone());
+                        partes_msg.push(format!("Guardado: {nom}"));
+                    }
+                    Err(e) => {
+                        form_errors::mostrar_error_general(win, "No se pudo guardar el archivo ASC", &e);
+                        return;
+                    }
+                },
+                None => partes_msg.push("Sin movimientos ASC: no se creó archivo".to_string()),
+            }
 
-    let mut partes_msg = Vec::new();
-    match prep.asc {
-        Some(contenido) => match escribir_sin_sobrescribir(&dir, &prep.nombre_asc, contenido.as_bytes()) {
-            Ok(ruta) => {
-                let nom = ruta
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| prep.nombre_asc.clone());
-                partes_msg.push(format!("Guardado: {nom}"));
+            match prep.desc {
+                Some(contenido) => match escribir_sin_sobrescribir(&dir, &prep.nombre_desc, contenido.as_bytes()) {
+                    Ok(ruta) => {
+                        let nom = ruta
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| prep.nombre_desc.clone());
+                        partes_msg.push(format!("Guardado: {nom}"));
+                    }
+                    Err(e) => {
+                        form_errors::mostrar_error_general(win, "No se pudo guardar el archivo DESC", &e);
+                        return;
+                    }
+                },
+                None => partes_msg.push("Sin movimientos DESC: no se creó archivo".to_string()),
             }
-            Err(e) => {
-                form_errors::mostrar_error_general(win, "No se pudo guardar el archivo ASC", &e);
-                return;
+
+            if let Ok(st) = sess_cb.lock() {
+                persistir_estado(&pool_cb, &st);
             }
+
+            win.global::<AppData>().set_mov_confirmar_guardar(false);
+            mostrar_guardado_con_recordatorio(win, &format!("{}.", partes_msg.join(" · ")));
+            crate::open_folder_in_os(&dir);
         },
-        None => partes_msg.push("Sin movimientos ASC: no se creó archivo".to_string()),
-    }
-
-    match prep.desc {
-        Some(contenido) => match escribir_sin_sobrescribir(&dir, &prep.nombre_desc, contenido.as_bytes()) {
-            Ok(ruta) => {
-                let nom = ruta
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| prep.nombre_desc.clone());
-                partes_msg.push(format!("Guardado: {nom}"));
-            }
-            Err(e) => {
-                form_errors::mostrar_error_general(win, "No se pudo guardar el archivo DESC", &e);
-                return;
-            }
-        },
-        None => partes_msg.push("Sin movimientos DESC: no se creó archivo".to_string()),
-    }
-
-    if let Ok(st) = sess.lock() {
-        persistir_estado(pool, &st);
-    }
-
-    win.global::<AppData>().set_mov_confirmar_guardar(false);
-    mostrar_guardado_con_recordatorio(win, &format!("{}.", partes_msg.join(" · ")));
-    crate::open_folder_in_os(&dir);
+        |_win, _ruta| {},
+    );
 }
 
 /// Conecta los callbacks del modal «Movimientos ASC/DESC».

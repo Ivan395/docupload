@@ -11,6 +11,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 
 use crate::cedulas::pdf_extractor::{TextoExtraido, extraer_en_lote};
+use crate::mano_obra::formatear_pesos as pesos;
 #[cfg(test)]
 use crate::cedulas::pdf_extractor::extraer_en_lote_con_lector;
 use crate::db::prorrateo::decimal_desde_f64;
@@ -726,14 +727,16 @@ pub fn avisos(
             if dif < Decimal::ZERO {
                 let faltan = -dif;
                 salida.push(format!(
-                    "La base pagada según Guarderías (${pagada:.2}) es menor que la base omitida \
-                     (${omitida_dec:.2}): faltan ${faltan:.2}. Nunca debe ser menor; corrige los \
-                     movimientos y vuelve a generar las diferencias en el SUA."
+                    "La base pagada según Guarderías ({}) es menor que la base omitida \
+                     ({}): faltan {}. Nunca debe ser menor; corrige los \
+                     movimientos y vuelve a generar las diferencias en el SUA.",
+                    pesos(pagada), pesos(omitida_dec), pesos(faltan)
                 ));
             } else if dif > TOLERANCIA_BASE_PAGADA {
                 salida.push(format!(
-                    "La base pagada según Guarderías (${pagada:.2}) supera por ${dif:.2} a la base \
-                     omitida (${omitida_dec:.2}); lo aceptable es hasta ${TOLERANCIA_BASE_PAGADA:.2}."
+                    "La base pagada según Guarderías ({}) supera por {} a la base \
+                     omitida ({}); lo aceptable es hasta {}.",
+                    pesos(pagada), pesos(dif), pesos(omitida_dec), pesos(TOLERANCIA_BASE_PAGADA)
                 ));
             }
         }
@@ -909,7 +912,7 @@ Para abono en cuenta del INFONAVIT
         assert_eq!(
             menos,
             vec![
-                "La base pagada según Guarderías ($1000.00) es menor que la base omitida ($1000.01): \
+                "La base pagada según Guarderías ($1,000.00) es menor que la base omitida ($1,000.01): \
                  faltan $0.01. Nunca debe ser menor; corrige los movimientos y vuelve a generar las \
                  diferencias en el SUA."
             ]
@@ -928,7 +931,7 @@ Para abono en cuenta del INFONAVIT
         assert_eq!(
             exceso,
             vec![
-                "La base pagada según Guarderías ($1000.00) supera por $10.01 a la base omitida \
+                "La base pagada según Guarderías ($1,000.00) supera por $10.01 a la base omitida \
                  ($989.99); lo aceptable es hasta $10.00."
             ]
         );

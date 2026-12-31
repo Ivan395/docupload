@@ -1265,29 +1265,29 @@ pub fn wire_corp02_callbacks(main_window: &MainWindow, db_pool: Option<Arc<DbPoo
         win.global::<AppData>().set_corp02_mostrar(false);
     });
 
-    // Elegir carpeta (busca PDF en subcarpetas dentro del hilo de trabajo)
+    // Elegir carpeta (usa el explorador propio, que ya entrega los PDF encontrados)
     let ui_weak_dir = main_window.as_weak();
     let pool_dir = db_pool.clone();
     let sess_dir = session.clone();
     app_logic.on_corp02_elegir_carpeta(move || {
         let Some(win) = ui_weak_dir.upgrade() else { return };
-        match file_dialog::pick_folder("Elegir carpeta con resúmenes de diferencias (PDF)") {
-            DialogResult::Seleccionado(dir) => {
-                leer_y_publicar_pdfs(&win, &pool_dir, &sess_dir, move || {
-                    let escaneo = file_dialog::escanear_archivos_por_extension(&dir, &["pdf"]);
-                    let sin_acceso = escaneo.directorios_sin_acceso;
-                    let avisos = (sin_acceso > 0)
-                        .then(|| (dir.display().to_string(), format!("No se pudo entrar a {sin_acceso} de sus carpetas.")))
-                        .into_iter()
-                        .collect();
-                    (escaneo.archivos, avisos)
-                });
-            }
-            DialogResult::Cancelado => {}
-            DialogResult::Error(e) => {
-                crate::show_toast_message(&win, &format!("No se pudo abrir la carpeta: {e}"));
-            }
-        }
+        let pool_cb = pool_dir.clone();
+        let sess_cb = sess_dir.clone();
+        crate::explorador_carpeta::abrir_explorador_carpeta(
+            &win,
+            "Elegir carpeta con resúmenes de diferencias (PDF)",
+            file_dialog::TipoCarpeta::Diferencias,
+            move |win, dir, escaneo| {
+                let sin_acceso = escaneo.directorios_sin_acceso;
+                let avisos = (sin_acceso > 0)
+                    .then(|| (dir.display().to_string(), format!("No se pudo entrar a {sin_acceso} de sus carpetas.")))
+                    .into_iter()
+                    .collect();
+                let archivos = escaneo.archivos;
+                leer_y_publicar_pdfs(win, &pool_cb, &sess_cb, move || (archivos, avisos));
+            },
+            |_win, _ruta| {},
+        );
     });
 
     // Elegir archivos PDF
