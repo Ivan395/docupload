@@ -4330,7 +4330,17 @@ fn escape_cierra_personas_y_despues_movimientos() {
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
         let Some(win) = w.upgrade() else { return };
         match fase.get() {
-            0 | 1 => pulsar(&win, Key::Escape, false),
+            // Con el cursor en la cantidad: «Usar el general» quita ese campo y Escape debe seguir funcionando
+            0 | 4 => clic(&win, 1000.0, 624.0),
+            1 => clic(&win, 732.0, 622.0),
+            2 | 6 => pulsar(&win, Key::Escape, false),
+            3 => {
+                let a = win.global::<AppData>();
+                a.set_mov_personas_modo(1);
+                a.set_mov_personas_abierto(true);
+            }
+            // El panel se cierra con el cursor en su campo
+            5 => win.global::<AppData>().set_mov_personas_abierto(false),
             _ => {
                 let _ = slint::quit_event_loop();
             }

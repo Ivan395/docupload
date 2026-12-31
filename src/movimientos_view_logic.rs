@@ -1327,6 +1327,7 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
     let sess_pm = session.clone();
     app_logic.on_movimientos_personas_marcar(move |nss| {
         let Some(win) = ui_weak_pm.upgrade() else { return };
+        form_errors::limpiar(&win);
         let clave = clave_nss(nss.as_str());
         let Ok(mut st) = sess_pm.lock() else { return };
         if !st.marcadas.remove(&clave) {
@@ -1339,6 +1340,7 @@ pub fn wire_movimientos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<
     let sess_pt = session.clone();
     app_logic.on_movimientos_personas_marcar_todas(move |marcar| {
         let Some(win) = ui_weak_pt.upgrade() else { return };
+        form_errors::limpiar(&win);
         let Ok(mut st) = sess_pt.lock() else { return };
         let claves: Vec<String> = filtrar_trabajadores(&st.trabajadores_vista, &st.filtro)
             .into_iter()

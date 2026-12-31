@@ -138,6 +138,14 @@ export component MovimientosModal inherits ModalOverlay {
         scope.focus();
     }
 
+    // Al desaparecer un panel o un campo que tenía el cursor, Escape debe seguir cerrando lo de abajo
+    property <bool> editar_abierto: AppData.mov_editar_abierto;
+    property <bool> personas_abierto: AppData.mov_personas_abierto;
+    property <bool> sin_cantidad: AppData.mov_personas_modo == 2;
+    changed editar_abierto => { scope.focus(); }
+    changed personas_abierto => { scope.focus(); }
+    changed sin_cantidad => { scope.focus(); }
+
     scope := FocusScope {
         width: 100%;
         height: 100%;
