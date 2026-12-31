@@ -751,6 +751,7 @@ pub fn wire_documentos_callbacks(main_window: &MainWindow, db_pool: Option<Arc<D
                     match res {
                         Ok((validos, grandes, rechazados)) => {
                             if validos.is_empty() {
+                                d.set_doc_aviso("".into());
                                 d.set_doc_error("No se agregó ningún archivo válido.".into());
                                 let items: Vec<SharedString> = rechazados.into_iter().map(Into::into).collect();
                                 d.set_doc_resultados(ModelRc::new(VecModel::from(items)));
