@@ -888,18 +888,18 @@ export component CedulaCuotasView inherits Rectangle {
                                             padding-left: 12px;
                                             padding-right: 12px;
                                             spacing: 8px;
-                                            alignment: center;
 
                                             HorizontalLayout {
                                                 width: 280px;
                                                 spacing: 6px;
-                                                alignment: start;
                                                 Text {
                                                     text: item.file_type == "PDF Vectorial IMSS" ? "📄" : (item.status_badge == "Escaneado" ? "📷" : "🗂");
                                                     font-size: 13px;
                                                     vertical-alignment: center;
                                                 }
                                                 VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
                                                     alignment: center;
                                                     spacing: 1px;
                                                     Text {

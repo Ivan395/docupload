@@ -91,18 +91,19 @@ const LIMITE_ESPERA_RED: Duration = Duration::from_millis(1500);
 enum EstadoRed {
     SinMedir,
     Midiendo { inicio: Instant },
-    Respondio,
+    Rapida,
+    Lenta,
 }
 
 /// Decisión sobre qué selector abrir según el estado de la sonda de «Red».
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecisionSelector {
-    /// La carpeta «Red» respondió: usar el selector moderno (`IFileOpenDialog`).
+    /// La carpeta «Red» respondió a tiempo: usar el selector moderno (`IFileOpenDialog`).
     Moderno,
     /// Aún no ha terminado (o no ha iniciado): esperar hasta `Duration` antes de decidir.
     Esperar(Duration),
-    /// Se agotó el plazo sin respuesta: usar el selector clásico de Windows.
+    /// La carpeta «Red» es lenta o se agotó el plazo: usar el selector clásico de Windows.
     Clasico,
 }
 
@@ -110,7 +111,8 @@ enum DecisionSelector {
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 fn decidir_selector(estado: EstadoRed, ahora: Instant, limite: Duration) -> DecisionSelector {
     match estado {
-        EstadoRed::Respondio => DecisionSelector::Moderno,
+        EstadoRed::Rapida => DecisionSelector::Moderno,
+        EstadoRed::Lenta => DecisionSelector::Clasico,
         EstadoRed::SinMedir => DecisionSelector::Esperar(limite),
         EstadoRed::Midiendo { inicio } => {
             let transcurrido = ahora.saturating_duration_since(inicio);
@@ -120,6 +122,27 @@ fn decidir_selector(estado: EstadoRed, ahora: Instant, limite: Duration) -> Deci
                 DecisionSelector::Esperar(limite - transcurrido)
             }
         }
+    }
+}
+
+/// Función pura que calcula el nuevo estado de «Red» al terminar una sonda.
+/// `Lenta` es definitivo durante la sesión: una sonda tardía o posterior nunca lo revierte.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn estado_tras_sonda(
+    actual: EstadoRed,
+    ok: bool,
+    tardo: Duration,
+    limite: Duration,
+) -> EstadoRed {
+    if actual == EstadoRed::Lenta {
+        return EstadoRed::Lenta;
+    }
+    if !ok {
+        EstadoRed::SinMedir
+    } else if tardo > limite {
+        EstadoRed::Lenta
+    } else {
+        EstadoRed::Rapida
     }
 }
 
@@ -925,9 +948,9 @@ mod platform {
 
     use super::{
         construir_cadena_filtros_ofn, copiar_nombre_en_buffer, decidir_selector,
-        directorio_inicial, formatear_patron_filtro, leer_buffer_ofn, parece_ruta_fisica_windows,
-        primera_extension_filtro, sanear_nombre_archivo_clasico, save_file_rfd, DecisionSelector,
-        DialogResult, EstadoRed, FiltroArchivo, LIMITE_ESPERA_RED,
+        directorio_inicial, estado_tras_sonda, formatear_patron_filtro, leer_buffer_ofn,
+        parece_ruta_fisica_windows, primera_extension_filtro, sanear_nombre_archivo_clasico,
+        save_file_rfd, DecisionSelector, DialogResult, EstadoRed, FiltroArchivo, LIMITE_ESPERA_RED,
     };
     use crate::paths::strip_windows_verbatim_prefix;
 
@@ -1809,22 +1832,28 @@ mod platform {
     }
 
     /// Lanza el hilo nombrado que sondea «Red». Devuelve `false` si no se pudo crear el hilo.
-    fn lanzar_hilo_sonda_red() -> bool {
+    fn lanzar_hilo_sonda_red(inicio: Instant) -> bool {
         let res = std::thread::Builder::new()
             .name("vigilante-red-win32".to_string())
-            .spawn(|| {
+            .spawn(move || {
                 let ok = std::panic::catch_unwind(sondear_red_sta).unwrap_or_else(|_| {
                     log::warn!("Vigilante de «Red»: el hilo terminó con un error inesperado");
                     false
                 });
-                let nuevo_estado = if ok {
-                    EstadoRed::Respondio
-                } else {
-                    EstadoRed::SinMedir
-                };
+                let tardo = inicio.elapsed();
                 let mut guard = ESTADO_RED.lock().unwrap_or_else(|e| e.into_inner());
+                let antes = *guard;
+                let nuevo_estado = estado_tras_sonda(antes, ok, tardo, LIMITE_ESPERA_RED);
                 *guard = nuevo_estado;
                 AVISO_RED.notify_all();
+                drop(guard);
+                if antes != EstadoRed::Lenta && nuevo_estado == EstadoRed::Lenta {
+                    log::warn!(
+                        "La carpeta «Red» de Windows tardó {} ms (límite {} ms); usando el selector clásico durante esta sesión.",
+                        tardo.as_millis(),
+                        LIMITE_ESPERA_RED.as_millis()
+                    );
+                }
             });
         match res {
             Ok(_) => true,
@@ -1835,74 +1864,65 @@ mod platform {
         }
     }
 
-    /// Inicia una medición de «Red» solo si no hay ya un hilo midiendo.
+    /// Inicia una medición de «Red» solo si no hay ya un hilo midiendo ni se marcó como lenta.
     pub fn preparar() {
         let mut guard = ESTADO_RED.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(*guard, EstadoRed::Midiendo { .. }) {
+        if matches!(*guard, EstadoRed::Midiendo { .. } | EstadoRed::Lenta) {
             return;
         }
-        *guard = EstadoRed::Midiendo {
-            inicio: Instant::now(),
-        };
-        if !lanzar_hilo_sonda_red() {
+        let inicio = Instant::now();
+        *guard = EstadoRed::Midiendo { inicio };
+        if !lanzar_hilo_sonda_red(inicio) {
             *guard = EstadoRed::SinMedir;
             AVISO_RED.notify_all();
         }
     }
 
     /// Comprueba si conviene usar el selector clásico antes de abrir un diálogo.
-    /// - Si «Red» ya respondió: usa el moderno sin esperar y lanza otra medición para la próxima.
-    /// - Si sigue midiendo (o no se ha medido): espera solo lo que falte hasta 1.5 s desde el inicio.
-    /// - Si no terminó en ese plazo: registra `log::warn!` y devuelve `true` para usar el clásico.
+    /// - Si «Red» ya se marcó como `Lenta`: usa el clásico sin esperar ni lanzar más sondas.
+    /// - Si está en `SinMedir` o `Rapida`: lanza una medición nueva y la espera hasta `LIMITE_ESPERA_RED`.
+    /// - Si ya hay una medición en curso: espera solo lo que falte hasta `LIMITE_ESPERA_RED`.
+    /// - Solo abre el moderno si esa medición terminó a tiempo (dejando el estado en `Rapida`).
+    /// - Si vence el plazo sin respuesta: marca `Lenta` de forma definitiva durante la sesión.
     fn debe_usar_selector_clasico() -> bool {
         let mut guard = ESTADO_RED.lock().unwrap_or_else(|e| e.into_inner());
-        let primera = decidir_selector(*guard, Instant::now(), LIMITE_ESPERA_RED);
-        match primera {
-            DecisionSelector::Moderno => {
-                *guard = EstadoRed::Midiendo {
-                    inicio: Instant::now(),
-                };
-                if !lanzar_hilo_sonda_red() {
-                    *guard = EstadoRed::SinMedir;
-                    AVISO_RED.notify_all();
-                }
-                return false;
-            }
-            DecisionSelector::Clasico => {
+        match *guard {
+            EstadoRed::Lenta => {
                 drop(guard);
-                log::warn!(
-                    "La carpeta «Red» de Windows no respondió en {} ms; usando el selector clásico para no bloquear la interfaz.",
-                    LIMITE_ESPERA_RED.as_millis()
-                );
+                log::info!("Carpeta «Red» lenta en esta sesión; usando selector clásico.");
                 return true;
             }
-            DecisionSelector::Esperar(_) => {
-                if matches!(*guard, EstadoRed::SinMedir) {
-                    *guard = EstadoRed::Midiendo {
-                        inicio: Instant::now(),
-                    };
-                    if !lanzar_hilo_sonda_red() {
-                        *guard = EstadoRed::SinMedir;
-                        AVISO_RED.notify_all();
-                        drop(guard);
-                        log::warn!(
-                            "No se pudo iniciar el vigilante de «Red»; usando el selector clásico."
-                        );
-                        return true;
-                    }
+            EstadoRed::SinMedir | EstadoRed::Rapida => {
+                let inicio = Instant::now();
+                *guard = EstadoRed::Midiendo { inicio };
+                if !lanzar_hilo_sonda_red(inicio) {
+                    *guard = EstadoRed::SinMedir;
+                    AVISO_RED.notify_all();
+                    drop(guard);
+                    log::warn!(
+                        "No se pudo iniciar el vigilante de «Red»; usando el selector clásico."
+                    );
+                    return true;
                 }
             }
+            EstadoRed::Midiendo { .. } => {}
         }
 
         loop {
             match decidir_selector(*guard, Instant::now(), LIMITE_ESPERA_RED) {
                 DecisionSelector::Moderno => return false,
                 DecisionSelector::Clasico => {
+                    let paso_a_lenta = *guard != EstadoRed::Lenta;
+                    *guard = EstadoRed::Lenta;
                     drop(guard);
-                    log::warn!(
-                        "La carpeta «Red» de Windows no respondió en {} ms; usando el selector clásico para no bloquear la interfaz.",
-                        LIMITE_ESPERA_RED.as_millis()
-                    );
+                    if paso_a_lenta {
+                        log::warn!(
+                            "La carpeta «Red» de Windows no respondió en {} ms; usando el selector clásico durante esta sesión.",
+                            LIMITE_ESPERA_RED.as_millis()
+                        );
+                    } else {
+                        log::info!("Carpeta «Red» lenta en esta sesión; usando selector clásico.");
+                    }
                     return true;
                 }
                 DecisionSelector::Esperar(restante) => {
@@ -2339,12 +2359,20 @@ mod tests {
         let base = Instant::now();
 
         assert_eq!(
-            decidir_selector(EstadoRed::Respondio, base, limite),
+            decidir_selector(EstadoRed::Rapida, base, limite),
             DecisionSelector::Moderno
         );
         assert_eq!(
-            decidir_selector(EstadoRed::Respondio, base + Duration::from_secs(60), limite),
+            decidir_selector(EstadoRed::Rapida, base + Duration::from_secs(60), limite),
             DecisionSelector::Moderno
+        );
+        assert_eq!(
+            decidir_selector(EstadoRed::Lenta, base, limite),
+            DecisionSelector::Clasico
+        );
+        assert_eq!(
+            decidir_selector(EstadoRed::Lenta, base + Duration::from_secs(60), limite),
+            DecisionSelector::Clasico
         );
         assert_eq!(
             decidir_selector(EstadoRed::SinMedir, base, limite),
@@ -2384,6 +2412,47 @@ mod tests {
                 DecisionSelector::Esperar(limite)
             );
         }
+    }
+
+    #[test]
+    fn estado_tras_sonda_respeta_rapida_tardia_fallida_y_lenta_definitiva() {
+        let limite = Duration::from_millis(1500);
+        let midiendo = EstadoRed::Midiendo {
+            inicio: Instant::now(),
+        };
+
+        assert_eq!(
+            estado_tras_sonda(midiendo, true, Duration::from_millis(120), limite),
+            EstadoRed::Rapida
+        );
+        assert_eq!(
+            estado_tras_sonda(midiendo, true, Duration::from_millis(1500), limite),
+            EstadoRed::Rapida
+        );
+        assert_eq!(
+            estado_tras_sonda(midiendo, true, Duration::from_millis(1501), limite),
+            EstadoRed::Lenta
+        );
+        assert_eq!(
+            estado_tras_sonda(midiendo, true, Duration::from_millis(30_739), limite),
+            EstadoRed::Lenta
+        );
+        assert_eq!(
+            estado_tras_sonda(midiendo, false, Duration::from_millis(50), limite),
+            EstadoRed::SinMedir
+        );
+        assert_eq!(
+            estado_tras_sonda(EstadoRed::Lenta, true, Duration::from_millis(10), limite),
+            EstadoRed::Lenta
+        );
+        assert_eq!(
+            estado_tras_sonda(EstadoRed::Lenta, true, Duration::from_millis(30_739), limite),
+            EstadoRed::Lenta
+        );
+        assert_eq!(
+            estado_tras_sonda(EstadoRed::Lenta, false, Duration::from_millis(10), limite),
+            EstadoRed::Lenta
+        );
     }
 
     #[test]

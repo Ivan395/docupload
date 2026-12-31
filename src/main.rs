@@ -2491,8 +2491,8 @@ fn handle_cedulas_upload_and_inspect(
             Err(_) => crate::temporales::dir(),
         };
 
-        let items = match crate::archives::collect_prepared_upload_items(&paths, "pdf", &temp_dir) {
-            Ok(it) => it,
+        let (items, comprimidos_omitidos) = match crate::archives::collect_prepared_upload_items_con_omitidos(&paths, "pdf", &temp_dir) {
+            Ok(res) => (res.items, res.skipped_archives),
             Err(e) => {
                 log::error!("Error preparando archivos para subida: {}", e);
                 let _ = slint::invoke_from_event_loop(move || {
@@ -2547,7 +2547,7 @@ fn handle_cedulas_upload_and_inspect(
         let id_rp_dedupe: Option<Uuid> = Uuid::parse_str(&rp_id).ok();
         let mut conn_dedupe = pool_clone.as_ref().and_then(|p| p.get().ok());
         let mut hashes_lote: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut omitidos: Vec<String> = Vec::new();
+        let mut omitidos: Vec<String> = comprimidos_omitidos;
         let mut pendientes: Vec<ArchivoPendienteCedula> = Vec::new();
         let mut staged_local_paths: Vec<PathBuf> = Vec::new();
         let mut overwrite_months: Vec<(String, String)> = Vec::new();
